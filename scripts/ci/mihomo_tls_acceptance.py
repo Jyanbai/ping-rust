@@ -1,4 +1,4 @@
-"""Probe Mihomo certificate pin candidates, not ping-rust client exports."""
+"""Probe Mihomo certificate pin candidates and unmodified ping-rust exports."""
 
 import json
 import os
@@ -15,7 +15,11 @@ import tls_client_acceptance as tls
 
 SPELLINGS = ("hex-lower", "hex-upper", "colon-lower", "colon-upper")
 PIN_CASES = ("matching-leaf", "wrong-pin", "different-key", "same-key-reissued", "mismatched-name")
-CANDIDATES = {"no-pin": "no-pin", **{f"{spelling}/{case}": case for spelling in SPELLINGS for case in PIN_CASES}}
+PRODUCT_EXPORT, PRODUCT_REISSUED = "product-export", "product-export/reissued"
+CANDIDATES = {
+    "no-pin": "no-pin", **{f"{spelling}/{case}": case for spelling in SPELLINGS for case in PIN_CASES},
+    PRODUCT_EXPORT: "matching-leaf", PRODUCT_REISSUED: "same-key-reissued",
+}
 PASS_EVIDENCE = {
     "no-pin": {"certificate"}, "matching-leaf": {"marker"}, "wrong-pin": {"pin-mismatch"},
     "different-key": {"pin-mismatch"}, "same-key-reissued": {"pin-mismatch"},
@@ -206,15 +210,29 @@ def experimental_proxy(node):
     return proxy
 
 
+def routing_config(outbound):
+    return {"socks-port": tls.SOCKS_PORT, "bind-address": tls.LOOPBACK, "allow-lan": False,
+            "mode": "rule", "log-level": "debug", "find-process-mode": "off", "rules": [f"MATCH,{outbound}"]}
+
+
 def candidate_config(base, digest=None, spelling=None):
     proxy = dict(base)
     if digest is not None:
         if spelling.startswith("colon-"):
             digest = ":".join(re.findall(r"..", digest))
         proxy["fingerprint"] = digest.upper() if spelling.endswith("-upper") else digest
-    return {"socks-port": tls.SOCKS_PORT, "bind-address": tls.LOOPBACK, "allow-lan": False,
-            "mode": "rule", "log-level": "debug", "find-process-mode": "off",
-            "proxies": [proxy], "rules": [f"MATCH,{proxy['name']}"]}
+    return {**routing_config(proxy["name"]), "proxies": [proxy]}
+
+
+def product_config(ping_rust, work, node):
+    exported = tls.checked([*tls.SUDO, ping_rust, "export", "clash-meta", "--profile", node.profile,
+                            "--server", tls.LOOPBACK], "export", log=work / "product-export-cli")
+    lines = exported.splitlines()
+    if (len(lines) < 2 or lines[0] != "proxies:" or not lines[1].startswith("- ")
+            or any(line and not line.startswith("  ") for line in lines[2:])):
+        raise tls.Failure("export")
+    return exported + "\n" + "".join(f"{key}: {json.dumps(value)}\n"
+                                      for key, value in routing_config(node.name).items())
 
 
 @dataclass(frozen=True)
@@ -234,9 +252,9 @@ class Mihomo:
         home.mkdir(mode=0o700)
         return cls(binary, home)
 
-    def observe(self, case, config, work, label, server, pid):
-        path, log = work / f"{label}.json", work / f"{label}.log"
-        path.write_text(json.dumps(config), encoding="utf-8")
+    def observe(self, case, config, work, label, server, pid, *, outbound):
+        path, log = work / f"{label}.yaml", work / f"{label}.log"
+        path.write_text(config, encoding="utf-8")
         env = {key: value for key, value in os.environ.items() if key not in {"SSL_CERT_FILE", "SSL_CERT_DIR"}}
         env.update(NO_COLOR="1", TERM="dumb")
         args = [self.binary, "-d", self.home, "-f", path]
@@ -251,7 +269,7 @@ class Mihomo:
             tls.require_service_pid(pid)
             result, alive = tls.request_via_socks(work, label, server, pid, client)
         trace = re.sub(r"\x1b\[[0-9;]*m", "", log.read_text(encoding="utf-8", errors="replace"))
-        attempted, rejection = route_evidence(trace, config["proxies"][0]["name"])
+        attempted, rejection = route_evidence(trace, outbound)
         marker_case = tls.POSITIVE if case in {"matching-leaf", "mismatched-name"} and not rejection else tls.CERTIFICATE
         return replace(tls.observe_origin(marker_case, server, before, result, alive),
                        outbound_attempt=attempted, rejection=rejection)
@@ -271,12 +289,12 @@ def run_protocol(slug, protocol, port, ping_rust, work, backend, server, results
             results.record(slug, candidate, "fail", str(error))
         return
 
-    def probe(case, pid, fingerprint=None, spelling=None, *, phase=None):
-        candidate = f"{spelling}/{case}" if spelling else case
+    def probe(candidate, pid, config=None, *, outbound=None, phase=None):
         if phase is None:
             try:
-                config = candidate_config(proxy, fingerprint, spelling)
-                observed = backend.observe(case, config, work, candidate.replace("/", "-"), server, pid)
+                case = CANDIDATES[candidate]
+                observed = backend.observe(case, config, work, candidate.replace("/", "-"), server, pid,
+                                           outbound=outbound)
                 verdict, evidence = candidate_verdict(case, observed)
             except tls.Failure as error:
                 if str(error) == "port-conflict":
@@ -287,16 +305,32 @@ def run_protocol(slug, protocol, port, ping_rust, work, backend, server, results
         results.record(slug, candidate, verdict, evidence)
         return verdict == "pass"
 
-    passing = {spelling for spelling in SPELLINGS if probe("matching-leaf", node.pid, digest, spelling)}
-    probe("no-pin", node.pid, phase=None if passing else "positive-control")
+    def probe_candidate(case, pid, fingerprint=None, spelling=None, *, phase=None):
+        candidate = f"{spelling}/{case}" if spelling else case
+        config = json.dumps(candidate_config(proxy, fingerprint, spelling)) if phase is None else None
+        return probe(candidate, pid, config, outbound=proxy["name"], phase=phase)
+
+    try:
+        exported = product_config(ping_rust, work, node)
+    except tls.Failure as error:
+        product_passed = probe(PRODUCT_EXPORT, node.pid, phase=str(error))
+    else:
+        product_passed = probe(PRODUCT_EXPORT, node.pid, exported, outbound=node.name)
+    if not product_passed:
+        probe(PRODUCT_REISSUED, node.pid, phase="positive-control")
+
+    passing = {spelling for spelling in SPELLINGS if probe_candidate("matching-leaf", node.pid, digest, spelling)}
+    probe_candidate("no-pin", node.pid, phase=None if passing else "positive-control")
     wrong_digest = f"{int(digest[0], 16) ^ 1:x}{digest[1:]}"
     for spelling in SPELLINGS:
-        probe("wrong-pin", node.pid, wrong_digest, spelling, phase=None if spelling in passing else "positive-control")
+        probe_candidate("wrong-pin", node.pid, wrong_digest, spelling,
+                        phase=None if spelling in passing else "positive-control")
     for case in ("different-key", "same-key-reissued", "mismatched-name"):
+        reuse_export = case == "same-key-reissued" and product_passed
         for spelling in SPELLINGS:
             if spelling not in passing:
-                probe(case, node.pid, spelling=spelling, phase="positive-control")
-        if not passing:
+                probe_candidate(case, node.pid, spelling=spelling, phase="positive-control")
+        if not (passing or reuse_export):
             continue
         entered = False
         try:
@@ -304,13 +338,17 @@ def run_protocol(slug, protocol, port, ping_rust, work, backend, server, results
                 entered = True
                 for spelling in SPELLINGS:
                     if spelling in passing:
-                        probe(case, pid, fingerprint, spelling)
+                        probe_candidate(case, pid, fingerprint, spelling)
+                if reuse_export:
+                    probe(PRODUCT_REISSUED, pid, exported, outbound=node.name)
         except tls.Failure as error:
             if entered or str(error) in {"port-conflict", "restore-certificate"}:
                 raise
             for spelling in SPELLINGS:
                 if spelling in passing:
-                    probe(case, node.pid, spelling=spelling, phase=str(error))
+                    probe_candidate(case, node.pid, spelling=spelling, phase=str(error))
+            if reuse_export:
+                probe(PRODUCT_REISSUED, node.pid, phase=str(error))
 
 
 def main():
