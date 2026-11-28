@@ -1,5 +1,15 @@
 # 更新日志
 
+## 0.3.5
+
+- 默认 shoes 升级到 v0.3.8：tag→commit 与四种 Linux 资产摘要经双架构 Actions 取证，上游差异逐项审计，配置 schema 对受管字段不变，已有节点无需迁移；保留 v0.3.7 来源对照（#157、#201）。
+- TLS 证书固定（#187）：自签 TLS 节点的 Clash Meta 导出改为固定叶证书 DER SHA-256（`fingerprint`，`skip-cert-verify: false`），Mihomo v1.19.33 七协议原样导出握手与换证负例实测（#199、#200、#203、#204）；分享链接、二维码、NekoBox 默认拒绝并提示改用 Clash Meta / sing-box，`--allow-insecure` 显式恢复旧输出（#202）。Hysteria2 链接 pinSHA256 与 NekoBox 后续见 #205。
+- 修复 VPS 扫描 SNI 的 CSV 解析（兼容 `CERT_DOMAIN` 列，#190、#192）；添加协议时 SNI 推荐或探测失败后原地重试，不再退回主菜单（#191、#193）；`info` 提示改为 `sudo prs info`（#189）。
+- CI 与流程：TLS 验收后端拆分与 Mihomo 取证纳入门禁（#195、#199、#200、#204）；AnyTLS pin 精确比对（#198）；修复 `socks5 secure` 信号竞态（#186、#197）和测试 ETXTBSY（#185、#196）。不放宽任何门禁。
+- Cargo.toml、Cargo.lock 和当前版本文档同步为 0.3.5；不改变受管协议、state 格式或状态兼容规则。
+
+升级要求与已知问题见 [v0.3.5 发版说明](docs/RELEASE_NOTES_v0.3.5.md)。
+
 ## 0.3.4
 
 - TLS 证书固定（sing-box）：自签证书的 TLS 节点导出 sing-box 配置时改用 `certificate_public_key_sha256` 固定叶证书公钥，不再设置 `insecure`；外部 `--cert/--key` 节点不变。Clash Meta、分享链接和 NekoBox 仍为跳过证书校验，计划在 v0.3.5 处理（#155、#184、#187）。
