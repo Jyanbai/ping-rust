@@ -6,6 +6,7 @@ set -euo pipefail
 
 PING_RUST="${PING_RUST:-target/release/ping-rust}"
 SHOES_SHA256=83a31e39a622b0a28d74b8c73488bb8aa42b1758251b355685f65c80f484e5a6
+SHOES_37_SHA256=c594d7b30b474b6b3ab4cd30cc0996ba39aac2e66ffaadd725894037866a2705
 XRAY_26_TAG=v26.6.27
 XRAY_26_SHA256=b3e5902d06d6282fe53cfa2fc426058b9aeaa429b2c812e20887cd47f26d08bf
 XRAY_MIN_TAG=v25.5.16
@@ -21,6 +22,43 @@ download_checked() {
     --output "$archive" "$url"
   echo "$expected  $archive" | sha256sum --check --strict
 }
+
+prepare_pinned() {
+  local directory="$1" version="$2" digest="$SHOES_SHA256"
+  local -a bounds=()
+  if [[ "$version" == v0.3.7 ]]; then digest="$SHOES_37_SHA256"; fi
+  [[ "${5:-}" != bounded ]] || bounds=(-q --proto-redir '=https' --connect-timeout 8 --max-time 35 --retry-max-time 45)
+  pinned_archive "${3:-}" "$directory/shoes.tar.gz" "$digest" \
+    "https://github.com/cfal/shoes/releases/download/${version}/shoes-x86_64-unknown-linux-musl.tar.gz" "${bounds[@]}"
+  tar -xzf "$directory/shoes.tar.gz" -C "$directory"
+  test -x "$directory/shoes"
+  pinned_archive "${4:-}" "$directory/xray-26.zip" "$XRAY_26_SHA256" \
+    "https://github.com/XTLS/Xray-core/releases/download/${XRAY_26_TAG}/Xray-linux-64.zip" "${bounds[@]}"
+  unzip -oq "$directory/xray-26.zip" xray -d "$directory/xray-26"
+  chmod 0755 "$directory/xray-26/xray"
+}
+
+pinned_archive() {
+  local source="$1" target="$2" digest="$3" url="$4"
+  if [[ -n "$source" ]]; then
+    cp -- "$source" "$target"
+    printf '%s  %s\n' "$digest" "$target" | sha256sum --check --strict
+    return
+  fi
+  download_checked "$url" "$digest" "$target" "${@:5}"
+}
+
+case "${1:-}" in
+  --xhttp-stress)
+    shift
+    exec python3 -B "$(dirname -- "$0")/xhttp_stress.py" "$@"
+    ;;
+  --prepare-xhttp-stress)
+    [[ "$#" == 5 && "$2" == /* && -d "$2" && ( "$3" == v0.3.8 || "$3" == v0.3.7 ) ]]
+    prepare_pinned "$2" "$3" "$4" "$5" bounded
+    exit 0
+    ;;
+esac
 
 download_mihomo() {
   local destination="$1"
@@ -42,19 +80,9 @@ WORK="${WORK:-$RUNNER_TEMP/ping-rust-external-clients}"
 mkdir -p "$WORK/bin" "$WORK/logs" "$WORK/http"
 printf 'external client acceptance\n' >"$WORK/http/marker"
 
-download_checked \
-  "https://github.com/cfal/shoes/releases/download/v0.3.8/shoes-x86_64-unknown-linux-musl.tar.gz" \
-  "$SHOES_SHA256" "$WORK/bin/shoes.tar.gz"
-tar -xzf "$WORK/bin/shoes.tar.gz" -C "$WORK/bin"
+prepare_pinned "$WORK/bin" v0.3.8
 SHOES="$WORK/bin/shoes"
-test -x "$SHOES"
-
-download_checked \
-  "https://github.com/XTLS/Xray-core/releases/download/${XRAY_26_TAG}/Xray-linux-64.zip" \
-  "$XRAY_26_SHA256" "$WORK/bin/xray-26.zip"
-unzip -oq "$WORK/bin/xray-26.zip" xray -d "$WORK/bin/xray-26"
 XRAY_26="$WORK/bin/xray-26/xray"
-chmod 0755 "$XRAY_26"
 
 download_checked \
   "https://github.com/XTLS/Xray-core/releases/download/${XRAY_MIN_TAG}/Xray-linux-64.zip" \

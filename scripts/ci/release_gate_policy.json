@@ -170,6 +170,12 @@
     ]
   },
   "ubuntu-acceptance.yml": {
+    "XHTTP bounded stress regression": [
+      "Check XHTTP stress harness unit tests",
+      "Build current ping-rust release binary",
+      "Run XHTTP bounded stress regression",
+      "Upload XHTTP stress results"
+    ],
     "Debian 12 root/systemd runtime": [
       "Build Debian 12 systemd test image",
       "Start clean Debian 12 systemd container",

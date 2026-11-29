@@ -1700,6 +1700,59 @@ jobs:
           test ! -e /etc/shoes
           test ! -e /etc/systemd/system/shoes.service
 
+  # #159：XHTTP 有界压力回归（VLESS-XHTTP-REALITY，shoes v0.3.8，Xray v26.6.27）。
+  # 门槛冻结在 scripts/ci/xhttp_stress.py 的 FROZEN（来源 run 46237689902 的 5 路校准）；
+  # 改负载、客户端或 shoes 版本时，用 --calibrate 重新采集至少 5 路独立基线后再更新。
+  xhttp-stress:
+    name: XHTTP bounded stress regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - name: Check XHTTP stress harness unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B scripts/ci/test_xhttp_stress.py
+          python3 -B scripts/ci/test_external_client_acceptance.py
+      - name: Build current ping-rust release binary
+        shell: bash
+        run: cargo build --locked --release
+      - name: Install PyYAML
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' 2>/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq python3-yaml; }
+      - name: Run XHTTP bounded stress regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/xhttp-private"
+          sudo env PATH=/usr/bin:/bin \
+            PING_RUST="$PWD/target/release/ping-rust" \
+            XHTTP_PRIVATE_DIR="$RUNNER_TEMP/xhttp-private" \
+            XHTTP_RESULT_DIR="$RUNNER_TEMP/xhttp-results" \
+            bash scripts/ci/external-client-acceptance.sh --xhttp-stress </dev/null
+      - name: Summarize XHTTP stress results
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          f="$RUNNER_TEMP/xhttp-results/xhttp-stress.jsonl"
+          sudo test -f "$f" || { echo '未生成 xhttp-stress.jsonl' | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
+          sudo install -m 0644 "$f" "$RUNNER_TEMP/xhttp-stress.jsonl"
+          { echo '```'; cat "$RUNNER_TEMP/xhttp-stress.jsonl"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload XHTTP stress results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: xhttp-stress-results
+          path: ${{ runner.temp }}/xhttp-stress.jsonl
+          if-no-files-found: warn
+
   debian-systemd:
     name: Debian 12 root/systemd runtime
     runs-on: ubuntu-24.04
