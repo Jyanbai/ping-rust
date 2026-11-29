@@ -20,7 +20,7 @@
 
 - **重新导出自签 TLS 节点的客户端配置**：已分发的旧 Clash Meta、分享链接、二维码、NekoBox 配置仍是跳过证书校验，不会被远程修复。请用 `sudo prs` → 9) 工具 → 1) 导出客户端配置，或命令行 `sudo ping-rust export clash-meta --server <VPS 公网域名或 IP> --profile <节点 UUID>`（sing-box 同理，把 `clash-meta` 换成 `sing-box`；节点 UUID 可用 `sudo prs info` 查看），重新导入客户端。
 - **更换证书后需要重新导入**：Clash Meta 固定的是整张叶证书，证书续签后即使沿用原密钥也会被拒绝；sing-box 固定的是公钥，换密钥后同样需要重新导入。
-- **已有的公网 XHTTP 节点不会自动加限制**：升级和编辑都不会给旧节点补写 `limits`。需要时可删除后重建该节点（端口、凭据会变，需要重新导入客户端），或在节点文件中手动加入上述 `limits`。
+- **已有的公网 XHTTP 节点不会自动加限制**：升级和编辑都不会给旧节点补写 `limits`。需要时请删除后用新版重建该节点（端口、凭据会变，需要重新导入客户端）；不要只手动修改单个节点文件，聚合配置与节点文件不一致时后续修改会被拒绝。
 - **依赖分享链接或二维码的脚本**：对自签 TLS 节点，`prs url`、`prs qr` 和 `add --plain` 默认会非零退出。请改用 Clash Meta / sing-box 导出，或使用真实证书；确需旧行为时显式加 `--allow-insecure`。
 
 ## 已知问题
@@ -51,7 +51,7 @@ sudo ping-rust self-update --version v0.3.5
 
 如需升级内核，请在自更新成功后安排维护窗口：两种方式都会重启正在运行的 `shoes.service`，不会改变已有节点的端口、凭据或 SNI。
 
-要保留热重载资格，可以继续使用 v0.3.7 固定 pin（`verified-pin`），不必升级内核；如需升级到 v0.3.8 固定 pin，请用以下命令从源码编译（构建依赖和热重载条件见 [Hot Reload](../README.md#hot-reload)）：
+要保留热重载资格，可以继续使用 v0.3.7 固定 pin（`verified-pin`），不必升级内核；如需升级到 v0.3.8 固定 pin，请用以下命令从源码编译（构建依赖和热重载条件见 [Hot Reload](../README.md#hot-reload)）。注意 `sudo` 默认的 `secure_path` 通常不包含个人账号下的 `~/.cargo/bin`，请先确认 `sudo` 环境中能找到受信任的 `cargo`（例如为 root 安装工具链，或显式传入 `PATH`、`CARGO_HOME` 与 `RUSTUP_HOME`），否则会报“无法找到 cargo”且不会升级：
 
 ```bash
 sudo ping-rust update --method cargo
