@@ -1,6 +1,6 @@
 # ping-rust v0.3.5
 
-> 在 v0.3.4 基础上的安全与可用性版本：默认 shoes 升级到 v0.3.8；自签 TLS 节点的客户端导出不再默认跳过证书校验；修复 VPS 扫描 SNI 和添加协议失败后退回主菜单的问题。不改变受管协议、state 格式或状态兼容规则。发布以 tag 对应提交的全部 push 检查和 Release 门禁结果为准。
+> 在 v0.3.4 基础上的安全与可用性版本：默认 shoes 升级到 v0.3.8；自签 TLS 节点的客户端导出不再默认跳过证书校验；新建公网 XHTTP 节点默认启用资源限制；修复 VPS 扫描 SNI 和添加协议失败后退回主菜单的问题。不改变受管协议、state 格式或状态兼容规则。发布以 tag 对应提交的全部 push 检查和 Release 门禁结果为准。
 
 ## 本版变更
 
@@ -10,15 +10,17 @@
   - **sing-box**：沿用 v0.3.4 的证书公钥固定（#184），CI 实测 v1.14.2。
   - **分享链接、二维码、NekoBox**：默认拒绝，并提示改用 Clash Meta 或 sing-box 导出（#202）。确需旧行为时，在 `export`、`url`、`qr`、`add` 命令后加 `--allow-insecure`，会输出与旧版相同的跳过校验配置，并在 stderr 给出风险警告。菜单内不提供放行选项。
   - 普通 `add` 照常部署，只提示未生成分享链接；`add --plain` 对这类节点会在部署前拒绝，不新增节点。使用外部证书的节点不受影响。
+- **新建公网 XHTTP 节点默认资源限制**（#158、#208）：新建 VLESS-XHTTP-REALITY 节点按实际监听地址判断，非回环监听在 `reality_targets.<SNI>.protocol.limits` 写入 `max_sessions: 1024`、`max_pending_sessions: 256`、`max_requests: 4096`、`max_buffered_bytes: 134217728`（128 MiB），其余沿用 shoes 上游的有界默认值；回环监听不写，显式设置原样保留，不写 `global_limits`。CI 在 shoes v0.3.7 与 v0.3.8 上验证这些字段被解析（非法类型和拼错的键均被拒绝），并在真实 systemd 下验证热重载生效。
 - **修复 VPS 扫描 SNI**（#190、#192）：兼容 RealiTLScanner 的 `CERT_DOMAIN` 列名，不再报“CSV 缺少 CERT/域名列”。
 - **添加协议时 SNI 失败原地重试**（#191、#193）：推荐 SNI 或探测失败后留在当前步骤，可重试、换方式或手动输入，不再直接退回主菜单。
 - **文案**：`info` 提示改为 `sudo prs info`（#189）。
-- **CI 与流程**：TLS 验收拆分为可复用后端，并新增 Mihomo 证书固定取证（#195、#199、#204）；AnyTLS 导出 pin 与 OpenSSL 独立计算值精确比对（#198）；修复 `socks5 secure` 预检结束时的信号竞态（#186、#197）和测试偶发 ETXTBSY（#185、#196）。不放宽任何门禁。
+- **CI 与流程**：新增 XHTTP 有界压力回归，纳入门禁（#159、#209）：默认限制下 384 个请求的成功率、p95、shoes 内存与文件句柄增长，以及会话上限生效、释放后恢复；门槛来自 5 路 runner 实测基线。TLS 验收拆分为可复用后端，并新增 Mihomo 证书固定取证（#195、#199、#204）；AnyTLS 导出 pin 与 OpenSSL 独立计算值精确比对（#198）；修复 `socks5 secure` 预检结束时的信号竞态（#186、#197）和测试偶发 ETXTBSY（#185、#196）。不放宽任何门禁。
 
 ## 升级后需要你操作的事项
 
 - **重新导出自签 TLS 节点的客户端配置**：已分发的旧 Clash Meta、分享链接、二维码、NekoBox 配置仍是跳过证书校验，不会被远程修复。请用 `sudo prs` → 9) 工具 → 1) 导出客户端配置，或命令行 `sudo ping-rust export clash-meta --server <VPS 公网域名或 IP> --profile <节点 UUID>`（sing-box 同理，把 `clash-meta` 换成 `sing-box`；节点 UUID 可用 `sudo prs info` 查看），重新导入客户端。
 - **更换证书后需要重新导入**：Clash Meta 固定的是整张叶证书，证书续签后即使沿用原密钥也会被拒绝；sing-box 固定的是公钥，换密钥后同样需要重新导入。
+- **已有的公网 XHTTP 节点不会自动加限制**：升级和编辑都不会给旧节点补写 `limits`。需要时可删除后重建该节点（端口、凭据会变，需要重新导入客户端），或在节点文件中手动加入上述 `limits`。
 - **依赖分享链接或二维码的脚本**：对自签 TLS 节点，`prs url`、`prs qr` 和 `add --plain` 默认会非零退出。请改用 Clash Meta / sing-box 导出，或使用真实证书；确需旧行为时显式加 `--allow-insecure`。
 
 ## 已知问题
