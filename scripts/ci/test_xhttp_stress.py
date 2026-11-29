@@ -1,6 +1,6 @@
 """Socket-free contracts for the XHTTP pressure runner."""
 
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager
 from copy import deepcopy
 import io
 import json
@@ -13,9 +13,13 @@ from unittest.mock import AsyncMock, Mock, patch
 import xhttp_stress as stress
 
 
+async def inline(command, *args, **kwargs):
+    return command(*args, **kwargs)
+
+
 class ProbeTest(unittest.IsolatedAsyncioTestCase):
     async def test_dependencies_retry_until_business_deadline_with_private_reason(self):
-        for reason in ("probe-shoes-listen", "probe-xray-socks", "probe-origin"):
+        for reason in ("probe-shoes-listen", "probe-xray-socks", "probe-origin", "probe-dest"):
             with self.subTest(reason=reason):
                 output = io.StringIO()
                 now = 100.0
@@ -45,6 +49,42 @@ class ProbeTest(unittest.IsolatedAsyncioTestCase):
             await stress.wait_ready(runner, "probe-origin", check)
         self.assertEqual(check.await_count, 3)
 
+    async def test_dest_requires_tls13_x25519_verified_sni_and_alpn(self):
+        runner = stress.Runner(io.StringIO(), calibrate=True)
+        with (patch.object(runner, "command", side_effect=[stress.Failure("probe-dest"),
+                    "ALPN protocol: http/1.1\n", "ALPN protocol: h2\n"]) as command,
+              patch.object(stress.aio, "to_thread", inline),
+              patch.object(stress.aio, "sleep", new_callable=AsyncMock)):
+            await stress.wait_dest(runner)
+        self.assertEqual(command.call_count, 3)
+        self.assertEqual(command.call_args.args, (
+            "openssl", "s_client", "-connect", "www.cloudflare.com:443", "-servername", "www.cloudflare.com",
+            "-verify_hostname", "www.cloudflare.com", "-verify_return_error", "-tls1_3", "-groups", "X25519",
+            "-alpn", "h2,http/1.1"))
+        self.assertEqual(command.call_args.kwargs["reason"], "probe-dest")
+        self.assertLessEqual(command.call_args.kwargs["cap"], stress.PROBE_SECONDS)
+
+    async def test_dest_blocks_unit_start_and_shares_unit_namespace(self):
+        for ready in (False, True):
+            with self.subTest(ready=ready):
+                runner = Mock(shoes="shoes", directory=Path("."), remaining=Mock(return_value=10), unit="unit")
+                listener = Mock(wait_closed=AsyncMock())
+                with (patch.object(stress.aio, "start_server", AsyncMock(return_value=listener)),
+                      patch.object(stress, "wait_origin", AsyncMock()),
+                      patch.object(stress, "wait_dest", AsyncMock(side_effect=None if ready else
+                                   stress.Failure("probe-dest"))) as dest,
+                      patch.object(stress, "wait_tcp", AsyncMock(side_effect=stress.Failure("probe-shoes-listen"))),
+                      self.assertRaisesRegex(stress.Failure, "probe-shoes-listen" if ready else "probe-dest")):
+                    runner.command.side_effect = lambda *_args, **_kwargs: dest.assert_awaited_once_with(runner)
+                    runner.monitor = AsyncMock()
+                    await stress.scenario_work(runner, {}, small=True)
+                dest.assert_awaited_once_with(runner)
+                if ready:
+                    self.assertIn(f"--property=NetworkNamespacePath=/proc/{os.getpid()}/ns/net",
+                                  runner.command.call_args.args)
+                else:
+                    runner.command.assert_not_called()
+
     async def test_exact_startup_probe_is_required_before_warmup(self):
         for outcome in ("probe-handshake", "probe-marker", "wrong-status", "missing-hit", "ready"):
             with self.subTest(outcome=outcome):
@@ -58,15 +98,15 @@ class ProbeTest(unittest.IsolatedAsyncioTestCase):
                     nonlocal now
                     now += seconds
 
-                async def inline(command, *args, **kwargs):
-                    return command(*args, **kwargs)
-
                 @asynccontextmanager
                 async def ready_client(*_):
                     events.append("socks-ready")
                     yield 25320
 
                 def curl(*args, **kwargs):
+                    if args[0] == "journalctl":
+                        self.assertEqual(outcome, "probe-handshake")
+                        return "REALITY requires a hostname destination private-endpoint"
                     self.assertEqual(events[0], "socks-ready")
                     self.assertTrue(all(event == "probe" for event in events[1:]))
                     events.append("probe")
@@ -87,6 +127,7 @@ class ProbeTest(unittest.IsolatedAsyncioTestCase):
                     return True, 1
 
                 expected = "probe-handshake" if outcome == "probe-handshake" else "probe-marker"
+                runner.directory, runner.unit = Path.cwd(), "test-unit.service"
                 with (patch.object(stress, "client", ready_client),
                       patch.object(stress, "time", Mock(monotonic=lambda: now)),
                       patch.object(stress.aio, "sleep", side_effect=advance),
@@ -96,8 +137,10 @@ class ProbeTest(unittest.IsolatedAsyncioTestCase):
                     if outcome == "ready":
                         await stress.warmup_trial(runner, origin, {})
                     else:
-                        with self.assertRaisesRegex(stress.Failure, f"^{expected}$"):
+                        with self.assertRaisesRegex(stress.Failure, f"^{expected}$") as error:
                             await stress.warmup_trial(runner, origin, {})
+                        if outcome == "probe-handshake":
+                            self.assertEqual(error.exception.reason_detail, "reality-dest-unreachable")
                 if outcome == "ready":
                     self.assertEqual(request.await_count, stress.SLOTS)
                     self.assertEqual(json.loads(output.getvalue())["phase"], "warmup")
@@ -105,7 +148,32 @@ class ProbeTest(unittest.IsolatedAsyncioTestCase):
                     request.assert_not_awaited()
                     self.assertEqual(output.getvalue(), "")
                 if outcome == "probe-handshake":
-                    self.assertGreater(command.call_count, 1)
+                    self.assertGreater(sum(call.args[0] == "curl" for call in command.call_args_list), 1)
+
+    async def test_only_warmup_client_captures_diagnostics_with_dest_sni(self):
+        fields = {"SNI": "www.cloudflare.com", "Reality 公钥": "synthetic-key",
+                  "Short ID": "synthetic-short-id", "UUID": "synthetic-id"}
+        with tempfile.TemporaryDirectory() as root:
+            runner = Mock(directory=Path(root), xray="xray", env={})
+            child = Mock(poll=Mock(return_value=None))
+
+            def spawn(*args, stdout, stderr, **kwargs):
+                self.assertIs(stdout, stderr)
+                conf = json.loads(args[0][-1].read_text())
+                settings = conf["outbounds"][0]["streamSettings"]
+                self.assertEqual(settings["realitySettings"]["serverName"], "www.cloudflare.com")
+                if stdout != stress.sp.DEVNULL:
+                    self.assertEqual(conf["log"]["access"], "none")
+                    stdout.write(b"private diagnostic")
+                return child
+
+            with (patch.object(stress.sp, "Popen", side_effect=spawn),
+                  patch.object(stress.aio, "to_thread", inline),
+                  patch.object(stress, "wait_tcp", AsyncMock())):
+                async with stress.client(runner, fields, "load", stress.TRIAL_PORT):
+                    self.assertFalse((runner.directory / stress.XRAY_PROBE_LOG).exists())
+                async with stress.client(runner, fields, "warmup", stress.TRIAL_PORT):
+                    self.assertEqual((runner.directory / stress.XRAY_PROBE_LOG).read_bytes(), b"private diagnostic")
 
 
 class VerdictTest(unittest.TestCase):
@@ -166,6 +234,53 @@ class VerdictTest(unittest.TestCase):
 
 
 class RunnerContractTest(unittest.TestCase):
+    def test_stress_config_keeps_only_generated_loopback_listener_and_acceptance_dest(self):
+        target = {"dest": "www.cloudflare.com:443"}
+        config = [{"address": f"0.0.0.0:{stress.SHOES_PORT}", "protocol": {
+            "reality_targets": {"www.cloudflare.com": target}}}]
+        stress.bind_loopback(config)
+        self.assertEqual(config[0]["address"], f"127.0.0.1:{stress.SHOES_PORT}")
+        self.assertEqual(target, {"dest": "www.cloudflare.com:443"})
+        with self.assertRaisesRegex(stress.Failure, "generation"):
+            stress.bind_loopback(config + [{"address": "0.0.0.0:25214"}])
+        config[0]["address"] = f"0.0.0.0:{stress.SHOES_PORT}"
+        target["dest"] = "127.0.0.1:25213"
+        with self.assertRaisesRegex(stress.Failure, "generation"):
+            stress.bind_loopback(config)
+
+    def test_handshake_detail_uses_both_logs_and_only_exports_enums(self):
+        for journal, xray, expected in (
+            ("REALITY requires a hostname destination", "", "reality-dest-unreachable"),
+            ("", "REALITY: processed invalid connection", "reality-auth"),
+            ("AlertReceived(ProtocolVersion)", "", "tls-version"),
+            ("", "xhttp: invalid path", "xhttp-path"),
+            ("unrecognized error", "bad TLS or path", "unknown"),
+            ("", "REALITY: failed to dial TCP", "unknown"),
+        ):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as root:
+                output = io.StringIO()
+                sentinel = "private-endpoint"
+                command = Mock(return_value=f"{journal} {sentinel}")
+
+                def exercise(runner, _):
+                    runner.scenario, runner.unit, runner.command = "default", "unit.service", command
+                    runner.directory = Path(root)
+                    (runner.directory / stress.XRAY_PROBE_LOG).write_text(f"{xray} {sentinel}")
+                    detail = stress.handshake_detail(runner)
+                    raise stress.Failure("probe-handshake", reason_detail=detail)
+
+                with patch.dict(os.environ, {"XHTTP_RESULT_DIR": root}):
+                    self.assertEqual(stress.main(["--calibrate"], output, exercise), 1)
+                self.assertEqual(command.call_args.args[:3], ("journalctl", "--unit", "unit.service"))
+                self.assertNotIn(sentinel, output.getvalue())
+                self.assertEqual((Path(root) / "xhttp-stress.jsonl").read_text(), output.getvalue())
+                self.assertEqual([json.loads(line)["reason_detail"] for line in output.getvalue().splitlines()],
+                                 [expected, expected])
+        output = io.StringIO()
+        stress.Runner(output, calibrate=True).record("default", "failure", reason="probe-handshake",
+                                                     reason_detail="private-endpoint")
+        self.assertEqual(json.loads(output.getvalue())["reason_detail"], "unknown")
+
     def test_actual_sni_limits_and_only_changed_value(self):
         sni = "stress.example.com"
         targets = {sni: {"protocol": {"type": "xhttp", "limits": dict(stress.DEFAULT_LIMITS)}},
@@ -222,12 +337,20 @@ class RunnerContractTest(unittest.TestCase):
 
     def test_startup_failure_stops_unit_before_checking_listeners(self):
         runner = Mock(env={}, shoes="shoes", **{"command.return_value": ""})
-        with (patch.object(stress, "isolated", lambda _: nullcontext()),
-              patch.object(stress, "scenario_work", side_effect=stress.Failure("startup")),
+        with (patch.object(stress, "scenario_work", side_effect=stress.Failure("startup")),
               self.assertRaisesRegex(stress.Failure, "startup")):
             stress.scenario(runner, Path("."), {}, small=True)
         self.assertEqual(runner.method_calls[-2][0], "stop_unit")
         self.assertEqual(runner.command.call_args.args[0], "ss")
+        self.assertIn(f"sport = :{stress.ORIGIN_PORT}", runner.command.call_args.args[-1])
+
+    def test_busy_reserved_port_prevents_startup(self):
+        runner = Mock(env={}, shoes="shoes", **{"command.return_value": "listener"})
+        with self.assertRaisesRegex(stress.Failure, "^startup$"):
+            stress.scenario(runner, Path("."), {}, small=True)
+        self.assertEqual(runner.command.call_count, 1)
+        self.assertEqual(runner.command.call_args.args[0], "ss")
+        runner.stop_unit.assert_not_called()
 
     def test_result_write_failure_still_reports_after_cleanup(self):
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {"XHTTP_RESULT_DIR": root}):

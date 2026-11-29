@@ -2,25 +2,28 @@
 
 import asyncio as aio
 from collections import Counter
-from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, contextmanager, suppress
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, suppress
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 import filecmp
 import json
 import os
 from pathlib import Path
+import re
 import resource
 import secrets
 import shutil
 import signal
-import ssl
 import subprocess as sp
 import sys
 import tempfile
 import time
 DEFAULT_LIMITS = dict(max_sessions=1024, max_pending_sessions=256, max_requests=4096, max_buffered_bytes=134217728)
-SNI, XHTTP_PATH = "stress.example.com", "/0123456789abcdef"
-SHOES_PORT, ORIGIN_PORT, TLS_PORT = 25211, 25212, 25213
+SNI, XHTTP_PATH = "www.cloudflare.com", "/0123456789abcdef"
+DEST = f"{SNI}:443"
+SHOES_PORT, ORIGIN_PORT = 25211, 25212
+CONTROL_PORTS = tuple(range(25300, 25305))
+RECOVERY_PORT, TRIAL_PORT = 25311, 25320
 SLOTS, WAVES, PER_WAVE, REQUEST_SECONDS = 16, 3, 128, 3
 PROBE_SECONDS, PROBE_INTERVAL = 5, 0.05
 BODY_BYTES, IDLE_SAMPLES, DRAIN_SECONDS = 64, 3, 5
@@ -45,17 +48,31 @@ FROZEN = None  # When frozen: {"v0.3.8": Thresholds(...)}
 
 REASONS = frozenset(("arguments calibration_required dependencies prepare binary_mismatch isolation generation "
                      "limits_config dry_run startup client_exited probe probe-shoes-listen probe-xray-socks "
-                     "probe-origin probe-handshake probe-marker warmup drain deadline interrupted cleanup result_write "
+                     "probe-origin probe-dest probe-handshake probe-marker warmup drain deadline interrupted cleanup "
+                     "result_write "
                      "internal service_inactive service_changed missing_samples incomplete_load empty_wave success_rate "
                      "latency rss_growth fd_growth positive_control hold_barrier fifth_succeeded rejected_reached_origin "
                      "holders_lost release_failed recovery_failed").split())
+HANDSHAKE_PATTERNS = (
+    ("reality-dest-unreachable", r"\b(?:reality|dest(?:ination)?|target)\b.*\b(?:requires a hostname destination|"
+                                 r"connection refused|network is unreachable|failed to (?:dial|resolve|connect)|"
+                                 r"dns (?:error|lookup failed)|no such host|timed out)\b"),
+    ("tls-version", r"\b(?:protocol[ -]?version|wrong version number|unsupported tls)\b"),
+    ("reality-auth", r"\breality\b.*\b(?:processed invalid connection|received real certificate|"
+                     r"authentication failed|invalid short[ _-]?id)\b"),
+    ("xhttp-path", r"\b(?:xhttp|splithttp)\b.*\b(?:invalid path|path mismatch|unexpected path|404 not found)\b"),
+)
+REASON_DETAILS = frozenset(name for name, _ in HANDSHAKE_PATTERNS) | {"unknown"}
+XRAY_PROBE_LOG = "xray-warmup.log"
 METRICS = frozenset(("attempted successful success_bp p95_ms baseline_rss_kib peak_rss_kib end_rss_kib rss_delta_kib "
                      "baseline_fd peak_fd end_fd fd_delta baseline_samples end_samples wave_1_successful wave_2_successful "
                      "wave_3_successful control held rejected_success rejected_hits survivors released recovered").split())
 
 
 class Failure(Exception):
-    pass
+    def __init__(self, *args, reason_detail=None):
+        super().__init__(*args)
+        self.reason_detail = reason_detail
 
 
 def require(condition, reason):
@@ -66,6 +83,16 @@ def require(condition, reason):
 def contains_global(value):
     return ("global_limits" in value or any(map(contains_global, value.values())) if isinstance(value, dict)
             else isinstance(value, list) and any(map(contains_global, value)))
+
+
+def bind_loopback(document):
+    try:
+        require(isinstance(document, list) and len(document) == 1
+                and document[0]["address"] == f"0.0.0.0:{SHOES_PORT}"
+                and document[0]["protocol"]["reality_targets"][SNI]["dest"] == DEST, "generation")
+    except (KeyError, TypeError):
+        raise Failure("generation") from None
+    document[0]["address"] = f"127.0.0.1:{SHOES_PORT}"
 
 
 def small_budget(document, sni):
@@ -143,7 +170,7 @@ class Runner:
         require(seconds > 0, "cleanup" if cleanup else "deadline")
         return min(cap, seconds)
 
-    def record(self, scenario, phase, *, metrics=None, reason=None, status=None):
+    def record(self, scenario, phase, *, metrics=None, reason=None, reason_detail=None, status=None):
         reason = reason if reason is None or reason in REASONS else "internal"
         record = dict(scenario=scenario, phase=phase, status=status or ("failed" if reason else "observed"),
                       reason=reason, mode="calibrate" if self.calibrate else "regression",
@@ -157,6 +184,9 @@ class Runner:
                       limits=DEFAULT_LIMITS | ({"max_sessions": 4} if scenario == "small" else {}),
                       thresholds=asdict(self.thresholds) if self.thresholds else None,
                       service_active=self.active)
+        if reason == "probe-handshake":
+            record["reason_detail"] = (reason_detail if type(reason_detail) is str and reason_detail in REASON_DETAILS
+                                       else "unknown")
         record.update({key: value for key, value in (metrics or {}).items()
                        if key in METRICS and type(value) in (int, bool)})
         line = json.dumps(record, sort_keys=True) + "\n"
@@ -253,20 +283,6 @@ class Runner:
             await aio.sleep(1)
             samples.append(self.sample())
         return samples
-
-
-@contextmanager
-def isolated(runner):
-    with open("/proc/self/ns/net", "rb") as original:
-        try:
-            os.unshare(os.CLONE_NEWNET)
-        except OSError:
-            raise Failure("isolation") from None
-        try:
-            runner.command("ip", "link", "set", "lo", "up", reason="isolation")
-            yield
-        finally:
-            os.setns(original.fileno(), os.CLONE_NEWNET)
 
 
 class Origin:
@@ -393,7 +409,9 @@ async def wait_tcp(runner, port, reason, alive=None):
 @asynccontextmanager
 async def client(runner, fields, number, socks_port):
     public_key = fields["Reality 公钥"]
-    config = dict(log={"loglevel": "none"}, inbounds=[dict(listen="127.0.0.1", port=socks_port,
+    diagnose = number == "warmup"
+    config = dict(log={"access": "none", "loglevel": "info" if diagnose else "none"},
+                  inbounds=[dict(listen="127.0.0.1", port=socks_port,
                   protocol="socks", settings={"udp": False})], outbounds=[dict(protocol="vless",
                   settings={"vnext": [dict(address="127.0.0.1", port=SHOES_PORT,
                   users=[dict(id=fields["UUID"], encryption="none")])]}, streamSettings=dict(network="xhttp",
@@ -403,8 +421,10 @@ async def client(runner, fields, number, socks_port):
     path = runner.directory / f"xray-{number}.json"
     path.write_text(json.dumps(config))
     await aio.to_thread(runner.command, runner.xray, "run", "-test", "-c", path, reason="startup", cap=5)
-    child = sp.Popen([runner.xray, "run", "-c", path], cwd=runner.directory, env=runner.env,
-                     stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL, start_new_session=True)
+    with ExitStack() as logs:
+        log = logs.enter_context((runner.directory / XRAY_PROBE_LOG).open("wb")) if diagnose else sp.DEVNULL
+        child = sp.Popen([runner.xray, "run", "-c", path], cwd=runner.directory, env=runner.env,
+                         stdin=sp.DEVNULL, stdout=log, stderr=log, start_new_session=True)
     try:
         await wait_tcp(runner, socks_port, "probe-xray-socks", alive=lambda: child.poll() is None)
         yield socks_port
@@ -447,8 +467,8 @@ async def heartbeat(origin, tokens, readers):
 async def limits_trial(runner, origin, inputs, small):
     count = 4 if small else 5
     async with AsyncExitStack() as clients:
-        ports = [await clients.enter_async_context(client(runner, inputs, index, 25300 + index))
-                 for index in range(count)]
+        ports = [await clients.enter_async_context(client(runner, inputs, index, port))
+                 for index, port in enumerate(CONTROL_PORTS[:count])]
         with ExitStack() as writers:
             tokens, readers = await held_group(runner, origin, ports, writers,
                                                "hold_barrier" if small else "positive_control")
@@ -459,7 +479,7 @@ async def limits_trial(runner, origin, inputs, small):
                 await aio.gather(*(origin.release(token, *peer) for token, peer in zip(tokens, readers)))
             else:
                 rejected = origin.marker()
-                async with client(runner, inputs, "fifth", 25304) as fifth:
+                async with client(runner, inputs, "fifth", CONTROL_PORTS[-1]) as fifth:
                     window = time.monotonic() + REJECT_SECONDS
                     ok, _ = await request(fifth, rejected, REJECT_SECONDS)
                     await aio.sleep(max(0, window - time.monotonic()))
@@ -473,7 +493,7 @@ async def limits_trial(runner, origin, inputs, small):
                 runner.progress["released"] = True
                 try:
                     async with aio.timeout(RECOVERY_SECONDS):
-                        async with client(runner, inputs, "recovery", 25311) as recovery:
+                        async with client(runner, inputs, "recovery", RECOVERY_PORT) as recovery:
                             token = origin.marker()
                             ok, _ = await request(recovery, token)
                             runner.progress["recovered"] = ok and origin.hits[token] == 1
@@ -490,8 +510,21 @@ async def limits_trial(runner, origin, inputs, small):
         runner.record("default", "control", metrics=runner.progress)
 
 
+def handshake_detail(runner):
+    journal, xray = "", ""
+    with suppress(Failure, OSError, UnicodeError):
+        journal = runner.command("journalctl", "--unit", runner.unit, "--no-pager", "--quiet", "--output=cat",
+                                 "--lines=60", reason="probe-handshake", cap=2, output=sp.PIPE)
+    with suppress(OSError), (runner.directory / XRAY_PROBE_LOG).open("rb") as log:
+        log.seek(max(0, log.seek(0, os.SEEK_END) - 65536))
+        xray = log.read(65536).decode(errors="replace")
+    return next((name for name, pattern in HANDSHAKE_PATTERNS
+                 if re.search(pattern, journal, re.IGNORECASE)
+                 or (name != "reality-dest-unreachable" and re.search(pattern, xray, re.IGNORECASE))), "unknown")
+
+
 async def warmup_trial(runner, origin, inputs):
-    async with client(runner, inputs, "warmup", 25320) as port:
+    async with client(runner, inputs, "warmup", TRIAL_PORT) as port:
         async def probe(seconds):
             token = origin.marker()
             try:
@@ -509,7 +542,13 @@ async def warmup_trial(runner, origin, inputs):
             require(response == token + "200" and origin.hits[token] == 1, "probe-marker")
             return True
 
-        await wait_ready(runner, "probe-handshake", probe)
+        try:
+            await wait_ready(runner, "probe-handshake", probe)
+        except Failure as error:
+            if error.args == ("probe-handshake",):
+                detail = await aio.to_thread(handshake_detail, runner)
+                raise Failure("probe-handshake", reason_detail=detail) from None
+            raise
         async with aio.timeout(runner.remaining(BUSINESS_SECONDS)):
             require(all(ok for ok, _ in await aio.gather(*(request(port, origin.marker()) for _ in range(SLOTS)))),
                     "warmup")
@@ -520,7 +559,7 @@ async def load_trial(runner, origin, inputs):
     baseline = await runner.idle(origin)
     runner.peak = tuple(map(max, zip(*baseline)))
     waves = []
-    async with client(runner, inputs, "load", 25320) as port:
+    async with client(runner, inputs, "load", TRIAL_PORT) as port:
         slots = aio.Semaphore(SLOTS)
 
         async def send():
@@ -537,75 +576,74 @@ async def load_trial(runner, origin, inputs):
     reason, runner.progress = load_verdict(waves, baseline, end, runner.peak, runner.thresholds)
     require(reason is None, reason)
     runner.record("default", "load", metrics=runner.progress)
-    async with client(runner, inputs, "post", 25320) as port:
+    async with client(runner, inputs, "post", TRIAL_PORT) as port:
         require((await request(port, origin.marker()))[0], "probe")
         runner.sample()
     runner.record("default", "post_probe")
 
 
-async def check_local_peers(runner, origin, certificate):
-    context = ssl.create_default_context(cafile=str(certificate))
-    context.minimum_version = ssl.TLSVersion.TLSv1_3
-    context.set_alpn_protocols(["h2"])
+async def wait_dest(runner):
+    async def ready(seconds):
+        try:
+            handshake = await aio.to_thread(
+                runner.command, "openssl", "s_client", "-connect", DEST, "-servername", SNI,
+                "-verify_hostname", SNI, "-verify_return_error", "-tls1_3", "-groups", "X25519",
+                "-alpn", "h2,http/1.1", reason="probe-dest", cap=seconds, output=sp.PIPE,
+            )
+        except Failure as error:
+            if error.args != ("probe-dest",):
+                raise
+            return False
+        return "ALPN protocol: h2" in handshake.splitlines()
 
-    async def cover_ready(seconds):
-        _, writer = await aio.open_connection("127.0.0.1", TLS_PORT, ssl=context, server_hostname=SNI,
-                                              ssl_handshake_timeout=seconds)
-        alpn = writer.get_extra_info("ssl_object").selected_alpn_protocol()
-        writer.transport.abort()
-        return alpn == "h2"
+    await wait_ready(runner, "probe-dest", ready)
 
+
+async def wait_origin(runner, origin):
     async def origin_ready(seconds):
         token = origin.marker()
         ok, _ = await request(None, token, seconds)
         return ok and origin.hits[token] == 1
 
     await wait_ready(runner, "probe-origin", origin_ready)
-    await wait_ready(runner, "probe-handshake", cover_ready)
 
 
-async def scenario_work(runner, inputs, certificate, key, small):
+async def scenario_work(runner, inputs, small):
     runner.identity, runner.peak, runner.health_failure = None, (0, 0), None
     aio.get_running_loop().set_exception_handler(lambda *_: setattr(runner, "health_failure", "internal"))
-    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    tls.minimum_version = ssl.TLSVersion.TLSv1_3
-    tls.set_alpn_protocols(["h2"])
-    tls.load_cert_chain(certificate, key)
-    cover = await aio.start_server(lambda _, writer: writer.close(), "127.0.0.1", TLS_PORT,
-                                   ssl=tls, ssl_handshake_timeout=REQUEST_SECONDS, ssl_shutdown_timeout=1)
-    async with cover:
-        origin, watcher = Origin(), None
-        listener = await aio.start_server(origin.serve, "127.0.0.1", ORIGIN_PORT, limit=4096, backlog=32)
-        try:
-            await check_local_peers(runner, origin, certificate)
-            runtime = int(runner.remaining(BUSINESS_SECONDS)) + 1
-            runner.command("systemd-run", "--quiet", "--collect", "--expand-environment=no", "--unit", runner.unit,
-                           "--service-type=exec", "--property=Restart=no", "--property=KillMode=control-group",
-                           "--property=TimeoutStartSec=8s", "--property=TimeoutStopSec=4s",
-                           "--property=StandardOutput=null", "--property=StandardError=null", "--property=UMask=0077",
-                           "--working-directory", runner.directory, "--setenv", f"TMPDIR={runner.directory}",
-                           "--property=LimitCORE=0", f"--property=RuntimeMaxSec={runtime}s",
-                           f"--property=NetworkNamespacePath=/proc/{os.getpid()}/ns/net",
-                           "--", runner.shoes, runner.directory / "config.yaml", reason="startup", cap=10)
-            runner.sample()
-            watcher = aio.create_task(runner.monitor())
-            await wait_tcp(runner, SHOES_PORT, "probe-shoes-listen")
+    origin, watcher = Origin(), None
+    listener = await aio.start_server(origin.serve, "127.0.0.1", ORIGIN_PORT, limit=4096, backlog=32)
+    try:
+        await wait_origin(runner, origin)
+        await wait_dest(runner)
+        runtime = int(runner.remaining(BUSINESS_SECONDS)) + 1
+        runner.command("systemd-run", "--quiet", "--collect", "--expand-environment=no", "--unit", runner.unit,
+                       "--service-type=exec", "--property=Restart=no", "--property=KillMode=control-group",
+                       "--property=TimeoutStartSec=8s", "--property=TimeoutStopSec=4s",
+                       "--property=StandardOutput=journal", "--property=StandardError=journal", "--property=UMask=0077",
+                       "--working-directory", runner.directory, "--setenv", f"TMPDIR={runner.directory}",
+                       "--property=LimitCORE=0", f"--property=RuntimeMaxSec={runtime}s",
+                       f"--property=NetworkNamespacePath=/proc/{os.getpid()}/ns/net",
+                       "--", runner.shoes, runner.directory / "config.yaml", reason="startup", cap=10)
+        runner.sample()
+        watcher = aio.create_task(runner.monitor())
+        await wait_tcp(runner, SHOES_PORT, "probe-shoes-listen")
+        if not small:
+            await warmup_trial(runner, origin, inputs)
+        async with aio.timeout(runner.remaining(BUSINESS_SECONDS)):
             if not small:
-                await warmup_trial(runner, origin, inputs)
-            async with aio.timeout(runner.remaining(BUSINESS_SECONDS)):
-                if not small:
-                    await load_trial(runner, origin, inputs)
-                    runner.progress.clear()
-                await limits_trial(runner, origin, inputs, small)
-                runner.sample()
-        finally:
-            if watcher:
-                watcher.cancel()
-                with suppress(aio.CancelledError):
-                    await watcher
-            listener.close()
-            await origin.close()
-            await aio.wait_for(listener.wait_closed(), 2)
+                await load_trial(runner, origin, inputs)
+                runner.progress.clear()
+            await limits_trial(runner, origin, inputs, small)
+            runner.sample()
+    finally:
+        if watcher:
+            watcher.cancel()
+            with suppress(aio.CancelledError):
+                await watcher
+        listener.close()
+        await origin.close()
+        await aio.wait_for(listener.wait_closed(), 2)
 
 
 def scenario(runner, root, inputs, small):
@@ -613,26 +651,27 @@ def scenario(runner, root, inputs, small):
     runner.directory = root / runner.scenario
     runner.env.update(HOME=str(runner.directory), TMPDIR=str(runner.directory))
     runner.unit = f"prs-xhttp-stress-{secrets.token_hex(10)}.service"
-    with isolated(runner), ExitStack() as cleanup:
-        def no_listeners():
-            sockets = runner.command("ss", "-H", "-ltnu", reason="cleanup", cap=3, cleanup=True, output=sp.PIPE)
-            require(not sockets.strip(), "cleanup")
+    ports = (SHOES_PORT, ORIGIN_PORT, *CONTROL_PORTS, RECOVERY_PORT, TRIAL_PORT)
+    port_filter = "( " + " or ".join(f"sport = :{port}" for port in ports) + " )"
 
-        cleanup.callback(no_listeners)
+    def no_listeners(reason, cleanup=False):
+        sockets = runner.command("ss", "-H", "-ltnu", port_filter, reason=reason, cap=3, cleanup=cleanup,
+                                 output=sp.PIPE)
+        require(not sockets.strip(), reason)
+
+    no_listeners("startup")
+    with ExitStack() as cleanup:
+        cleanup.callback(no_listeners, "cleanup", cleanup=True)
         config = runner.directory / "config.yaml"
         runner.command(runner.shoes, "--dry-run", config, reason="dry_run", cap=15)
-        certificate, key = (runner.directory / name for name in ("tls.crt", "tls.key"))
-        runner.command("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
-                       "-nodes", "-days", "1", "-subj", f"/CN={SNI}", "-addext", f"subjectAltName=DNS:{SNI}",
-                       "-out", certificate, "-keyout", key, reason="startup")
         cleanup.callback(runner.stop_unit, runner.unit)
-        aio.run(scenario_work(runner, inputs, certificate, key, small), debug=False)
+        aio.run(scenario_work(runner, inputs, small), debug=False)
 
 
 def execute(runner, cleanup):
-    require(os.geteuid() == 0 and hasattr(os, "unshare") and hasattr(os, "setns") and all(map(shutil.which,
-            ("bash", "curl", "sha256sum", "tar", "unzip", "mount", "unshare", "ip", "ss", "openssl",
-             "systemd-run", "systemctl"))), "dependencies")
+    require(os.geteuid() == 0 and all(map(shutil.which,
+            ("bash", "curl", "sha256sum", "tar", "unzip", "mount", "unshare", "ss", "openssl",
+             "journalctl", "systemd-run", "systemctl"))), "dependencies")
     try:
         import yaml
     except ImportError:
@@ -672,16 +711,19 @@ def execute(runner, cleanup):
         runner.command("unshare", "--mount", "--net", "--propagation", "private", "--", "bash", "-ec",
                        'mount --bind "$1" /usr/local/bin; shift; exec "$@"', "bash", runner.shoes.parent,
                        ping_rust, "generate", "vless-xhttp-reality", "--port", str(SHOES_PORT),
-                       "--server-name", SNI, "--dest", f"127.0.0.1:{TLS_PORT}", "--xhttp-path", XHTTP_PATH,
+                       "--server-name", SNI, "--xhttp-path", XHTTP_PATH,
                        "--output", default / "config.yaml", reason="generation", output=log, cap=25)
         log.seek(0)
         inputs = log.read()
     try:
         fields = dict(line.split("：", 1) for line in inputs.splitlines() if "：" in line)
         require(fields.get("SNI") == SNI, "generation")
-        original = yaml.safe_load((default / "config.yaml").read_text())
+        config = default / "config.yaml"
+        original = yaml.safe_load(config.read_text())
+        bind_loopback(original)
         path = small / "config.yaml"
         expected = yaml.safe_dump(small_budget(original, SNI))
+        config.write_text(yaml.safe_dump(original))
         path.write_text(expected)
         require(yaml.safe_dump(yaml.safe_load(path.read_text())) == expected, "limits_config")
     except (OSError, yaml.YAMLError, KeyError, IndexError, TypeError):
@@ -692,7 +734,7 @@ def execute(runner, cleanup):
 
 def main(args, output=sys.stdout, exercise=execute):
     runner = Runner(output, args == ["--calibrate"])
-    reason = None
+    reason = reason_detail = None
     try:
         with ExitStack() as actions:
             actions.callback(os.umask, os.umask(0o077))
@@ -715,13 +757,15 @@ def main(args, output=sys.stdout, exercise=execute):
                 require(not runner.interrupted, "interrupted")
             except Failure as error:
                 reason = next((item for item in error.args if type(item) is str and item in REASONS), "internal")
+                reason_detail = error.reason_detail
             except TimeoutError:
                 reason = "deadline"
             except Exception:
                 reason = "internal"
             if reason and runner.scenario != "run":
-                runner.record(runner.scenario, "failure", reason=reason, metrics=runner.progress)
-            runner.record("run", "final", reason=reason,
+                runner.record(runner.scenario, "failure", reason=reason, reason_detail=reason_detail,
+                              metrics=runner.progress)
+            runner.record("run", "final", reason=reason, reason_detail=reason_detail,
                           status="failed" if reason else ("collected" if runner.calibrate else "passed"))
     except (Failure, OSError):
         reason = "result_write"
