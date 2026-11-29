@@ -1,0 +1,24 @@
+- address: 0.0.0.0:443
+  protocol:
+    type: tls
+    reality_targets:
+      example.com:
+        private_key: PRIVATE_KEY
+        short_ids:
+        - SHORT_ID
+        dest: example.com:443
+        max_time_diff: 60000
+        vision: false
+        protocol:
+          type: xhttp
+          path: /test-path_~.012345
+          mode: auto
+          limits:
+            max_sessions: 1024
+            max_pending_sessions: 256
+            max_requests: 4096
+            max_buffered_bytes: 134217728
+          protocol:
+            type: vless
+            user_id: USER_ID
+            udp_enabled: true

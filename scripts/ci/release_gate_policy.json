@@ -170,6 +170,12 @@
     ]
   },
   "ubuntu-acceptance.yml": {
+    "XHTTP bounded stress regression": [
+      "Check XHTTP stress harness unit tests",
+      "Build current ping-rust release binary",
+      "Run XHTTP bounded stress regression",
+      "Upload XHTTP stress results"
+    ],
     "Debian 12 root/systemd runtime": [
       "Build Debian 12 systemd test image",
       "Start clean Debian 12 systemd container",
@@ -194,6 +200,7 @@
       "Reject lossy multi-user AnyTLS client exports",
       "Keep successful add --plain stdout machine-readable",
       "Add Hysteria2 and confirm service reload",
+      "Add public XHTTP with default limits and confirm service reload",
       "Add TUIC and confirm service reload",
       "Add Shadowsocks and AnyTLS and confirm core protocol runtime",
       "Verify prs numeric PTY flow for all protocol presets",

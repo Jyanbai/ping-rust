@@ -22,6 +22,276 @@ fn sample(path: Option<&str>) -> (ServerConfig, ManagedProfile) {
     (generated.server, profile)
 }
 
+fn public_limits_golden() -> Vec<serde_json::Value> {
+    crate::yaml::from_str(include_str!(
+        "../../tests/fixtures/yaml/xhttp-public-limits/server.yaml"
+    ))
+    .unwrap()
+}
+
+#[test]
+fn xhttp_public_limits_follow_bind_address_and_preserve_explicit_values() {
+    use serde_json::json;
+
+    let (server, profile) = sample(Some("/policy"));
+    let golden = public_limits_golden();
+    let defaults = &golden[0]["protocol"]["reality_targets"]["example.com"]["protocol"]["limits"];
+    let inputs = [
+        None,
+        Some(json!({})),
+        Some(json!({"max_sessions": 42})),
+        Some(json!({"future_limit": {"budgets": [32, 64]}})),
+    ];
+    for (address, public) in [
+        ("0.0.0.0:443", Some(true)),
+        ("[::]:443", Some(true)),
+        ("203.0.113.10:443", Some(true)),
+        ("192.168.1.5:443", Some(true)),
+        ("[2001:db8::1]:443", Some(true)),
+        ("[::ffff:203.0.113.10]:443", Some(true)),
+        ("127.0.0.1:443", Some(false)),
+        ("127.42.0.9:443", Some(false)),
+        ("[::1]:443", Some(false)),
+        ("[::ffff:127.42.0.9]:443", Some(false)),
+        ("localhost:443", None),
+        ("0.0.0.0", None),
+    ] {
+        for input in &inputs {
+            let mut server = server.clone();
+            server.address = address.into();
+            let ServerProtocol::Tls {
+                reality_targets, ..
+            } = &mut server.protocol
+            else {
+                unreachable!();
+            };
+            let InnerProtocol::Xhttp { limits, .. } = &mut reality_targets
+                .get_mut(profile.server_name())
+                .unwrap()
+                .protocol
+            else {
+                unreachable!();
+            };
+            *limits = input.clone();
+            let result = apply_new_xhttp_limits(&mut server, &profile.credentials);
+            if input.is_none() && public.is_none() {
+                assert!(result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("请使用数值 IP 和端口"));
+            } else {
+                result.unwrap();
+            }
+            let rendered = crate::yaml::to_value(&server).unwrap();
+            let protocol =
+                &rendered["protocol"]["reality_targets"][profile.server_name()]["protocol"];
+            let expected = input
+                .as_ref()
+                .or_else(|| (public == Some(true)).then_some(defaults));
+            assert_eq!(protocol.get("limits"), expected, "{address}");
+        }
+    }
+
+    let (mut other_server, other_profile) = tests::reality_server_and_profile(24443);
+    other_server.address = "localhost:24443".into();
+    let before = crate::yaml::to_value(&other_server).unwrap();
+    apply_new_xhttp_limits(&mut other_server, &other_profile.credentials).unwrap();
+    assert!(crate::yaml::to_value(&other_server).unwrap() == before);
+}
+
+#[tokio::test]
+async fn xhttp_public_limits_are_written_to_standalone_yaml() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = directory.path().join("public.yaml");
+    let mut request = tests::request(Protocol::VlessXhttpReality, output.clone());
+    request.server_name = "example.com".into();
+    request.server_address = Some("127.0.0.1".into());
+    request.options.xhttp_path = Some("/test-path_~.012345".into());
+    let result = generate_inner(request, false).await.unwrap();
+    assert_eq!(result.profile.server_address.as_deref(), Some("127.0.0.1"));
+
+    let mut generated: Vec<serde_json::Value> =
+        crate::yaml::from_slice(&fs::read(output).unwrap()).unwrap();
+    let target = &mut generated[0]["protocol"]["reality_targets"]["example.com"];
+    target["private_key"] = "PRIVATE_KEY".into();
+    target["short_ids"] = serde_json::json!(["SHORT_ID"]);
+    target["protocol"]["protocol"]["user_id"] = "USER_ID".into();
+    assert_eq!(generated, public_limits_golden());
+}
+
+#[tokio::test]
+async fn xhttp_public_limits_only_apply_to_new_managed_nodes() {
+    use crate::chain_proxy::{RouteTarget, RoutingRule};
+    use serde_json::{json, Value};
+
+    let temp = tempfile::tempdir().unwrap();
+    let directory = temp.path();
+    let output = directory.join("config.yaml");
+    let state_path = directory.join("ping-rust-state.json");
+    let profiles_path = directory.join("profiles");
+    let lock = || utils::exclusive_lock(&directory.join("lock")).unwrap();
+    let read_entries =
+        || -> Vec<Value> { crate::yaml::from_slice(&fs::read(&output).unwrap()).unwrap() };
+    let (legacy_server, legacy) = sample(Some("/legacy"));
+    let (mut explicit_server, mut explicit) = sample(Some("/explicit"));
+    explicit.id = Uuid::new_v4();
+    explicit.name = "explicit-xhttp".into();
+    apply_profile_change(
+        &mut explicit_server,
+        &mut explicit,
+        ProfileChange::Port(24443),
+    )
+    .unwrap();
+    let (reality_server, reality) = tests::reality_server_and_profile(24444);
+    let mut expected = [legacy_server, explicit_server, reality_server]
+        .iter()
+        .map(|server| crate::yaml::to_value(server).unwrap())
+        .collect::<Vec<_>>();
+    expected[1]["protocol"]["reality_targets"]["example.com"]["protocol"]["limits"] = json!({
+        "max_sessions": 40,
+        "future_limit": {"budgets": [32, 64]}
+    });
+    let original_profiles = [legacy, explicit, reality];
+    let assert_saved = |expected: &[Value]| {
+        assert!(read_entries() == expected, "聚合配置与预期不同");
+        let state = load_state_from(&state_path).unwrap();
+        assert_eq!(state.profiles.len(), expected.len());
+        for (profile, entry) in state.profiles.iter().zip(expected) {
+            let saved: Value = crate::yaml::from_slice(
+                &fs::read(profiles_path.join(profile.config_file_name())).unwrap(),
+            )
+            .unwrap();
+            assert!(saved == *entry, "独立 profile 与聚合配置不同");
+        }
+        state
+    };
+    fs::create_dir(&profiles_path).unwrap();
+    for (profile, entry) in original_profiles.iter().zip(&expected) {
+        fs::write(
+            profiles_path.join(profile.config_file_name()),
+            crate::yaml::to_string(entry).unwrap(),
+        )
+        .unwrap();
+    }
+    fs::write(&output, crate::yaml::to_string(&expected).unwrap()).unwrap();
+    save_state_to(
+        &state_path,
+        &ManagedState {
+            profiles: original_profiles.to_vec(),
+            ..ManagedState::default()
+        },
+    )
+    .unwrap();
+
+    let mut request = tests::request(Protocol::VlessXhttpReality, output.clone());
+    request.port = 24445;
+    request.server_name = "example.com".into();
+    let added = generate_inner_with_lock(request, false, Some(lock()), directory)
+        .await
+        .unwrap();
+    let added_id = added.profile_id;
+    drop(added);
+    let mut entries = read_entries();
+    let new_entry = entries.pop().unwrap();
+    let golden = public_limits_golden();
+    assert_eq!(
+        new_entry["protocol"]["reality_targets"]["example.com"]["protocol"].get("limits"),
+        golden[0]["protocol"]["reality_targets"]["example.com"]["protocol"].get("limits")
+    );
+    assert!(entries == expected, "添加 XHTTP 不应改写已有节点");
+    expected.push(new_entry);
+    let after_add = assert_saved(&expected);
+    assert_eq!(after_add.profiles[3].id, added_id);
+    for (saved, original) in after_add.profiles.iter().zip(&original_profiles) {
+        assert!(serde_json::to_value(saved).unwrap() == serde_json::to_value(original).unwrap());
+    }
+
+    let sni = "new.example.com";
+    for (index, change) in [
+        (0, ProfileChange::XhttpPath("/edited".into())),
+        (1, ProfileChange::XhttpPath("/edited".into())),
+        (0, ProfileChange::RealityServerName(sni.into())),
+        (1, ProfileChange::RealityServerName(sni.into())),
+        (2, ProfileChange::Port(24446)),
+    ] {
+        match &change {
+            ProfileChange::XhttpPath(path) => {
+                expected[index]["protocol"]["reality_targets"]["example.com"]["protocol"]["path"] =
+                    json!(path);
+            }
+            ProfileChange::RealityServerName(_) => {
+                let targets = expected[index]["protocol"]["reality_targets"]
+                    .as_object_mut()
+                    .unwrap();
+                let mut target = targets.remove("example.com").unwrap();
+                target["dest"] = json!("new.example.com:443");
+                targets.insert(sni.into(), target);
+            }
+            ProfileChange::Port(port) => {
+                expected[index]["address"] = json!(format!("0.0.0.0:{port}"))
+            }
+            _ => unreachable!(),
+        }
+        update_profile_at(
+            directory,
+            original_profiles[index].id,
+            change,
+            lock(),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_saved(&expected);
+    }
+
+    let share_links = |state: &ManagedState| {
+        state
+            .profiles
+            .iter()
+            .map(|profile| client::stored_share_uri(profile, Some("203.0.113.10")).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let after_edit = assert_saved(&expected);
+    let links = share_links(&after_edit);
+    let before_links = share_links(&after_add);
+    for (edited, original) in links[..2].iter().zip(&before_links[..2]) {
+        assert!(
+            edited
+                == &original
+                    .replace("sni=example.com", "sni=new.example.com")
+                    .replace("path=%2Flegacy", "path=%2Fedited")
+                    .replace("path=%2Fexplicit", "path=%2Fedited")
+        );
+    }
+    let original = before_links[2].strip_suffix("-24444").unwrap();
+    assert!(links[2] == format!("{}-24446", original.replace(":24444?", ":24446?")));
+    assert!(links[3] == before_links[3]);
+
+    update_chain_proxy_at(directory, ChainProxyChange::SetEnabled(true), lock(), false)
+        .await
+        .unwrap();
+    let changed = update_chain_proxy_at(
+        directory,
+        ChainProxyChange::SetRules(vec![RoutingRule {
+            id: Uuid::new_v4(),
+            name: "block-test".into(),
+            enabled: true,
+            masks: vec!["example.com".into()],
+            target: RouteTarget::Block,
+        }]),
+        lock(),
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(changed.configuration_changed);
+    let rules = crate::yaml::to_value(chain_proxy_rules(&changed.state)).unwrap();
+    for entry in &mut expected {
+        entry["rules"] = rules.clone();
+    }
+    assert!(share_links(&assert_saved(&expected)) == links);
+}
+
 #[test]
 fn xhttp_reality_yaml_nests_xhttp_inside_reality_without_vision() {
     let (server, profile) = sample(Some("/test-path_~.012345"));
@@ -413,4 +683,10 @@ async fn xhttp_reality_generated_yaml_passes_shoes_dry_run() {
     )
     .unwrap();
     validate_with_binary(&binary, &path).await.unwrap();
+
+    let output = dir.path().join("xhttp-public.yaml");
+    let mut request = tests::request(Protocol::VlessXhttpReality, output.clone());
+    request.server_name = "example.com".into();
+    generate_inner(request, false).await.unwrap();
+    validate_with_binary(&binary, &output).await.unwrap();
 }

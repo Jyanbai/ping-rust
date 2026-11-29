@@ -81,6 +81,23 @@ jq -e 'all(.profiles[]; .credentials | has("VlessXhttpReality") | not)' \
   "$WORK/legacy-state.json" >/dev/null
 "$NEW" add vless-xhttp-reality --port 24433 --name compat-xhttp \
   --server-address "$SERVER" --server-name www.cloudflare.com --yes >"$WORK/xhttp-add.txt" 2>&1
+python3 - /etc/shoes/config.yaml /etc/shoes/profiles/VLESS-XHTTP-REALITY-24433.yaml <<'PY'
+import sys
+import yaml
+
+with open(sys.argv[1]) as source:
+    aggregate = yaml.safe_load(source)
+with open(sys.argv[2]) as source:
+    profile = yaml.safe_load(source)
+entry = next(entry for entry in aggregate if entry.get("address") == "0.0.0.0:24433")
+assert entry == profile, "XHTTP aggregate and profile must match"
+assert entry["protocol"]["reality_targets"]["www.cloudflare.com"]["protocol"]["limits"] == {
+    "max_sessions": 1024,
+    "max_pending_sessions": 256,
+    "max_requests": 4096,
+    "max_buffered_bytes": 134217728,
+}, "expected public XHTTP limits before invoking v0.2.1"
+PY
 python3 - "$WORK/legacy-state.json" /etc/shoes/ping-rust-state.json <<'PY'
 import json
 import sys
