@@ -9,6 +9,28 @@ import unittest
 
 
 class XhttpClientPreparationTest(unittest.TestCase):
+    def test_pressure_dispatch_bypasses_default_preparation_and_tail(self):
+        script = Path(__file__).with_name("external-client-acceptance.sh")
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            python = root / "python3"
+            python.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\nexit 42\n')
+            python.chmod(0o700)
+            curl = root / "curl"
+            curl.write_text('#!/bin/sh\ntouch "$CALLED"\nexit 43\n')
+            curl.chmod(0o700)
+            result = subprocess.run(
+                ["bash", str(script), "--xhttp-stress", "--calibrate"],
+                capture_output=True, text=True, timeout=5,
+                env={**os.environ, "PATH": f'{root}:{os.environ["PATH"]}',
+                     "WORK": str(root / "default"), "CALLED": str(root / "called")},
+            )
+            self.assertEqual(result.returncode, 42)
+            self.assertEqual(result.stdout.splitlines()[-2:],
+                             [str(script.with_name("xhttp_stress.py")), "--calibrate"])
+            self.assertFalse((root / "called").exists())
+            self.assertFalse((root / "default").exists())
+
     def test_custom_output_needs_no_managed_state(self):
         script = Path(__file__).with_name("external-client-acceptance.sh").read_text()
         function = script.split("run_xhttp_reality() {", 1)[1].split("\nxhttp_results=()", 1)[0]
