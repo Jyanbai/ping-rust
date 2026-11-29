@@ -44,7 +44,13 @@ class Thresholds:
 # Freeze only after >=5 healthy independent ubuntu-24.04 jobs at this load.
 # Record run IDs, observed ranges and rounding margins here. Never borrow v0.3.8
 # thresholds for v0.3.7. Calibration does not apply performance thresholds.
-FROZEN = None  # When frozen: {"v0.3.8": Thresholds(...)}
+# 冻结于 2026-11-29，来源 run 46237689902（head 5c0895dd，5 个独立 ubuntu-24.04 作业，shoes v0.3.8，Xray v26.6.27）：
+#   success_bp 5/5 = 10000（384/384，三波均 128）；p95_ms 8, 9, 9, 11, 15；
+#   rss_delta_kib 3452, 3500, 3700, 3900, 4024；fd_delta 0, 0, 0, 0, 0。
+# 余量规则：success 取最小值减 100bp（允许约 4 个请求失败）；p95 取最大值约 6.7 倍并向上取整到 100 ms
+# （吸收共享 runner 抖动，仍能发现数量级恶化）；RSS 取最大值 4 倍向上取整到 16 MiB；FD 取最大值 +4。
+# 负载档位、客户端或 shoes 版本变化时必须重新校准；v0.3.7 不借用本组门槛。
+FROZEN = {"v0.3.8": Thresholds(success_bp=9900, p95_ms=100, rss_delta_kib=16384, fd_delta=4)}
 
 REASONS = frozenset(("arguments calibration_required dependencies prepare binary_mismatch isolation generation "
                      "limits_config dry_run startup client_exited probe probe-shoes-listen probe-xray-socks "
