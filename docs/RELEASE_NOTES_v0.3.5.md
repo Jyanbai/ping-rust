@@ -49,13 +49,21 @@ sudo ping-rust self-update --version v0.3.5
 
 命令行自更新成功后会退出。可用 `/usr/local/bin/shoes --version` 检查已安装的内核版本。已使用 shoes v0.3.7 时，只需更新 ping-rust 即可继续使用；升级到 v0.3.8 为可选项，见下文。
 
-仅在已安装的 shoes 低于 v0.3.7 且确需升级时，才在自更新成功后执行以下命令；升级会重启正在运行的 `shoes.service`，请安排维护窗口：
+如需升级内核，请在自更新成功后安排维护窗口：两种方式都会重启正在运行的 `shoes.service`，不会改变已有节点的端口、凭据或 SNI。
+
+要保留热重载资格，可以继续使用 v0.3.7 固定 pin（`verified-pin`），不必升级内核；如需升级到 v0.3.8 固定 pin，请用以下命令从源码编译（构建依赖和热重载条件见 [Hot Reload](../README.md#hot-reload)）：
+
+```bash
+sudo ping-rust update --method cargo
+```
+
+仅在已安装的 shoes 低于 v0.3.7 且确需升级时，才需要升级内核。不需要热重载时，可选择以下 Release 安装方式；已使用 v0.3.7 GitHub Release 的用户也可选用此方式升级到 v0.3.8：
 
 ```bash
 sudo ping-rust update --method release
 ```
 
-已使用 v0.3.7、希望升级到 v0.3.8 时，在维护窗口执行同一条命令即可；升级同样会重启 `shoes.service`，已有节点配置不变。安装了更新但未经验证的 shoes 版本时，请按工具提示决定是否显式允许降级。
+`--method release` 会将安装来源设为 `github-release`，不支持热重载；从固定 pin 切换后，后续新增监听等操作会改走受控重启，可能中断现有连接。安装了更新但未经验证的 shoes 版本时，请按工具提示决定是否显式允许降级。
 
 ## VLESS-ENC 兼容要求
 

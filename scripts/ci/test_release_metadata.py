@@ -83,6 +83,19 @@ class ReleaseMetadataTest(unittest.TestCase):
             r"```bash\nsudo ping-rust update --method release\n```",
         )
 
+    def test_release_notes_preserve_hot_reload_for_verified_pin_users(self):
+        notes = (ROOT / "docs" / f"RELEASE_NOTES_v{VERSION}.md").read_text(encoding="utf-8")
+        upgrade = notes.split("## 升级与配置迁移\n", 1)[1].split("\n## ", 1)[0]
+        self.assertRegex(
+            upgrade,
+            r"继续使用 v0\.3\.7 固定 pin（`verified-pin`）[^\n]*升级到 v0\.3\.8 固定 pin[^\n]*\n\n"
+            r"```bash\nsudo ping-rust update --method cargo\n```",
+        )
+        self.assertRegex(
+            upgrade,
+            r"`--method release`[^\n]*`github-release`[^\n]*不支持热重载[^\n]*受控重启",
+        )
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
