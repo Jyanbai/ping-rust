@@ -548,6 +548,61 @@ jobs:
           printf 'HYSTERIA_PROFILE=%s\n' "$hysteria_profile" >> "$GITHUB_ENV"
           sudo rm -f "$hysteria_output"
 
+      - name: Add public XHTTP with default limits and confirm service reload
+        # #158：新建公网 VLESS-XHTTP-REALITY 在真实 systemd 下写入默认 limits，热重载生效、PID 不变；
+        # 已有节点不补 limits；删除后端口释放。
+        shell: bash
+        run: |
+          set -euo pipefail
+          previous_pid="$(sudo systemctl show --property MainPID --value shoes.service)"
+          test "$previous_pid" -gt 0
+          reload_before="$(sudo journalctl -u shoes.service -b -o cat --no-pager | grep -Fxc 'Servers ready' || true)"
+          before_limits="$(sudo grep -c 'max_sessions:' /etc/shoes/config.yaml || true)"
+          test "$before_limits" -eq 0 \
+            || { echo 'existing nodes unexpectedly carry XHTTP limits' >&2; exit 1; }
+          xhttp_output="$RUNNER_TEMP/xhttp-generation.txt"
+          sudo "$PING_RUST" generate vless-xhttp-reality \
+            --name acceptance-xhttp \
+            --port 24480 \
+            --server-name www.cloudflare.com \
+            --dest www.cloudflare.com:443 \
+            | sudo tee "$xhttp_output" >/dev/null
+
+          current_pid="$(sudo systemctl show --property MainPID --value shoes.service)"
+          test "$current_pid" = "$previous_pid"
+          sudo systemctl is-active --quiet shoes.service
+          for _ in {1..20}; do
+            if sudo ss -H -lnt | awk -v re='(^|:)24480$' '$4 ~ re { found=1 } END { exit !found }'; then
+              break
+            fi
+            sleep 0.5
+          done
+          sudo ss -H -lnt | awk -v re='(^|:)24480$' '$4 ~ re { found=1 } END { exit !found }'
+          reload_after="$(sudo journalctl -u shoes.service -b -o cat --no-pager | grep -Fxc 'Servers ready' || true)"
+          test "$reload_after" -eq "$((reload_before + 1))" \
+            || { echo "expected one shoes reload for XHTTP add (before=$reload_before after=$reload_after)" >&2; exit 1; }
+          for line in 'max_sessions: 1024' 'max_pending_sessions: 256' 'max_requests: 4096' 'max_buffered_bytes: 134217728'; do
+            test "$(sudo grep -cE "^[[:space:]]+${line}\$" /etc/shoes/config.yaml)" -eq 1 \
+              || { echo "XHTTP default limit missing or duplicated: $line" >&2; exit 1; }
+          done
+          ! sudo grep -q 'global_limits' /etc/shoes/config.yaml
+
+          xhttp_profile="$(
+            grep -Eo -m 1 '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' "$xhttp_output"
+          )"
+          test -n "$xhttp_profile"
+          sudo rm -f "$xhttp_output"
+          sudo "$PING_RUST" delete "$xhttp_profile" --yes >/dev/null
+          sudo systemctl is-active --quiet shoes.service
+          for _ in {1..20}; do
+            if ! sudo ss -H -lnt | awk -v re='(^|:)24480$' '$4 ~ re { found=1 } END { exit !found }'; then
+              break
+            fi
+            sleep 0.5
+          done
+          ! sudo ss -H -lnt | awk -v re='(^|:)24480$' '$4 ~ re { found=1 } END { exit !found }'
+          test "$(sudo grep -c 'max_sessions:' /etc/shoes/config.yaml || true)" -eq 0
+
       - name: Add TUIC and confirm service reload
         shell: bash
         run: |

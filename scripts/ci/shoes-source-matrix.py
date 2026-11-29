@@ -135,6 +135,59 @@ def request(proxy_port, host, port):
         assert response == f"{len(payload)}:{h2.hashlib.sha256(payload).hexdigest()}".encode()
 
 
+XHTTP_LIMITS = {
+    "max_sessions": "1024",
+    "max_pending_sessions": "256",
+    "max_requests": "4096",
+    "max_buffered_bytes": "134217728",
+}
+
+
+def xhttp_limits_case(shoes, binary, root):
+    """#158：新建公网 XHTTP 的默认 limits 必须被该 shoes 版本解析，而不是静默忽略。
+
+    正例：ping-rust 原样生成的配置含四个键且 dry-run 通过；去掉 limits 的旧形态仍通过。
+    负例：逐键改为非法类型、或加一个拼错的键，dry-run 必须拒绝（XhttpLimits 为 deny_unknown_fields）。
+    只证明 schema 识别，限额是否生效由 #159 的探针验证。
+    """
+    path = root / "vless-xhttp-reality.yaml"
+    result = subprocess.run(
+        [binary, "generate", "vless-xhttp-reality", "--port", str(h2.free_port()),
+         "--server-name", "www.cloudflare.com", "--dest", "www.cloudflare.com:443",
+         "--output", str(path)],
+        capture_output=True, timeout=90,
+    )
+    if result.returncode:
+        raise AssertionError(f"vless-xhttp-reality generation failed: exit={result.returncode}")
+    text = path.read_text()
+    lines = text.splitlines(keepends=True)
+    for key, value in XHTTP_LIMITS.items():
+        matches = [line for line in lines if line.strip() == f"{key}: {value}"]
+        assert len(matches) == 1, f"{key} default not written exactly once"
+    assert "global_limits" not in text
+    assert dry_run(shoes, path) == 0, "generated XHTTP limits rejected"
+    limits_line = next(index for index, line in enumerate(lines) if line.strip() == "limits:")
+    indent = len(lines[limits_line + 1]) - len(lines[limits_line + 1].lstrip())
+    legacy = [line for index, line in enumerate(lines)
+              if index != limits_line and line.strip().split(":", 1)[0] not in XHTTP_LIMITS]
+    legacy_path = root / "vless-xhttp-reality-legacy.yaml"
+    legacy_path.write_text("".join(legacy))
+    assert "limits:" not in legacy_path.read_text()
+    assert dry_run(shoes, legacy_path) == 0, "legacy XHTTP without limits rejected"
+    rejected = 0
+    for key, value in XHTTP_LIMITS.items():
+        bad = root / f"vless-xhttp-reality-bad-{key}.yaml"
+        bad.write_text(text.replace(f"{key}: {value}", f'{key}: "not-a-number"', 1))
+        assert dry_run(shoes, bad) != 0, f"{key}: invalid type silently accepted"
+        rejected += 1
+    misspelt = root / "vless-xhttp-reality-bad-unknown.yaml"
+    misspelt.write_text("".join(lines[:limits_line + 1]) + " " * indent + "max_sesions: 1\n"
+                        + "".join(lines[limits_line + 1:]))
+    assert dry_run(shoes, misspelt) != 0, "unknown limits key silently accepted"
+    return "可用", (f"ping-rust generate vless-xhttp-reality: 4 default limits written; dry-run exit=0; "
+                  f"legacy without limits exit=0; {rejected} invalid-type + 1 unknown-key negatives rejected")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", required=True, choices=["github-release-v0.3.7", "github-release-v0.3.8", "verified-pin"])
@@ -179,6 +232,10 @@ def main():
             else:
                 assert dry_run(shoes, path) == 0
                 record(rows, protocol, "可用", f"ping-rust generate {protocol} --output <TEMP> + shoes --dry-run: exit=0; schema only, external data not verified here")
+        # #158：失败直接让该矩阵行失败，不降级成“不可用”记录。
+        status, evidence = xhttp_limits_case(shoes, binary, root)
+        record(rows, "XHTTP limits", status, evidence)
+        print(f"XHTTP limits: {evidence}", flush=True)
         try:
             status, evidence = chain_case(shoes, root)
         except (OSError, AssertionError, subprocess.SubprocessError) as error:

@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use std::{
     fs,
     io::Write,
+    net::SocketAddr,
     path::{Path, PathBuf},
     str::FromStr,
 };
@@ -1033,6 +1034,40 @@ fn validate_generation_conflicts(
     Ok(())
 }
 
+fn apply_new_xhttp_limits(server: &mut ServerConfig, credentials: &Credentials) -> Result<()> {
+    let Credentials::VlessXhttpReality { server_name, .. } = credentials else {
+        return Ok(());
+    };
+    let ServerProtocol::Tls {
+        reality_targets, ..
+    } = &mut server.protocol
+    else {
+        bail!("新建 XHTTP 配置缺少 REALITY 监听，请检查生成器配置");
+    };
+    let Some(InnerProtocol::Xhttp { limits, .. }) = reality_targets
+        .get_mut(server_name)
+        .map(|target| &mut target.protocol)
+    else {
+        bail!("新建 XHTTP 配置缺少匹配的 XHTTP 目标，请检查 REALITY 的 SNI 和协议");
+    };
+    if limits.is_some() {
+        return Ok(());
+    }
+    let address: SocketAddr = server
+        .address
+        .parse()
+        .context("无法识别 XHTTP 监听地址；请使用数值 IP 和端口，例如 0.0.0.0:443 或 [::1]:443")?;
+    if !address.ip().to_canonical().is_loopback() {
+        *limits = Some(serde_json::json!({
+            "max_sessions": 1024,
+            "max_pending_sessions": 256,
+            "max_requests": 4096,
+            "max_buffered_bytes": 134_217_728,
+        }));
+    }
+    Ok(())
+}
+
 async fn generate_inner_with_lock(
     request: GenerationRequest,
     validate_with_shoes: bool,
@@ -1121,6 +1156,7 @@ async fn generate_inner_with_lock(
         certificate_key_path.as_deref(),
     );
 
+    apply_new_xhttp_limits(&mut server, &credentials)?;
     state.profiles.push(profile.clone());
     ensure_chain_proxy_has_no_direct_udp_path(&state)?;
     if state.chain_proxy.enabled {
