@@ -19,6 +19,23 @@ sudo prs add vless-xhttp-reality --port 443 --xhttp-path /my-path
 该客户端不支持 XHTTP，请用分享链接导入 v2rayN 或 Xray
 ```
 
-公网监听建议显式配置 XHTTP 的 `limits`，按资源预算采用上游的公网部署建议；生成器不默认开启，也不默默替换客户端不支持的选项。具体限制字段、单位和配置示例请参照 [shoes v0.3.7 XHTTP 文档](https://github.com/cfal/shoes/blob/v0.3.7/docs/src/content/docs/zh-cn/protocols/xhttp.md)、[XHTTP 示例](https://github.com/cfal/shoes/blob/v0.3.7/examples/xhttp.yaml) 和 [配置类型](https://github.com/cfal/shoes/blob/v0.3.7/src/config/types/xhttp.rs)。这些链接固定到 v0.3.7；手动修改运行配置前请备份，并先执行 `shoes --dry-run` 校验。受管操作会保留已有的 `limits`。
+## 新建公网监听的资源限制
+
+菜单、`add` 和 `generate` 新建 XHTTP 节点时，实际监听地址只要不是回环就使用下表的局部限制，包括通配地址（`0.0.0.0`、`[::]`）和私网地址。是否套用默认值不由分享链接地址决定。仅绑定回环（`127.0.0.0/8`、`::1` 或 IPv4 映射的回环）的节点不会套用；当前 XHTTP 生成器绑定 `0.0.0.0`，没有回环绑定选项。
+
+写入位置是每个节点的 `protocol.reality_targets.<SNI>.protocol.limits`，见[完整 YAML 示例](../../examples/vless-xhttp-reality.yaml)。只写入 shoes v0.3.7/v0.3.8 支持的这四项：
+
+| 字段 | 默认值 | 含义 |
+| --- | ---: | --- |
+| `max_sessions` | 1024 | 活跃会话数上限 |
+| `max_pending_sessions` | 256 | 待配对会话数上限 |
+| `max_requests` | 4096 | 并发请求数上限 |
+| `max_buffered_bytes` | 134217728（128 MiB） | 缓冲字节总量上限 |
+
+其余字段沿用 shoes 的缺省行为，例如单会话缓冲、单会话请求数由上游分别派生为 4 MiB、128；超时与 H2 窗口也不显式设置。这些值是 XHTTP 的资源预算，不是带宽或每秒速率限制。不会写入 `global_limits`，也不改变其他协议省略该字段时不启用全局限制的语义。
+
+显式 `limits` 优先：空对象、部分字段及额外字段均原样保留，不与默认值合并。旧节点缺少 `limits` 时保持原样；升级、状态迁移、加载以及编辑节点或链规则都不补写默认值。若需手动调整，请先备份，并用 `shoes --dry-run` 校验。字段细节参见 [shoes v0.3.7 XHTTP 文档](https://github.com/cfal/shoes/blob/v0.3.7/docs/src/content/docs/zh-cn/protocols/xhttp.md)和[配置类型](https://github.com/cfal/shoes/blob/v0.3.7/src/config/types/xhttp.rs)。
+
+## 状态与旧版兼容
 
 XHTTP 节点写入 state 的独立顶层字段 `xhttp_profiles`，并记录原列表位置；新版读取后恢复节点顺序，旧协议的序列化不变。v0.2.1 忽略该扩展，可读取原有节点的 info 和导出；不会把 XHTTP 节点误认为普通 REALITY。旧版不支持管理 XHTTP 或包含它的运行配置，降级操作前请用新版删除 XHTTP 节点并保留备份。新版也能读取本 PR 先前将 XHTTP 写入 `profiles` 的 state，下次保存时转换为兼容布局，已有节点的端口、凭据和客户端配置不变。

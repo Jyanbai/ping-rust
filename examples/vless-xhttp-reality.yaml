@@ -1,0 +1,25 @@
+# 示例凭据仅用于展示；部署时请用 ping-rust generate vless-xhttp-reality 重新生成。
+- address: 0.0.0.0:443
+  protocol:
+    type: tls
+    reality_targets:
+      example.com:
+        private_key: AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE
+        short_ids:
+          - 0123456789abcdef
+        dest: example.com:443
+        max_time_diff: 60000
+        vision: false
+        protocol:
+          type: xhttp
+          path: /my-path
+          mode: auto
+          limits:
+            max_sessions: 1024
+            max_pending_sessions: 256
+            max_requests: 4096
+            max_buffered_bytes: 134217728
+          protocol:
+            type: vless
+            user_id: 00000000-0000-4000-8000-000000000001
+            udp_enabled: true
