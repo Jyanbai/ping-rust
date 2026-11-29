@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-VERSION = "0.3.4"
+VERSION = "0.3.5"
 
 
 class ReleaseMetadataTest(unittest.TestCase):
@@ -81,6 +81,19 @@ class ReleaseMetadataTest(unittest.TestCase):
             upgrade,
             r"仅在[^\n]*低于 v0\.3\.7[^\n]*确需升级[^\n]*\n\n"
             r"```bash\nsudo ping-rust update --method release\n```",
+        )
+
+    def test_release_notes_preserve_hot_reload_for_verified_pin_users(self):
+        notes = (ROOT / "docs" / f"RELEASE_NOTES_v{VERSION}.md").read_text(encoding="utf-8")
+        upgrade = notes.split("## 升级与配置迁移\n", 1)[1].split("\n## ", 1)[0]
+        self.assertRegex(
+            upgrade,
+            r"继续使用 v0\.3\.7 固定 pin（`verified-pin`）[^\n]*升级到 v0\.3\.8 固定 pin[^\n]*\n\n"
+            r"```bash\nsudo ping-rust update --method cargo\n```",
+        )
+        self.assertRegex(
+            upgrade,
+            r"`--method release`[^\n]*`github-release`[^\n]*不支持热重载[^\n]*受控重启",
         )
 
 
