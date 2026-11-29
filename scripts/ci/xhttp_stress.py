@@ -19,9 +19,10 @@ import sys
 import tempfile
 import time
 DEFAULT_LIMITS = dict(max_sessions=1024, max_pending_sessions=256, max_requests=4096, max_buffered_bytes=134217728)
-SNI, XHTTP_PATH = "stress.example.com", "/xhttp-stress"
+SNI, XHTTP_PATH = "stress.example.com", "/0123456789abcdef"
 SHOES_PORT, ORIGIN_PORT, TLS_PORT = 25211, 25212, 25213
 SLOTS, WAVES, PER_WAVE, REQUEST_SECONDS = 16, 3, 128, 3
+PROBE_SECONDS, PROBE_INTERVAL = 5, 0.05
 BODY_BYTES, IDLE_SAMPLES, DRAIN_SECONDS = 64, 3, 5
 HELD_TRAILER = b"!" * 8
 BUSINESS_SECONDS, TOTAL_SECONDS = 540, 600
@@ -43,7 +44,8 @@ class Thresholds:
 FROZEN = None  # When frozen: {"v0.3.8": Thresholds(...)}
 
 REASONS = frozenset(("arguments calibration_required dependencies prepare binary_mismatch isolation generation "
-                     "limits_config dry_run startup client_exited probe drain deadline interrupted cleanup result_write "
+                     "limits_config dry_run startup client_exited probe probe-shoes-listen probe-xray-socks "
+                     "probe-origin probe-handshake probe-marker warmup drain deadline interrupted cleanup result_write "
                      "internal service_inactive service_changed missing_samples incomplete_load empty_wave success_rate "
                      "latency rss_growth fd_growth positive_control hold_barrier fifth_succeeded rejected_reached_origin "
                      "holders_lost release_failed recovery_failed").split())
@@ -360,16 +362,32 @@ async def request(port, token, seconds=REQUEST_SECONDS):
         return ok and ms <= seconds * 1000, min(ms, seconds * 1000)
 
 
-async def wait_tcp(port, check):
-    async with aio.timeout(5):
-        while True:
-            check()
-            try:
-                _, writer = await aio.open_connection("127.0.0.1", port)
-                writer.transport.abort()
-                return
-            except ConnectionRefusedError:
-                await aio.sleep(0.05)
+async def wait_ready(runner, reason, check):
+    deadline = min(time.monotonic() + PROBE_SECONDS, runner.started + BUSINESS_SECONDS)
+    while (remaining := deadline - time.monotonic()) > 0:
+        require(not runner.interrupted, "interrupted")
+        seconds = min(REQUEST_SECONDS, remaining)
+        try:
+            async with aio.timeout(seconds):
+                if await check(seconds) and time.monotonic() < deadline:
+                    return
+        except (OSError, TimeoutError):
+            pass
+        except Failure as error:
+            if error.args != ("deadline",):
+                raise
+        await aio.sleep(max(0, min(PROBE_INTERVAL, deadline - time.monotonic())))
+    require(not runner.interrupted, "interrupted")
+    raise Failure(reason)
+
+
+async def wait_tcp(runner, port, reason, alive=None):
+    async def listening(seconds):
+        require(alive is None or alive(), reason)
+        sockets = await aio.to_thread(runner.command, "ss", "-H", "-lnt", reason=reason, cap=seconds, output=sp.PIPE)
+        return any(row.split()[3].endswith(f":{port}") for row in sockets.splitlines())
+
+    await wait_ready(runner, reason, listening)
 
 
 @asynccontextmanager
@@ -388,7 +406,7 @@ async def client(runner, fields, number, socks_port):
     child = sp.Popen([runner.xray, "run", "-c", path], cwd=runner.directory, env=runner.env,
                      stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL, start_new_session=True)
     try:
-        await wait_tcp(socks_port, lambda: require(child.poll() is None, "startup"))
+        await wait_tcp(runner, socks_port, "probe-xray-socks", alive=lambda: child.poll() is None)
         yield socks_port
         require(child.poll() is None, "client_exited")
     finally:
@@ -472,10 +490,33 @@ async def limits_trial(runner, origin, inputs, small):
         runner.record("default", "control", metrics=runner.progress)
 
 
-async def load_trial(runner, origin, inputs):
+async def warmup_trial(runner, origin, inputs):
     async with client(runner, inputs, "warmup", 25320) as port:
-        require(all(ok for ok, _ in await aio.gather(*(request(port, origin.marker()) for _ in range(SLOTS)))),
-                "probe")
+        async def probe(seconds):
+            token = origin.marker()
+            try:
+                response = await aio.to_thread(
+                    runner.command, "curl", "-q", "--noproxy", "", "--silent", "--max-time", f"{seconds:.3f}",
+                    "--write-out", "%{http_code}", "--proxy", f"socks5h://127.0.0.1:{port}",
+                    f"http://127.0.0.1:{ORIGIN_PORT}/{token}", reason="probe-handshake", cap=seconds, output=sp.PIPE,
+                )
+            except UnicodeError:
+                raise Failure("probe-marker") from None
+            except Failure as error:
+                if error.args == ("probe-handshake",):
+                    return False
+                raise
+            require(response == token + "200" and origin.hits[token] == 1, "probe-marker")
+            return True
+
+        await wait_ready(runner, "probe-handshake", probe)
+        async with aio.timeout(runner.remaining(BUSINESS_SECONDS)):
+            require(all(ok for ok, _ in await aio.gather(*(request(port, origin.marker()) for _ in range(SLOTS)))),
+                    "warmup")
+    runner.record("default", "warmup")
+
+
+async def load_trial(runner, origin, inputs):
     baseline = await runner.idle(origin)
     runner.peak = tuple(map(max, zip(*baseline)))
     waves = []
@@ -502,18 +543,25 @@ async def load_trial(runner, origin, inputs):
     runner.record("default", "post_probe")
 
 
-async def check_local_peers(origin, certificate):
+async def check_local_peers(runner, origin, certificate):
     context = ssl.create_default_context(cafile=str(certificate))
     context.minimum_version = ssl.TLSVersion.TLSv1_3
     context.set_alpn_protocols(["h2"])
-    try:
+
+    async def cover_ready(seconds):
         _, writer = await aio.open_connection("127.0.0.1", TLS_PORT, ssl=context, server_hostname=SNI,
-                                              ssl_handshake_timeout=5)
+                                              ssl_handshake_timeout=seconds)
         alpn = writer.get_extra_info("ssl_object").selected_alpn_protocol()
         writer.transport.abort()
-        require(alpn == "h2" and (await request(None, origin.marker()))[0], "probe")
-    except (OSError, TimeoutError):
-        raise Failure("probe") from None
+        return alpn == "h2"
+
+    async def origin_ready(seconds):
+        token = origin.marker()
+        ok, _ = await request(None, token, seconds)
+        return ok and origin.hits[token] == 1
+
+    await wait_ready(runner, "probe-origin", origin_ready)
+    await wait_ready(runner, "probe-handshake", cover_ready)
 
 
 async def scenario_work(runner, inputs, certificate, key, small):
@@ -525,11 +573,11 @@ async def scenario_work(runner, inputs, certificate, key, small):
     tls.load_cert_chain(certificate, key)
     cover = await aio.start_server(lambda _, writer: writer.close(), "127.0.0.1", TLS_PORT,
                                    ssl=tls, ssl_handshake_timeout=REQUEST_SECONDS, ssl_shutdown_timeout=1)
-    async with cover, aio.timeout(runner.remaining(BUSINESS_SECONDS)):
+    async with cover:
         origin, watcher = Origin(), None
         listener = await aio.start_server(origin.serve, "127.0.0.1", ORIGIN_PORT, limit=4096, backlog=32)
         try:
-            await check_local_peers(origin, certificate)
+            await check_local_peers(runner, origin, certificate)
             runtime = int(runner.remaining(BUSINESS_SECONDS)) + 1
             runner.command("systemd-run", "--quiet", "--collect", "--expand-environment=no", "--unit", runner.unit,
                            "--service-type=exec", "--property=Restart=no", "--property=KillMode=control-group",
@@ -541,12 +589,15 @@ async def scenario_work(runner, inputs, certificate, key, small):
                            "--", runner.shoes, runner.directory / "config.yaml", reason="startup", cap=10)
             runner.sample()
             watcher = aio.create_task(runner.monitor())
-            await wait_tcp(SHOES_PORT, lambda: runner.remaining(5))
+            await wait_tcp(runner, SHOES_PORT, "probe-shoes-listen")
             if not small:
-                await load_trial(runner, origin, inputs)
-                runner.progress.clear()
-            await limits_trial(runner, origin, inputs, small)
-            runner.sample()
+                await warmup_trial(runner, origin, inputs)
+            async with aio.timeout(runner.remaining(BUSINESS_SECONDS)):
+                if not small:
+                    await load_trial(runner, origin, inputs)
+                    runner.progress.clear()
+                await limits_trial(runner, origin, inputs, small)
+                runner.sample()
         finally:
             if watcher:
                 watcher.cancel()

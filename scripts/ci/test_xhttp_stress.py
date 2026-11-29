@@ -1,6 +1,6 @@
 """Socket-free contracts for the XHTTP pressure runner."""
 
-from contextlib import nullcontext
+from contextlib import asynccontextmanager, nullcontext
 from copy import deepcopy
 import io
 import json
@@ -8,9 +8,104 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import xhttp_stress as stress
+
+
+class ProbeTest(unittest.IsolatedAsyncioTestCase):
+    async def test_dependencies_retry_until_business_deadline_with_private_reason(self):
+        for reason in ("probe-shoes-listen", "probe-xray-socks", "probe-origin"):
+            with self.subTest(reason=reason):
+                output = io.StringIO()
+                now = 100.0
+
+                async def advance(seconds):
+                    nonlocal now
+                    now += seconds
+
+                check = AsyncMock(side_effect=ConnectionRefusedError("private-endpoint"))
+                with (patch.object(stress, "time", Mock(monotonic=lambda: now)),
+                      patch.object(stress.aio, "sleep", side_effect=advance)):
+                    runner = stress.Runner(output, calibrate=True)
+                    deadline = runner.started + stress.BUSINESS_SECONDS
+                    now = deadline - 0.12
+                    with self.assertRaises(stress.Failure) as error:
+                        await stress.wait_ready(runner, reason, check)
+                    runner.record("default", "failure", reason=error.exception.args[0])
+                self.assertGreater(check.await_count, 1)
+                self.assertAlmostEqual(now, deadline)
+                self.assertEqual(json.loads(output.getvalue())["reason"], reason)
+                self.assertNotIn("private-endpoint", output.getvalue())
+
+    async def test_dependency_recovers_before_deadline(self):
+        runner = stress.Runner(io.StringIO(), calibrate=True)
+        check = AsyncMock(side_effect=[ConnectionRefusedError, False, True])
+        with patch.object(stress.aio, "sleep", new_callable=AsyncMock):
+            await stress.wait_ready(runner, "probe-origin", check)
+        self.assertEqual(check.await_count, 3)
+
+    async def test_exact_startup_probe_is_required_before_warmup(self):
+        for outcome in ("probe-handshake", "probe-marker", "wrong-status", "missing-hit", "ready"):
+            with self.subTest(outcome=outcome):
+                output = io.StringIO()
+                runner = stress.Runner(output, calibrate=True)
+                origin = stress.Origin()
+                events = []
+                now = runner.started
+
+                async def advance(seconds):
+                    nonlocal now
+                    now += seconds
+
+                async def inline(command, *args, **kwargs):
+                    return command(*args, **kwargs)
+
+                @asynccontextmanager
+                async def ready_client(*_):
+                    events.append("socks-ready")
+                    yield 25320
+
+                def curl(*args, **kwargs):
+                    self.assertEqual(events[0], "socks-ready")
+                    self.assertTrue(all(event == "probe" for event in events[1:]))
+                    events.append("probe")
+                    self.assertEqual(args[:2], ("curl", "-q"))
+                    self.assertIn("socks5h://127.0.0.1:25320", args)
+                    token = args[-1].rsplit("/", 1)[-1]
+                    self.assertIn(token, origin.markers)
+                    if outcome == "probe-handshake":
+                        raise stress.Failure(kwargs["reason"])
+                    if outcome != "missing-hit":
+                        origin.hits[token] += 1
+                    body = "wrong-marker" if outcome == "probe-marker" else token
+                    return body + ("404" if outcome == "wrong-status" else "200")
+
+                async def warmup(*_):
+                    self.assertEqual(events[:2], ["socks-ready", "probe"])
+                    events.append("warmup")
+                    return True, 1
+
+                expected = "probe-handshake" if outcome == "probe-handshake" else "probe-marker"
+                with (patch.object(stress, "client", ready_client),
+                      patch.object(stress, "time", Mock(monotonic=lambda: now)),
+                      patch.object(stress.aio, "sleep", side_effect=advance),
+                      patch.object(stress.aio, "to_thread", inline),
+                      patch.object(runner, "command", side_effect=curl) as command,
+                      patch.object(stress, "request", side_effect=warmup) as request):
+                    if outcome == "ready":
+                        await stress.warmup_trial(runner, origin, {})
+                    else:
+                        with self.assertRaisesRegex(stress.Failure, f"^{expected}$"):
+                            await stress.warmup_trial(runner, origin, {})
+                if outcome == "ready":
+                    self.assertEqual(request.await_count, stress.SLOTS)
+                    self.assertEqual(json.loads(output.getvalue())["phase"], "warmup")
+                else:
+                    request.assert_not_awaited()
+                    self.assertEqual(output.getvalue(), "")
+                if outcome == "probe-handshake":
+                    self.assertGreater(command.call_count, 1)
 
 
 class VerdictTest(unittest.TestCase):
@@ -147,3 +242,7 @@ class RunnerContractTest(unittest.TestCase):
             self.assertEqual(events, ["cleaned"])
             self.assertEqual(json.loads(output.getvalue())["reason"], "result_write")
             self.assertNotIn("sensitive-marker", output.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
