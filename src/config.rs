@@ -16,7 +16,7 @@ use base64::{
     Engine,
 };
 use clap::ValueEnum;
-use rand::{Rng, RngCore};
+use rand::{rngs::OsRng, Rng, RngCore, TryRngCore};
 use rcgen::{generate_simple_self_signed, CertifiedKey};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
@@ -3030,7 +3030,15 @@ pub struct RealityKeyPair {
 }
 
 pub fn generate_reality_keypair() -> RealityKeyPair {
-    let private = StaticSecret::random();
+    let mut private = [0u8; 32];
+    OsRng
+        .try_fill_bytes(&mut private)
+        .expect("无法获取 Reality 密钥所需的系统随机数");
+    reality_keypair_from_private(private)
+}
+
+fn reality_keypair_from_private(private: [u8; 32]) -> RealityKeyPair {
+    let private = StaticSecret::from(private);
     let public = PublicKey::from(&private);
     RealityKeyPair {
         private_key: URL_SAFE_NO_PAD.encode(private.to_bytes()),
@@ -4043,6 +4051,25 @@ mod tests {
         let private: [u8; 32] = private.try_into().unwrap();
         let derived = PublicKey::from(&StaticSecret::from(private));
         assert_eq!(derived.as_bytes(), public.as_slice());
+    }
+
+    #[test]
+    fn reality_keys_match_rfc7748_alice_vector() {
+        let mut private = [0u8; 32];
+        hex::decode_to_slice(
+            "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+            &mut private,
+        )
+        .unwrap();
+        let expected_public =
+            hex::decode("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")
+                .unwrap();
+        let pair = reality_keypair_from_private(private);
+        assert_eq!(URL_SAFE_NO_PAD.decode(pair.private_key).unwrap(), private);
+        assert_eq!(
+            URL_SAFE_NO_PAD.decode(pair.public_key).unwrap(),
+            expected_public
+        );
     }
 
     #[tokio::test]
