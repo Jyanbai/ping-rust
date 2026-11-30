@@ -82,7 +82,7 @@ def assert_connection_result(output, port=None, sudoku=False, share=True):
 
 
 def menu_add_sudoku(flow, protocol, port):
-    child = pexpect.spawn(BIN, encoding="utf-8", timeout=180)
+    child = pexpect.spawn(BIN, encoding="utf-8", timeout=180, dimensions=(24, 160))
     try:
         child.expect(r"请选择 \[0-10\]")
         if flow == "advanced":
@@ -129,7 +129,7 @@ def menu_add_sudoku(flow, protocol, port):
 
 
 def menu_edit(profile_index, h2mux=False, port=None, sudoku=False):
-    child = pexpect.spawn(BIN, encoding="utf-8", timeout=120)
+    child = pexpect.spawn(BIN, encoding="utf-8", timeout=120, dimensions=(24, 160))
     transcript = []
     try:
         child.expect(r"请选择 \[0-10\]")
@@ -175,7 +175,7 @@ def menu_edit(profile_index, h2mux=False, port=None, sudoku=False):
 
 
 def menu_add_socks(port):
-    child = pexpect.spawn(BIN, encoding="utf-8", timeout=120)
+    child = pexpect.spawn(BIN, encoding="utf-8", timeout=120, dimensions=(24, 160))
     try:
         child.expect(r"请选择 \[0-10\]")
         child.sendline("1")

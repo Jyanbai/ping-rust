@@ -937,6 +937,7 @@ dependencies = [
  "futures-util",
  "hex",
  "indicatif",
+ "libc",
  "percent-encoding",
  "qrcode",
  "rand 0.9.5",
