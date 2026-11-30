@@ -11,7 +11,7 @@
 
 核心逻辑全部位于 Rust 源码中；`scripts/install.sh` 只负责执行 Rust 前的架构检测、下载、SHA-256 校验与严格解包，原子安装、快捷命令所有权判断和首次部署均由已校验的 Rust 二进制完成。
 
-> 当前版本：[`v0.3.5`](https://github.com/Jyanbai/ping-rust/releases/tag/v0.3.5)，升级要求见[发版说明](docs/RELEASE_NOTES_v0.3.5.md)。v0.3.5 将默认 shoes 升级到 v0.3.8（已有节点无需迁移），Clash Meta 导出对自签 TLS 节点改为固定叶证书，分享链接、二维码和 NekoBox 对自签 TLS 节点默认拒绝（`--allow-insecure` 可恢复旧行为）；新建公网 XHTTP 节点默认启用资源限制；并修复 VPS 扫描 SNI 的 CSV 解析和添加协议失败后退回主菜单的问题。v0.3.4 让 sing-box 导出对自签 TLS 节点改为固定证书公钥，修复 VMess-WS-TLS 在 sing-box 中无法连通，增删改节点时保留手工添加的 shoes 字段，菜单内自更新后自动切换到新版本。v0.3.3 让新建的无认证 SOCKS5 默认只监听回环地址，新增 `prs socks5 secure` 一键加固旧版公网无认证节点，并修复 RUSTSEC-2026-0592。v0.3.2 在需要 Sudoku 时自动检测并升级不兼容的 shoes 内核，统一终端菜单与结果页返回行为，并修复 RUSTSEC-2026-0538。v0.3.1 汇总 shoes v0.3.7、VLESS-XHTTP-REALITY、VLESS-Sudoku、VLESS-ENC Sudoku 外观、统一协议菜单和严格 Release 门禁。v0.3.0 新增 VLESS-ENC，自动迁移通配符路由规则，并将新建 Snell v3 节点默认 cipher 改为 aes-128-gcm。v0.2.0 引入 Update Center、Verified Hot Reload、Chain Proxy 2.0、规则路由和受验证范围内的 H2MUX；v0.2.1 增加 Pool 节点批量测试、热重载不可用原因提示和 NaiveProxy 测试证书有效期管理；v0.2.2 将默认安装的 shoes 固定为经过验证的 v0.2.7（已装更新的未验证版本时提示回退命令），YAML 库换成 serde-saphyr（修复 RUSTSEC-2024-0449），`--version` 额外输出构建 commit。**热重载需要固定 pin 构建；默认一键安装使用 GitHub Release 来源，监听变更使用受控重启。**支持 VLESS-REALITY、Hysteria2、Shadowsocks、[VLESS-XHTTP-REALITY](docs/wiki/VLESS-XHTTP-REALITY.md)、VLESS-ENC、NaiveProxy、AnyTLS、TUIC、VLESS-TLS-Vision、Trojan-TLS、VLESS-WS-TLS、Trojan-REALITY、Snell v3、VMess-WS-TLS、SOCKS5 和 [VLESS-Sudoku](docs/wiki/VLESS-Sudoku.md) 十六种受管协议。用户只选择完整协议，不需要理解或手动组合传输层、安全层与内层协议。
+> 当前版本：[`v0.3.6`](https://github.com/Jyanbai/ping-rust/releases/tag/v0.3.6)，升级要求见[发版说明](docs/RELEASE_NOTES_v0.3.6.md)。v0.3.6 让终端二维码适配窄屏（放不下时先紧凑排版，仍放不下则只给链接并提示横屏），并修复 RUSTSEC-2026-0620。v0.3.5 将默认 shoes 升级到 v0.3.8（已有节点无需迁移），Clash Meta 导出对自签 TLS 节点改为固定叶证书，七种自签 TLS 协议（Hysteria2、TUIC、Trojan-TLS、VLESS-Vision、VLESS-WS、VMess-WS、AnyTLS）的分享链接、二维码和 NekoBox 导出默认拒绝（`--allow-insecure` 可恢复旧行为；自签 NaiveProxy 始终拒绝，请用 sing-box 导出）；新建公网 XHTTP 节点默认启用资源限制；并修复 VPS 扫描 SNI 的 CSV 解析和添加协议失败后退回主菜单的问题。v0.3.4 让 sing-box 导出对自签 TLS 节点改为固定证书公钥，修复 VMess-WS-TLS 在 sing-box 中无法连通，增删改节点时保留手工添加的 shoes 字段，菜单内自更新后自动切换到新版本。v0.3.3 让新建的无认证 SOCKS5 默认只监听回环地址，新增 `prs socks5 secure` 一键加固旧版公网无认证节点，并修复 RUSTSEC-2026-0592。v0.3.2 在需要 Sudoku 时自动检测并升级不兼容的 shoes 内核，统一终端菜单与结果页返回行为，并修复 RUSTSEC-2026-0538。v0.3.1 汇总 shoes v0.3.7、VLESS-XHTTP-REALITY、VLESS-Sudoku、VLESS-ENC Sudoku 外观、统一协议菜单和严格 Release 门禁。v0.3.0 新增 VLESS-ENC，自动迁移通配符路由规则，并将新建 Snell v3 节点默认 cipher 改为 aes-128-gcm。v0.2.0 引入 Update Center、Verified Hot Reload、Chain Proxy 2.0、规则路由和受验证范围内的 H2MUX；v0.2.1 增加 Pool 节点批量测试、热重载不可用原因提示和 NaiveProxy 测试证书有效期管理；v0.2.2 将默认安装的 shoes 固定为经过验证的 v0.2.7（已装更新的未验证版本时提示回退命令），YAML 库换成 serde-saphyr（修复 RUSTSEC-2024-0449），`--version` 额外输出构建 commit。**热重载需要固定 pin 构建；默认一键安装使用 GitHub Release 来源，监听变更使用受控重启。**支持 VLESS-REALITY、Hysteria2、Shadowsocks、[VLESS-XHTTP-REALITY](docs/wiki/VLESS-XHTTP-REALITY.md)、VLESS-ENC、NaiveProxy、AnyTLS、TUIC、VLESS-TLS-Vision、Trojan-TLS、VLESS-WS-TLS、Trojan-REALITY、Snell v3、VMess-WS-TLS、SOCKS5 和 [VLESS-Sudoku](docs/wiki/VLESS-Sudoku.md) 十六种受管协议。用户只选择完整协议，不需要理解或手动组合传输层、安全层与内层协议。
 
 完整文档：[Wiki](https://github.com/Jyanbai/ping-rust/wiki) · [快速开始](https://github.com/Jyanbai/ping-rust/wiki/Quick-Start) · [链式代理](https://github.com/Jyanbai/ping-rust/wiki/Chain-Proxy) · [故障排查](https://github.com/Jyanbai/ping-rust/wiki/Troubleshooting)
 
@@ -31,7 +31,7 @@ bash <(curl --proto '=https' --tlsv1.2 -fsSL \
 ```bash
 bash <(curl --proto '=https' --tlsv1.2 -fsSL \
   https://raw.githubusercontent.com/Jyanbai/ping-rust/main/scripts/install.sh) \
-  --version v0.3.5
+  --version v0.3.6
 
 bash <(curl --proto '=https' --tlsv1.2 -fsSL \
   https://raw.githubusercontent.com/Jyanbai/ping-rust/main/scripts/install.sh) \
@@ -215,7 +215,7 @@ vless://...security=reality...pbk=...&sid=...#VLESS-REALITY-30060
 ```text
 $ sudo prs
 
-------------- ping-rust v0.3.5 -------------
+------------- ping-rust v0.3.6 -------------
 https://github.com/Jyanbai/ping-rust
 
 shoes: • running
