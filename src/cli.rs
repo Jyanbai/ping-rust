@@ -7,7 +7,7 @@ use crate::menu::input;
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use colored::Colorize;
-use qrcode::{render::unicode, QrCode};
+use qrcode::{render::unicode, EcLevel, QrCode};
 use uuid::Uuid;
 
 use crate::{
@@ -1004,7 +1004,7 @@ async fn run_add_inner(mut args: AddArgs) -> Result<()> {
     if matches!(&result.share_uri, Ok(Some(_))) {
         tls.warn(&result.generation.profile, io::stderr().lock());
     }
-    print_add_result(&result);
+    print_add_result(&result, QrTerminal::stdout);
     Ok(())
 }
 
@@ -1114,7 +1114,14 @@ async fn bootstrap_default_reality_with_menu(menu: bool) -> Result<bool> {
         naive_fallback: None,
     })
     .await?;
-    print_add_result(&result);
+    print_add_result(
+        &result,
+        if menu {
+            QrTerminal::stdout
+        } else {
+            QrTerminal::default
+        },
+    );
     Ok(true)
 }
 
@@ -1122,11 +1129,11 @@ fn bootstrap_required(config: &Path, state: &Path) -> bool {
     !config.exists() && !state.exists()
 }
 
-pub(crate) fn print_add_result(result: &fast_add::AddResult) {
+fn print_add_result(result: &fast_add::AddResult, terminal: fn() -> QrTerminal) {
     let profile = &result.generation.profile;
     println!("{}", "部署成功，shoes 服务已启动。".green().bold());
     let (uri, notice) = add_share_output(&result.share_uri);
-    print_profile_details_with_qr(profile, uri);
+    print_profile_details_with_qr_using(profile, uri, terminal);
     if let Some(notice) = notice {
         println!("{notice}");
     }
@@ -1146,12 +1153,18 @@ pub(crate) fn print_profile_details_with_qr(
     profile: &config::ManagedProfile,
     share_uri: Option<&str>,
 ) {
-    match profile_details_with_qr_text(profile, share_uri) {
-        Ok(text) => println!("{text}"),
-        Err(error) => {
-            println!("{}", profile_details_text(profile, share_uri));
-            eprintln!("二维码生成失败：{error:#}；URL 已保留，可直接复制。");
-        }
+    print_profile_details_with_qr_using(profile, share_uri, QrTerminal::stdout);
+}
+
+fn print_profile_details_with_qr_using(
+    profile: &config::ManagedProfile,
+    share_uri: Option<&str>,
+    terminal: fn() -> QrTerminal,
+) {
+    let (text, warning) = profile_details_with_qr_text(profile, share_uri, terminal);
+    println!("{text}");
+    if let Some(warning) = warning {
+        eprintln!("{warning}");
     }
 }
 
@@ -1540,38 +1553,138 @@ pub(crate) fn profile_details_text(
 fn profile_details_with_qr_text(
     profile: &config::ManagedProfile,
     share_uri: Option<&str>,
-) -> Result<String> {
+    terminal: impl FnOnce() -> QrTerminal,
+) -> (String, Option<String>) {
     let mut lines = profile_details_lines(profile, share_uri);
-    if let Some(uri) = share_uri {
-        lines.push("------------- 二维码 (QR) -------------".to_owned());
-        lines.push(terminal_qr_text(uri)?);
-    }
+    let warning = share_uri.and_then(|uri| match terminal_qr_text(uri, terminal) {
+        Ok(qr) => {
+            lines.push("------------- 二维码 (QR) -------------".to_owned());
+            lines.push(qr);
+            None
+        }
+        Err(QrError::TooNarrow(notice)) => Some(notice),
+        Err(QrError::Encoding(error)) => Some(format!(
+            "二维码生成失败：{error:#}；URL 已保留，可直接复制。"
+        )),
+    });
     lines.push("------------- END -------------".to_owned());
-    Ok(lines.join("\n"))
+    (lines.join("\n"), warning)
 }
 
-fn terminal_qr_text(value: &str) -> Result<String> {
-    if value.len() > 1200 {
-        bail!("二维码内容过长（超过 1200 字节），终端二维码过密，可能无法扫描；请复制分享链接");
+#[derive(Clone, Copy, Default)]
+enum QrTerminal {
+    #[default]
+    Legacy,
+    Tty(Option<usize>),
+}
+
+impl QrTerminal {
+    fn stdout() -> Self {
+        let stdout = io::stdout();
+        if !stdout.is_terminal() {
+            return Self::Legacy;
+        }
+        Self::Tty(stdout_columns(&stdout).or_else(|| {
+            std::env::var("COLUMNS")
+                .ok()?
+                .parse::<usize>()
+                .ok()
+                .filter(|&columns| columns > 0)
+        }))
     }
-    let code = QrCode::new(value.as_bytes()).context("二维码内容过长，无法编码")?;
-    Ok(code.render::<unicode::Dense1x2>().quiet_zone(true).build())
 }
 
-fn terminal_qr_or_url_text(value: &str) -> (String, Option<String>) {
-    match terminal_qr_text(value) {
+#[cfg(unix)]
+fn stdout_columns(stdout: &io::Stdout) -> Option<usize> {
+    use std::os::fd::AsRawFd;
+
+    let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+    let status = unsafe { libc::ioctl(stdout.as_raw_fd(), libc::TIOCGWINSZ, &mut size) };
+    (status == 0 && size.ws_col > 0).then(|| usize::from(size.ws_col))
+}
+
+#[cfg(not(unix))]
+fn stdout_columns(_stdout: &io::Stdout) -> Option<usize> {
+    console::Term::stdout()
+        .size_checked()
+        .map(|(_, columns)| usize::from(columns))
+        .filter(|&columns| columns > 0)
+}
+
+#[derive(Debug)]
+enum QrError {
+    Encoding(anyhow::Error),
+    TooNarrow(String),
+}
+
+fn terminal_qr_text(
+    value: &str,
+    terminal: impl FnOnce() -> QrTerminal,
+) -> std::result::Result<String, QrError> {
+    if value.len() > 1200 {
+        return Err(QrError::Encoding(anyhow::anyhow!(
+            "二维码内容过长（超过 1200 字节），终端二维码过密，可能无法扫描；请复制分享链接"
+        )));
+    }
+    render_terminal_qr(value.as_bytes(), terminal())
+}
+
+fn render_terminal_qr(value: &[u8], terminal: QrTerminal) -> std::result::Result<String, QrError> {
+    let mut code = QrCode::new(value)
+        .context("二维码内容过长，无法编码")
+        .map_err(QrError::Encoding)?;
+    let QrTerminal::Tty(columns) = terminal else {
+        return Ok(code.render::<unicode::Dense1x2>().quiet_zone(true).build());
+    };
+    const QUIET_ZONE: u32 = 2;
+    let width = |code: &QrCode| code.width() + 2 * QUIET_ZONE as usize;
+    if let Some(columns) = columns {
+        if columns < width(&code) {
+            code = QrCode::with_error_correction_level(value, EcLevel::L)
+                .context("二维码内容过长，无法编码")
+                .map_err(QrError::Encoding)?;
+            let needed = width(&code);
+            if columns < needed {
+                return Err(QrError::TooNarrow(format!(
+                    "当前 {columns} 列，二维码需要 {needed} 列（已尝试低纠错）：请横屏、缩小字号，或复制上面的分享链接"
+                )));
+            }
+        }
+    }
+    let side = code.width();
+    Ok(
+        qrcode::render::Renderer::<unicode::Dense1x2>::new(&code.into_colors(), side, QUIET_ZONE)
+            .build(),
+    )
+}
+
+fn terminal_qr_or_url_text(
+    value: &str,
+    terminal: impl FnOnce() -> QrTerminal,
+) -> (String, Option<String>) {
+    match terminal_qr_text(value, terminal) {
         Ok(qr) => (qr, None),
-        Err(error) => (value.to_owned(), Some(format!("{error:#}"))),
+        Err(QrError::TooNarrow(notice)) => (value.to_owned(), Some(notice)),
+        Err(QrError::Encoding(error)) => (
+            value.to_owned(),
+            Some(format!(
+                "二维码生成失败：{error:#}；已改为输出原始 URL，可直接复制。"
+            )),
+        ),
     }
 }
 
 #[cfg(test)]
 pub(crate) fn share_uri_with_qr_text(uri: &str) -> Result<String> {
+    let qr = terminal_qr_text(uri, QrTerminal::default).map_err(|error| match error {
+        QrError::Encoding(error) => error,
+        QrError::TooNarrow(notice) => anyhow::anyhow!(notice),
+    })?;
     Ok([
         "------------- 链接 (URL) -------------".to_owned(),
         uri.to_owned(),
         "------------- 二维码 (QR) -------------".to_owned(),
-        terminal_qr_text(uri)?,
+        qr,
         "------------- END -------------".to_owned(),
     ]
     .join("\n"))
@@ -1879,7 +1992,7 @@ fn print_saved_share(
         profile,
         server_address,
         tls,
-        qr,
+        qr.then_some(QrTerminal::stdout),
         io::stdout().lock(),
         io::stderr().lock(),
     )
@@ -1889,30 +2002,27 @@ fn write_saved_share(
     profile: &config::ManagedProfile,
     server_address: Option<&str>,
     tls: TlsExport,
-    qr: bool,
+    qr: Option<impl FnOnce() -> QrTerminal>,
     mut stdout: impl io::Write,
     mut stderr: impl io::Write,
 ) -> Result<()> {
     let uri = client::stored_share_uri_with_tls(profile, server_address, tls)?;
     tls.warn(profile, &mut stderr);
-    let (output, error) = if qr {
-        terminal_qr_or_url_text(&uri)
-    } else {
-        (uri, None)
+    let is_qr = qr.is_some();
+    let (output, warning) = match qr {
+        Some(terminal) => terminal_qr_or_url_text(&uri, terminal),
+        None => (uri, None),
     };
     writeln!(stdout, "{output}")?;
     if profile.h2mux.enabled {
-        let kind = if qr { "二维码" } else { "标准 URI" };
+        let kind = if is_qr { "二维码" } else { "标准 URI" };
         let _ = writeln!(
             stderr,
             "提示：{kind} 不包含 H2MUX 客户端偏好；此链接仍可用于普通连接。"
         );
     }
-    if let Some(error) = error {
-        let _ = writeln!(
-            stderr,
-            "二维码生成失败：{error}；已改为输出原始 URL，可直接复制。"
-        );
+    if let Some(warning) = warning {
+        let _ = writeln!(stderr, "{warning}");
     }
     Ok(())
 }
@@ -2329,7 +2439,7 @@ mod tests {
             "sudoku"
         ])
         .is_err());
-        assert!(super::terminal_qr_text(&"x".repeat(1201)).is_err());
+        assert!(super::terminal_qr_text(&"x".repeat(1201), QrTerminal::default).is_err());
     }
     use super::*;
 
@@ -2385,8 +2495,14 @@ mod tests {
             };
             let capture = |tls| {
                 let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-                let result =
-                    write_saved_share(profile, Some(server), tls, qr, &mut stdout, &mut stderr);
+                let result = write_saved_share(
+                    profile,
+                    Some(server),
+                    tls,
+                    qr.then_some(QrTerminal::default),
+                    &mut stdout,
+                    &mut stderr,
+                );
                 (result, stdout, stderr)
             };
             let (result, stdout, stderr) = capture(TlsExport::Verify);
@@ -2400,7 +2516,7 @@ mod tests {
             let (result, stdout, stderr) = capture(allow.into());
             result.unwrap();
             let content = if qr {
-                terminal_qr_text(legacy).unwrap()
+                terminal_qr_text(legacy, QrTerminal::default).unwrap()
             } else {
                 legacy.to_owned()
             };
@@ -2818,7 +2934,9 @@ mod tests {
             );
         }
 
-        let qr_output = profile_details_with_qr_text(&profile, Some("ss://import-link")).unwrap();
+        let (qr_output, warning) =
+            profile_details_with_qr_text(&profile, Some("ss://import-link"), QrTerminal::default);
+        assert!(warning.is_none());
         let url_position = qr_output.find("ss://import-link").unwrap();
         let qr_position = qr_output
             .find("------------- 二维码 (QR) -------------")
@@ -2830,7 +2948,9 @@ mod tests {
             .chars()
             .any(|value| matches!(value, '▀' | '▄' | '█')));
 
-        let without_url = profile_details_with_qr_text(&profile, None).unwrap();
+        let (without_url, warning) =
+            profile_details_with_qr_text(&profile, None, QrTerminal::default);
+        assert!(warning.is_none());
         assert!(!without_url.contains("二维码 (QR)"));
     }
 
@@ -2891,11 +3011,12 @@ mod tests {
             self_signed_certificate: false,
             naive_certificate_validity: None,
         };
-        let output = profile_details_with_qr_text(
+        let (output, warning) = profile_details_with_qr_text(
             &profile,
             Some("socks5://default:socks-secret@203.0.113.8:1080#socks-main"),
-        )
-        .unwrap();
+            QrTerminal::default,
+        );
+        assert!(warning.is_none());
         for expected in [
             "SOCKS5-1080.yaml",
             "协议 (protocol)         = socks5",
@@ -2920,7 +3041,7 @@ mod tests {
     #[test]
     fn standalone_qr_falls_back_to_the_original_url_when_encoding_fails() {
         let uri = format!("vless://{}", "x".repeat(10_000));
-        let (output, error) = terminal_qr_or_url_text(&uri);
+        let (output, error) = terminal_qr_or_url_text(&uri, QrTerminal::default);
         assert_eq!(output, uri);
         assert!(
             error
@@ -2939,6 +3060,134 @@ mod tests {
         assert!(url_position < qr_position);
         assert!(qr_position < end_position);
         assert!(output.chars().any(|value| matches!(value, '▀' | '▄' | '█')));
+    }
+
+    fn qr_fixture_profiles() -> [config::ManagedProfile; 2] {
+        [
+            (
+                include_str!("../tests/fixtures/yaml/vless-enc/state.json"),
+                "golden-vless-enc",
+            ),
+            (
+                include_str!("../tests/fixtures/yaml/compat/state.json"),
+                "golden-reality",
+            ),
+        ]
+        .map(|(fixture, name)| {
+            let state: config::ManagedState = serde_json::from_str(fixture).unwrap();
+            state
+                .profiles
+                .into_iter()
+                .find(|profile| profile.name == name)
+                .unwrap()
+        })
+    }
+
+    fn assert_terminal_qr_matrix(image: &str, code: &QrCode, columns: usize, rows: usize) {
+        assert_eq!(columns, code.width() + 4);
+        assert_eq!(rows, columns.div_ceil(2));
+        assert_eq!(image.lines().count(), rows);
+        for (line_index, line) in image.lines().enumerate() {
+            assert_eq!(line.chars().count(), columns);
+            for (column, glyph) in line.chars().enumerate() {
+                let halves = match glyph {
+                    ' ' => [false, false],
+                    '▀' => [true, false],
+                    '▄' => [false, true],
+                    '█' => [true, true],
+                    _ => panic!("unexpected QR glyph: {glyph}"),
+                };
+                for (half, dark) in halves.into_iter().enumerate() {
+                    let row = line_index * 2 + half;
+                    let inner = 2..code.width() + 2;
+                    let expected = inner.contains(&row)
+                        && inner.contains(&column)
+                        && code[(column - 2, row - 2)] == qrcode::Color::Dark;
+                    assert_eq!(dark, expected, "QR module ({column}, {row})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn terminal_qr_uses_m_then_l_and_matches_fixture_matrices() {
+        let dimensions = [[(61, 31), (53, 27)], [(65, 33), (61, 31)]];
+        for (profile, [(medium_columns, medium_rows), (low_columns, low_rows)]) in
+            qr_fixture_profiles().into_iter().zip(dimensions)
+        {
+            let uri = client::share_uri(&profile, "example.com").unwrap();
+            let medium = QrCode::new(uri.as_bytes()).unwrap();
+            let low = QrCode::with_error_correction_level(uri.as_bytes(), EcLevel::L).unwrap();
+            assert!(low_columns < medium_columns);
+            for (available, code, columns, rows) in [
+                (None, &medium, medium_columns, medium_rows),
+                (Some(medium_columns), &medium, medium_columns, medium_rows),
+                (Some(low_columns), &low, low_columns, low_rows),
+            ] {
+                let qr = render_terminal_qr(uri.as_bytes(), QrTerminal::Tty(available)).unwrap();
+                assert_terminal_qr_matrix(&qr, code, columns, rows);
+            }
+            let legacy = medium
+                .render::<unicode::Dense1x2>()
+                .quiet_zone(true)
+                .build();
+            let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+            write_saved_share(
+                &profile,
+                Some("example.com"),
+                TlsExport::Verify,
+                Some(QrTerminal::default),
+                &mut stdout,
+                &mut stderr,
+            )
+            .unwrap();
+            assert!(
+                stdout == format!("{legacy}\n").as_bytes(),
+                "legacy QR bytes changed"
+            );
+            assert!(stderr.is_empty());
+        }
+    }
+
+    #[test]
+    fn terminal_qr_narrow_results_keep_full_uri_without_qr() {
+        for profile in qr_fixture_profiles() {
+            let uri = client::share_uri(&profile, "example.com").unwrap();
+            let required = QrCode::with_error_correction_level(uri.as_bytes(), EcLevel::L)
+                .unwrap()
+                .width()
+                + 4;
+            let columns = required - 1;
+            let terminal = QrTerminal::Tty(Some(columns));
+            let notice = format!("当前 {columns} 列，二维码需要 {required} 列（已尝试低纠错）：请横屏、缩小字号，或复制上面的分享链接");
+            let (details, warning) =
+                profile_details_with_qr_text(&profile, Some(&uri), || terminal);
+            assert!(details == profile_details_text(&profile, Some(&uri)));
+            assert_eq!(warning.as_deref(), Some(notice.as_str()));
+
+            let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+            write_saved_share(
+                &profile,
+                Some("example.com"),
+                TlsExport::Verify,
+                Some(|| terminal),
+                &mut stdout,
+                &mut stderr,
+            )
+            .unwrap();
+            assert!(
+                stdout == format!("{uri}\n").as_bytes(),
+                "stdout must contain only the URI"
+            );
+            assert_eq!(stderr, format!("{notice}\n").as_bytes());
+        }
+    }
+
+    #[test]
+    fn terminal_qr_checks_byte_limit_before_probing_width() {
+        let error =
+            terminal_qr_text(&"x".repeat(1201), || panic!("probed before byte limit")).unwrap_err();
+        assert!(matches!(error, QrError::Encoding(error) if error.to_string().contains("1200")));
     }
 
     #[test]

@@ -30,9 +30,9 @@ fn snapshot(directory: &Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
     files
 }
 
-struct RestoreSocks5Files<'a>([(&'a Path, &'a [u8]); 3]);
+struct RestoreFiles<'a, const COUNT: usize>([(&'a Path, &'a [u8]); COUNT]);
 
-impl Drop for RestoreSocks5Files<'_> {
+impl<const COUNT: usize> Drop for RestoreFiles<'_, COUNT> {
     fn drop(&mut self) {
         for (path, bytes) in self.0 {
             if let Err(error) = fs::write(path, bytes) {
@@ -78,7 +78,7 @@ fn check_socks5_secure_cancellation(
     let protocol = server["protocol"].as_object_mut().unwrap();
     protocol.remove("username");
     protocol.remove("password");
-    let _restore = RestoreSocks5Files([
+    let _restore = RestoreFiles([
         (&profile_path, &original[&profile_path]),
         (&config_path, &original[&config_path]),
         (&state_path, &original[&state_path]),
@@ -100,6 +100,35 @@ fn check_socks5_secure_cancellation(
         "加固终端回归失败：\n{}{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn check_menu_qr_width(directory: &Path, original: &BTreeMap<std::path::PathBuf, Vec<u8>>) {
+    let state_path = directory.join("ping-rust-state.json");
+    let _restore = RestoreFiles([(&state_path, &original[&state_path])]);
+    let mut state: Value = serde_json::from_slice(&original[&state_path]).unwrap();
+    let profiles = state["profiles"].as_array_mut().unwrap();
+    profiles[0]["server_address"] = Value::from("example.com");
+    let count = profiles.len().to_string();
+    let selector = profiles[0]["id"].as_str().unwrap().to_owned();
+    fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+    let before = snapshot(directory);
+    let output = Command::new("expect")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/menu_input.exp"))
+        .args([
+            env!("CARGO_BIN_EXE_ping-rust"),
+            "--qr-width",
+            &count,
+            &selector,
+        ])
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("运行终端二维码宽度回归");
+    assert!(snapshot(directory) == before, "查看二维码改动了受管文件");
+    assert!(
+        output.status.success(),
+        "终端二维码宽度回归失败：{}",
+        output.status
     );
 }
 
@@ -172,6 +201,8 @@ fn menu_input_returns_retries_defaults_to_no_and_handles_eof() {
         "menu_input.exp 失败：{}",
         output.status
     );
+    check_menu_qr_width(directory, &before);
+    assert!(snapshot(directory) == before, "二维码测试文件未完整恢复");
     check_socks5_secure_cancellation(directory, &before);
     assert!(
         snapshot(directory) == before,

@@ -3,8 +3,9 @@
 # --sni-retry <空闲端口> 模式会添加节点并启动服务，只在一次性测试机运行。
 set timeout 30
 log_user 1
-if {$argc != 3 && $argc != 2} {
-    puts stderr "usage: menu_input.exp <ping-rust> <first-profile-port> <profile-count> | <ping-rust> <legacy-socks5-id> | <ping-rust> --sni-retry <free-port>"
+set stty_init "rows 24 columns 160"
+if {$argc != 3 && $argc != 2 && !($argc == 4 && [lindex $argv 1] eq "--qr-width")} {
+    puts stderr "usage: menu_input.exp <ping-rust> <first-profile-port> <profile-count> | <ping-rust> <legacy-socks5-id> | <ping-rust> --sni-retry <free-port> | <ping-rust> --qr-width <profile-count> <profile-id>"
     exit 2
 }
 set binary [lindex $argv 0]
@@ -106,6 +107,59 @@ proc result_page {} {
 proc back_to_main {advanced} {
     if {$advanced} { tools_menu; send_choice 0 }
     main_menu
+}
+if {$port eq "--qr-width"} {
+    log_user 0
+    set selector [lindex $argv 3]
+    set uri [exec $binary url $selector]
+    set env(COLUMNS) 20
+    set piped_qr [exec $binary qr $selector]
+    set env(COLUMNS) 160
+    if {![regexp {[▀▄█]} $piped_qr] || $piped_qr ne [exec $binary qr $selector]} {
+        puts stderr "redirected QR changed with COLUMNS"
+        exit 1
+    }
+    foreach {rows columns env_columns narrow finish} {
+        24 160 20 0 return
+        0 20 160 1 return
+        24 0 20 1 eof
+        24 0 invalid 0 return
+    } {
+        set stty_init "rows $rows columns $columns"
+        set env(COLUMNS) $env_columns
+        spawn $binary
+        match_max 65536
+        main_menu
+        send_choice 3
+        choose_profile
+        expect {
+            -re {按回车返回主菜单\.\.\.} { set details $expect_out(buffer) }
+            eof { puts stderr "menu ended during QR result"; exit 1 }
+            timeout { puts stderr "menu timed out during QR result"; exit 1 }
+        }
+        set lines [split [string map {\r {}} $details] "\n"]
+        if {[lsearch -exact $lines $uri] < 0 || [lsearch -exact $lines {------------- END -------------}] < 0} {
+            puts stderr "QR result did not retain the full URI and END"
+            exit 1
+        }
+        set has_heading [string match {*二维码 (QR)*} $details]
+        set has_blocks [regexp {[▀▄█]} $details]
+        set has_notice [regexp {当前 20 列，二维码需要 [0-9]+ 列（已尝试低纠错）：请横屏、缩小字号，或复制上面的分享链接} $details]
+        if {($narrow && ($has_heading || $has_blocks || !$has_notice)) ||
+            (!$narrow && (!$has_heading || !$has_blocks || $has_notice))} {
+            puts stderr "unexpected QR display at $columns columns (COLUMNS=$env_columns)"
+            exit 1
+        }
+        if {$finish eq "eof"} {
+            send -- "\004"
+        } else {
+            send_choice ""
+            main_menu
+            send_choice 0
+        }
+        successful_exit
+    }
+    exit 0
 }
 if {$argc == 3 && $port eq "--sni-retry"} {
     set timeout 240
