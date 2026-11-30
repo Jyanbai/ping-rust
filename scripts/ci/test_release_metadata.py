@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-VERSION = "0.3.5"
+VERSION = "0.3.6"
 
 
 class ReleaseMetadataTest(unittest.TestCase):
@@ -55,6 +55,8 @@ class ReleaseMetadataTest(unittest.TestCase):
             notes,
         )
         self.assertIn("删除 VLESS-ENC 节点后再降级的其他行为未验证。", notes)
+        downgrade = notes[notes.index("## 降级限制"):]
+        self.assertLess(downgrade.index("先做完整备份"), downgrade.index("删除全部 VLESS-ENC 节点"))
 
     def test_release_notes_cover_compatibility_and_upgrade_order(self):
         notes = (ROOT / "docs" / f"RELEASE_NOTES_v{VERSION}.md").read_text(encoding="utf-8")
