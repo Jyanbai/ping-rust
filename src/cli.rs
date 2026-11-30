@@ -1,5 +1,5 @@
 use std::{
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
 };
 
@@ -1135,7 +1135,7 @@ fn print_add_result(result: &fast_add::AddResult, terminal: fn() -> QrTerminal) 
     let (uri, notice) = add_share_output(&result.share_uri);
     print_profile_details_with_qr_using(profile, uri, terminal);
     if let Some(notice) = notice {
-        println!("{notice}");
+        let _ = writeln!(io::stdout(), "{notice}");
     }
 }
 
@@ -1161,11 +1161,23 @@ fn print_profile_details_with_qr_using(
     share_uri: Option<&str>,
     terminal: fn() -> QrTerminal,
 ) {
+    write_profile_details_with_qr(profile, share_uri, terminal, io::stdout(), io::stderr())
+        .expect("failed printing profile details");
+}
+
+fn write_profile_details_with_qr(
+    profile: &config::ManagedProfile,
+    share_uri: Option<&str>,
+    terminal: impl FnOnce() -> QrTerminal,
+    mut stdout: impl io::Write,
+    mut stderr: impl io::Write,
+) -> io::Result<()> {
     let (text, warning) = profile_details_with_qr_text(profile, share_uri, terminal);
-    println!("{text}");
+    writeln!(stdout, "{text}")?;
     if let Some(warning) = warning {
-        eprintln!("{warning}");
+        let _ = writeln!(stderr, "{warning}");
     }
+    Ok(())
 }
 
 fn profile_details_lines(profile: &config::ManagedProfile, share_uri: Option<&str>) -> Vec<String> {
@@ -1630,32 +1642,36 @@ fn terminal_qr_text(
 }
 
 fn render_terminal_qr(value: &[u8], terminal: QrTerminal) -> std::result::Result<String, QrError> {
+    const STANDARD_QUIET_ZONE: usize = 4;
+    const COMPACT_QUIET_ZONE: u32 = 2;
     let mut code = QrCode::new(value)
         .context("二维码内容过长，无法编码")
         .map_err(QrError::Encoding)?;
-    let QrTerminal::Tty(columns) = terminal else {
-        return Ok(code.render::<unicode::Dense1x2>().quiet_zone(true).build());
+    let columns = match terminal {
+        QrTerminal::Tty(Some(columns)) if columns < code.width() + 2 * STANDARD_QUIET_ZONE => {
+            columns
+        }
+        _ => return Ok(code.render::<unicode::Dense1x2>().quiet_zone(true).build()),
     };
-    const QUIET_ZONE: u32 = 2;
-    let width = |code: &QrCode| code.width() + 2 * QUIET_ZONE as usize;
-    if let Some(columns) = columns {
-        if columns < width(&code) {
-            code = QrCode::with_error_correction_level(value, EcLevel::L)
-                .context("二维码内容过长，无法编码")
-                .map_err(QrError::Encoding)?;
-            let needed = width(&code);
-            if columns < needed {
-                return Err(QrError::TooNarrow(format!(
-                    "当前 {columns} 列，二维码需要 {needed} 列（已尝试低纠错）：请横屏、缩小字号，或复制上面的分享链接"
-                )));
-            }
+    let width = |code: &QrCode| code.width() + 2 * COMPACT_QUIET_ZONE as usize;
+    if columns < width(&code) {
+        code = QrCode::with_error_correction_level(value, EcLevel::L)
+            .context("二维码内容过长，无法编码")
+            .map_err(QrError::Encoding)?;
+        let needed = width(&code);
+        if columns < needed {
+            return Err(QrError::TooNarrow(format!(
+                "当前 {columns} 列，二维码需要 {needed} 列（已尝试低纠错）：请横屏、缩小字号，或复制上面的分享链接"
+            )));
         }
     }
     let side = code.width();
-    Ok(
-        qrcode::render::Renderer::<unicode::Dense1x2>::new(&code.into_colors(), side, QUIET_ZONE)
-            .build(),
+    Ok(qrcode::render::Renderer::<unicode::Dense1x2>::new(
+        &code.into_colors(),
+        side,
+        COMPACT_QUIET_ZONE,
     )
+    .build())
 }
 
 fn terminal_qr_or_url_text(
@@ -3083,8 +3099,14 @@ mod tests {
         })
     }
 
-    fn assert_terminal_qr_matrix(image: &str, code: &QrCode, columns: usize, rows: usize) {
-        assert_eq!(columns, code.width() + 4);
+    fn assert_terminal_qr_matrix(
+        image: &str,
+        code: &QrCode,
+        quiet_zone: usize,
+        columns: usize,
+        rows: usize,
+    ) {
+        assert_eq!(columns, code.width() + 2 * quiet_zone);
         assert_eq!(rows, columns.div_ceil(2));
         assert_eq!(image.lines().count(), rows);
         for (line_index, line) in image.lines().enumerate() {
@@ -3099,10 +3121,10 @@ mod tests {
                 };
                 for (half, dark) in halves.into_iter().enumerate() {
                     let row = line_index * 2 + half;
-                    let inner = 2..code.width() + 2;
+                    let inner = quiet_zone..code.width() + quiet_zone;
                     let expected = inner.contains(&row)
                         && inner.contains(&column)
-                        && code[(column - 2, row - 2)] == qrcode::Color::Dark;
+                        && code[(column - quiet_zone, row - quiet_zone)] == qrcode::Color::Dark;
                     assert_eq!(dark, expected, "QR module ({column}, {row})");
                 }
             }
@@ -3110,22 +3132,28 @@ mod tests {
     }
 
     #[test]
-    fn terminal_qr_uses_m_then_l_and_matches_fixture_matrices() {
-        let dimensions = [[(61, 31), (53, 27)], [(65, 33), (61, 31)]];
-        for (profile, [(medium_columns, medium_rows), (low_columns, low_rows)]) in
+    fn terminal_qr_prefers_standard_margin_and_matches_fixture_matrices() {
+        let dimensions = [
+            [(65, 33), (61, 31), (53, 27)],
+            [(69, 35), (65, 33), (61, 31)],
+        ];
+        for (profile, [wide, compact, fallback]) in
             qr_fixture_profiles().into_iter().zip(dimensions)
         {
             let uri = client::share_uri(&profile, "example.com").unwrap();
             let medium = QrCode::new(uri.as_bytes()).unwrap();
             let low = QrCode::with_error_correction_level(uri.as_bytes(), EcLevel::L).unwrap();
-            assert!(low_columns < medium_columns);
-            for (available, code, columns, rows) in [
-                (None, &medium, medium_columns, medium_rows),
-                (Some(medium_columns), &medium, medium_columns, medium_rows),
-                (Some(low_columns), &low, low_columns, low_rows),
+            assert!(fallback.0 < compact.0);
+            for (available, code, quiet_zone, (columns, rows)) in [
+                (None, &medium, 4, wide),
+                (Some(wide.0), &medium, 4, wide),
+                (Some(wide.0 - 1), &medium, 2, compact),
+                (Some(compact.0), &medium, 2, compact),
+                (Some(compact.0 - 1), &low, 2, fallback),
+                (Some(fallback.0), &low, 2, fallback),
             ] {
                 let qr = render_terminal_qr(uri.as_bytes(), QrTerminal::Tty(available)).unwrap();
-                assert_terminal_qr_matrix(&qr, code, columns, rows);
+                assert_terminal_qr_matrix(&qr, code, quiet_zone, columns, rows);
             }
             let legacy = medium
                 .render::<unicode::Dense1x2>()
@@ -3180,6 +3208,43 @@ mod tests {
                 "stdout must contain only the URI"
             );
             assert_eq!(stderr, format!("{notice}\n").as_bytes());
+        }
+    }
+
+    #[test]
+    fn terminal_qr_menu_ignores_notice_write_failure_but_not_details_failure() {
+        struct BrokenPipe(usize);
+
+        impl io::Write for BrokenPipe {
+            fn write(&mut self, _buffer: &[u8]) -> io::Result<usize> {
+                self.0 += 1;
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+        }
+
+        let [profile, _] = qr_fixture_profiles();
+        let uri = client::share_uri(&profile, "example.com").unwrap();
+        for uri in [uri, "x".repeat(1201)] {
+            let terminal = || QrTerminal::Tty(Some(1));
+            let mut stdout = Vec::new();
+            let mut stderr = BrokenPipe(0);
+            write_profile_details_with_qr(&profile, Some(&uri), terminal, &mut stdout, &mut stderr)
+                .unwrap();
+            assert_eq!(stderr.0, 1);
+            let expected = profile_details_text(&profile, Some(&uri));
+            assert!(stdout == format!("{expected}\n").as_bytes());
+            let result = write_profile_details_with_qr(
+                &profile,
+                Some(&uri),
+                terminal,
+                BrokenPipe(0),
+                io::sink(),
+            );
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
         }
     }
 

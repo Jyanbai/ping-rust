@@ -1,5 +1,5 @@
 use std::{
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Write},
     path::PathBuf,
     time::Duration,
 };
@@ -1197,7 +1197,7 @@ fn print_menu_profile_details(profile: &config::ManagedProfile) {
     let (share_uri, share_warning) = share_uri_for_view(profile);
     cli::print_profile_details_with_qr(profile, share_uri.as_deref());
     if let Some(warning) = share_warning {
-        println!("未生成标准分享链接：{warning}");
+        let _ = writeln!(io::stdout(), "未生成标准分享链接：{warning}");
     }
 }
 
