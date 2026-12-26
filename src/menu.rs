@@ -260,7 +260,10 @@ fn select_numbered<T: AsRef<str>>(prompt: &str, items: &[T]) -> Result<Option<us
         println!("{}) {}", index + 1, item.as_ref());
     }
     println!("0) 返回\n");
-    let count = items.len();
+    read_numbered_selection(items.len())
+}
+
+fn read_numbered_selection(count: usize) -> Result<Option<usize>> {
     loop {
         let value = read_menu_choice(count)?;
         if let Some(selected) = parse_numbered_choice(&value, count) {
@@ -511,7 +514,12 @@ pub async fn run() -> Result<()> {
 }
 
 async fn prompt_probed_sni(label: &str, mode: crate::sni::Mode) -> Result<String> {
+    let mut redraw = false;
     loop {
+        if redraw {
+            input::clear_screen()?;
+        }
+        redraw = true;
         let choice = select_keyed(
             "选择 SNI 方式",
             &[
@@ -540,6 +548,7 @@ async fn prompt_probed_sni(label: &str, mode: crate::sni::Mode) -> Result<String
             Err(error) if is_step_exit(&error) => return Err(error),
             Err(error) => {
                 eprintln!("错误：{error:#}\n请检查域名及网络，或改选其他 SNI 方式。");
+                input::pause_before_redraw("选择 SNI 方式菜单")?;
             }
         }
     }
@@ -553,17 +562,18 @@ fn is_step_exit(error: &anyhow::Error) -> bool {
 
 async fn recommend_sni(mode: crate::sni::Mode) -> Result<Option<String>> {
     use crate::sni;
-    let choose_source = || {
-        select_numbered(
-            "检测与推荐 SNI：选择候选来源",
-            &[
-                "默认名单",
-                "现有节点的 SNI",
-                "输入域名（空格分隔）",
-                "在自己电脑上扫描并导入 CSV（推荐）",
-                "在 VPS 上扫描（需确认风险）",
-            ],
-        )
+    let sources = [
+        "默认名单",
+        "现有节点的 SNI",
+        "输入域名（空格分隔）",
+        "在自己电脑上扫描并导入 CSV（推荐）",
+        "在 VPS 上扫描（需确认风险）",
+    ];
+    let choose_source = |redraw| {
+        if redraw {
+            input::clear_screen()?;
+        }
+        select_numbered("检测与推荐 SNI：选择候选来源", &sources)
     };
     recommend_sni_with(choose_source, |source| async move {
         let candidates = match source {
@@ -587,12 +597,17 @@ async fn recommend_sni(mode: crate::sni::Mode) -> Result<Option<String>> {
                 )?;
                 sni::import(std::path::Path::new(&path), subnet, mode)?
             }
-            _ => sni::scan(false, mode).await?,
+            _ => match sni::scan(false, mode).await? {
+                Some(candidates) => candidates,
+                None => return Ok(None),
+            },
         };
         let reports = sni::check(candidates).await;
         sni::print_reports(&reports);
         if !reports.iter().any(|report| report.passed) {
-            bail!("没有候选通过检测，请检查网络或选择其他来源");
+            eprintln!("错误：没有候选通过检测，请检查网络或选择其他来源");
+            input::pause_before_redraw("候选来源菜单")?;
+            return Ok(None);
         }
         println!("输入通过条目的编号选择 SNI，输入 0 返回上一步。");
         loop {
@@ -611,18 +626,22 @@ async fn recommend_sni(mode: crate::sni::Mode) -> Result<Option<String>> {
 }
 
 async fn recommend_sni_with<Fut>(
-    mut choose_source: impl FnMut() -> Result<Option<usize>>,
+    mut choose_source: impl FnMut(bool) -> Result<Option<usize>>,
     mut try_source: impl FnMut(usize) -> Fut,
 ) -> Result<Option<String>>
 where
     Fut: std::future::Future<Output = Result<Option<String>>>,
 {
-    while let Some(source) = choose_source()? {
+    let mut redraw = true;
+    while let Some(source) = choose_source(redraw)? {
         match try_source(source).await {
             Ok(Some(domain)) => return Ok(Some(domain)),
-            Ok(None) => continue,
+            Ok(None) => redraw = true,
             Err(error) if is_step_exit(&error) => return Err(error),
-            Err(error) => eprintln!("错误：{error:#}"),
+            Err(error) => {
+                eprintln!("错误：{error:#}");
+                redraw = false;
+            }
         }
     }
     Ok(None)
@@ -635,6 +654,9 @@ async fn change_config_menu() -> Result<()> {
         return Ok(());
     }
     loop {
+        if state.profiles.len() > 1 {
+            input::clear_screen()?;
+        }
         let Some(selected) = select_profile(&state.profiles)? else {
             return Ok(());
         };
@@ -785,6 +807,13 @@ fn change_actions(profile: &config::ManagedProfile) -> Vec<(ChangeAction, &'stat
 async fn change_profile_menu(profile: &config::ManagedProfile) -> Result<()> {
     let actions = change_actions(profile);
     let action_labels = actions.iter().map(|(_, label)| *label).collect::<Vec<_>>();
+    input::clear_screen()?;
+    println!(
+        "当前节点：{}（{}，端口：{}）",
+        profile.name,
+        profile.protocol_name(),
+        profile.port
+    );
     let Some(action_index) = select_numbered("选择更改项目", &action_labels)? else {
         return Ok(());
     };
@@ -1237,6 +1266,7 @@ async fn delete_config_menu() -> Result<()> {
 
 async fn operations_menu() -> Result<MenuControl> {
     loop {
+        input::clear_screen()?;
         match operations_menu_once().await {
             Err(error) if input::is_back(&error) => continue,
             Ok(MenuControl::Back) => return Ok(MenuControl::Continue),
@@ -1528,6 +1558,7 @@ fn export_menu_output(
 
 async fn fast_add_config_menu() -> Result<MenuControl> {
     loop {
+        input::clear_screen()?;
         match fast_add_config_menu_once().await {
             Err(error) if input::is_back(&error) => continue,
             Ok(MenuControl::Back) => return Ok(MenuControl::Continue),
@@ -1547,6 +1578,7 @@ async fn fast_add_config_menu_once() -> Result<MenuControl> {
         .with_context(|| format!("协议编号无效：{protocol_number}"))?;
     'options: loop {
         let shadowsocks_mode = if protocol == Protocol::Shadowsocks {
+            input::clear_screen()?;
             println!("\nShadowsocks 模式:\n\n1) Shadowsocks 2022\n2) Shadowsocks 2022 + ShadowTLS v3\n0) 返回\n");
             loop {
                 match parse_shadowsocks_mode(&read_menu_choice(2)?) {
@@ -1559,6 +1591,7 @@ async fn fast_add_config_menu_once() -> Result<MenuControl> {
             config::ShadowsocksMode::Plain
         };
         let anytls_mode = if protocol == Protocol::AnyTls {
+            input::clear_screen()?;
             let Some(mode) = select_anytls_mode()? else {
                 return Ok(MenuControl::Continue);
             };
@@ -1763,6 +1796,7 @@ fn prepare_shadowsocks_password(
 }
 
 fn prompt_vless_enc_mode() -> Result<Option<config::VlessEncMode>> {
+    input::clear_screen()?;
     let Some(index) = select_numbered("VLESS Encryption 外观", &["native", "xorpub", "random"])?
     else {
         return Ok(None);
@@ -1776,6 +1810,7 @@ fn prompt_vless_enc_mode() -> Result<Option<config::VlessEncMode>> {
 }
 
 fn prompt_vless_enc_auth() -> Result<Option<config::VlessEncAuth>> {
+    input::clear_screen()?;
     let Some(index) = select_numbered("VLESS Encryption 认证", &["x25519", "mlkem768"])? else {
         return Ok(None);
     };
@@ -1787,7 +1822,10 @@ fn prompt_vless_enc_options() -> Result<Option<crate::vless_encryption::Options>
     prompt_vless_enc_options_with(
         prompt_vless_enc_mode,
         prompt_vless_enc_auth,
-        || input::confirm("开启 Vision？", false),
+        || {
+            input::clear_screen()?;
+            input::confirm("开启 Vision？", false)
+        },
         || read_sudoku_prompt(&mut io::stdin().lock(), &mut io::stdout()),
     )
 }
@@ -1977,6 +2015,7 @@ async fn resolve_menu_server_address() -> Result<String> {
 
 async fn advanced_add_config_menu() -> Result<()> {
     loop {
+        input::clear_screen()?;
         let choices = Protocol::all()
             .map(Protocol::advanced_label)
             .collect::<Vec<_>>();
@@ -2074,6 +2113,7 @@ async fn advanced_add_protocol(protocol: Protocol) -> Result<()> {
     let mut shadowtls_server_name = None;
     if matches!(protocol, Protocol::Shadowsocks) {
         loop {
+            input::clear_screen()?;
             let Some(mode) = select_numbered(
                 "Shadowsocks 模式",
                 &["普通 SS2022", "SS2022 + ShadowTLS v3"],
@@ -2334,6 +2374,7 @@ fn exec_updated_menu(executable_before_update: io::Result<PathBuf>) -> Result<()
 
 async fn update_menu() -> Result<MenuControl> {
     loop {
+        input::clear_screen()?;
         let Some(selected) = select_numbered("更新中心", &UPDATE_CENTER_ITEMS)? else {
             return Ok(MenuControl::Continue);
         };
@@ -2434,9 +2475,13 @@ mod tests {
 
     #[tokio::test]
     async fn failed_sni_source_allows_default_source_to_complete() {
-        let mut choices = [3, 0].into_iter();
+        let mut choices = [(true, 3), (false, 0)].into_iter();
         let selected = recommend_sni_with(
-            || Ok(Some(choices.next().expect("应回到候选来源选择"))),
+            |redraw| {
+                let (expected_redraw, source) = choices.next().expect("应回到候选来源选择");
+                assert_eq!(redraw, expected_redraw, "原地重试应保留错误");
+                Ok(Some(source))
+            },
             |source| async move {
                 match source {
                     3 => bail!("无法打开 CSV，请检查上传路径和文件权限"),

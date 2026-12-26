@@ -8,6 +8,7 @@ use uuid::Uuid;
 pub(super) async fn menu() -> Result<()> {
     loop {
         let state = config::load_state()?.chain_proxy;
+        input::clear_screen()?;
         println!("\n------------- Chain Proxy 2.0 -------------");
         println!("状态：{}", if state.enabled { "启用" } else { "禁用" });
         println!("默认路由：{}", target_label(&state, &state.default_route));
@@ -171,6 +172,7 @@ fn numbered_indices(input: &str, count: usize, minimum: usize) -> Result<Vec<usi
 async fn nodes_menu() -> Result<()> {
     loop {
         let state = config::load_state()?.chain_proxy;
+        input::clear_screen()?;
         let items = [
             (1, "添加分享链接"),
             (2, "重命名"),
@@ -272,6 +274,7 @@ fn select_member_ids(state: &ChainProxyState) -> Result<Vec<Uuid>> {
 async fn pools_menu() -> Result<()> {
     loop {
         let state = config::load_state()?.chain_proxy;
+        input::clear_screen()?;
         println!("\nPool 管理：");
         for (index, pool) in state.pools.iter().enumerate() {
             let members = pool
@@ -420,6 +423,7 @@ fn hop_label<'a>(state: &'a ChainProxyState, hop: &ChainHop) -> &'a str {
 async fn chains_menu() -> Result<()> {
     loop {
         let state = config::load_state()?.chain_proxy;
+        input::clear_screen()?;
         println!("\nChain 管理：");
         for chain in &state.chains {
             println!("{}", chain.name);
@@ -650,10 +654,19 @@ async fn add_routing_preset(state: &ChainProxyState) -> Result<()> {
         } else {
             "链式代理未启用，规则尚未生效，是否现在启用？"
         };
-        if input::confirm(prompt, false)? {
-            deployment::update_chain_proxy(ChainProxyChange::SetEnabled(true))
-                .await
-                .context("规则已保存，但启用链式代理失败")?;
+        match input::confirm(prompt, false) {
+            Ok(true) => {
+                deployment::update_chain_proxy(ChainProxyChange::SetEnabled(true))
+                    .await
+                    .context("规则已保存，但启用链式代理失败")?;
+            }
+            Ok(false) => {}
+            Err(error) if input::is_back(&error) => {
+                println!("规则已保存。");
+                input::pause_before_redraw("路由规则菜单")?;
+                return Err(error);
+            }
+            Err(error) => return Err(error),
         }
     }
     Ok(())
@@ -662,6 +675,7 @@ async fn add_routing_preset(state: &ChainProxyState) -> Result<()> {
 async fn rules_menu() -> Result<()> {
     loop {
         let state = config::load_state()?.chain_proxy;
+        input::clear_screen()?;
         println!("\n路由规则：");
         for (index, rule) in state.rules.iter().enumerate() {
             println!(

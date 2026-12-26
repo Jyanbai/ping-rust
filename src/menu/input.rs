@@ -1,7 +1,7 @@
 //! 菜单共享的纯文本输入。取消与 EOF 分开，调用方只吞掉当前操作的取消。
 use std::{
     fmt::Display,
-    io::{self, BufRead, Write},
+    io::{self, BufRead, IsTerminal, Write},
     str::FromStr,
 };
 
@@ -56,6 +56,17 @@ pub(crate) fn clear_screen() -> Result<()> {
 
 pub(crate) fn pause_main_menu() -> Result<()> {
     read_pause(&mut io::stdin().lock(), &mut io::stdout())
+}
+
+pub(super) fn pause_before_redraw(destination: &str) -> Result<()> {
+    if io::stdin().is_terminal() && Term::stdout().is_term() {
+        read_pause_with(
+            &mut io::stdin().lock(),
+            &mut io::stdout(),
+            &format!("按回车返回{destination}..."),
+        )?;
+    }
+    Ok(())
 }
 
 /// 首次默认部署结束后、主菜单首次清屏前等待回车，让用户看清部署结果或失败原因。
