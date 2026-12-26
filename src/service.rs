@@ -468,6 +468,63 @@ fn systemctl_show_value(property: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+pub(crate) async fn verify_shoes_exec_start() -> Result<()> {
+    let mut command = tokio::process::Command::new("systemctl");
+    command.kill_on_drop(true).args([
+        "show",
+        "--all",
+        "--property=LoadState",
+        "--property=ExecStart",
+        "--property=NeedDaemonReload",
+        "--property=DropInPaths",
+        SERVICE_NAME,
+    ]);
+    let output = tokio::time::timeout(Duration::from_secs(5), command.output())
+        .await
+        .context("查询 shoes.service ExecStart 超时")?
+        .context("无法用 systemctl 查询 shoes.service ExecStart")?;
+    let properties =
+        std::str::from_utf8(&output.stdout).context("无法读取 shoes.service ExecStart")?;
+    verify_quic_udp_exec_start(properties, output.status.code())
+}
+
+fn verify_quic_udp_exec_start(properties: &str, exit_code: Option<i32>) -> Result<()> {
+    let property = |prefix| {
+        properties
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix))
+    };
+    let load_state = property("LoadState=");
+    let exec_start = property("ExecStart=").unwrap_or_default();
+    if property("NeedDaemonReload=") == Some("yes") {
+        bail!("shoes.service 的 ExecStart 可能在重新加载后改变，请先运行 systemctl daemon-reload 再重试");
+    }
+    if load_state == Some("not-found")
+        && exec_start.is_empty()
+        && property("DropInPaths=").unwrap_or_default().is_empty()
+        && matches!(exit_code, Some(0 | 1 | 4))
+    {
+        return Ok(());
+    }
+    if exit_code != Some(0) || load_state != Some("loaded") {
+        bail!("无法查询 shoes.service 生效的 ExecStart，请检查 systemctl show shoes.service");
+    }
+    let path = exec_start
+        .strip_prefix("{ path=")
+        .and_then(|command| command.strip_suffix(" }"))
+        .filter(|command| command.matches(" ; argv[]=").count() == 1)
+        .and_then(|command| command.split_once(" ; argv[]="))
+        .map(|(path, _)| path)
+        .context("无法识别 shoes.service 生效的 ExecStart，请确认只有一条启动命令")?;
+    if path != utils::SHOES_BIN {
+        bail!(
+            "shoes.service 生效的 ExecStart 不是 {}，请检查 unit 和 drop-in",
+            utils::SHOES_BIN
+        );
+    }
+    Ok(())
+}
+
 fn process_socket_inodes(pid: u32) -> Result<BTreeSet<u64>> {
     let fd_dir = format!("/proc/{pid}/fd");
     let mut socket_inodes = BTreeSet::new();
@@ -797,6 +854,57 @@ fn ensure_systemctl() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quic_udp_routing_accepts_effective_default_exec_start() {
+        let properties = concat!(
+            "LoadState=loaded\nNeedDaemonReload=no\n",
+            "DropInPaths=/etc/systemd/system/shoes.service.d/limits.conf\n",
+            "ExecStart={ path=/usr/local/bin/shoes ; argv[]=/usr/local/bin/shoes /etc/shoes/config.yaml ; ignore_errors=no }\n",
+        );
+        verify_quic_udp_exec_start(properties, Some(0)).unwrap();
+    }
+
+    #[test]
+    fn quic_udp_routing_rejects_overridden_exec_start() {
+        let properties = concat!(
+            "LoadState=loaded\nNeedDaemonReload=no\n",
+            "ExecStart={ path=/opt/shoes ; argv[]=/usr/local/bin/shoes /etc/shoes/config.yaml ; ignore_errors=no }\n",
+        );
+        let error = verify_quic_udp_exec_start(properties, Some(0)).unwrap_err();
+        assert!(error.to_string().contains("不是 /usr/local/bin/shoes"));
+    }
+
+    #[test]
+    fn quic_udp_routing_rejects_unreadable_exec_start() {
+        for (properties, status) in [
+            ("", Some(1)),
+            ("LoadState=loaded\nNeedDaemonReload=no\nExecStart=\n", Some(0)),
+            (
+                "LoadState=loaded\nNeedDaemonReload=no\nExecStart=unrecognized\n",
+                Some(0),
+            ),
+            (
+                "LoadState=loaded\nNeedDaemonReload=no\nExecStart={ path=/usr/local/bin/shoes ; argv[]=/usr/local/bin/shoes } { path=/opt/shoes ; argv[]=/opt/shoes }\n",
+                Some(0),
+            ),
+            (
+                "LoadState=loaded\nNeedDaemonReload=yes\nExecStart={ path=/usr/local/bin/shoes ; argv[]=/usr/local/bin/shoes ; ignore_errors=no }\n",
+                Some(0),
+            ),
+        ] {
+            let error = verify_quic_udp_exec_start(properties, status).unwrap_err();
+            assert!(error.to_string().contains("ExecStart"));
+        }
+    }
+
+    #[test]
+    fn quic_udp_routing_uses_default_binary_when_service_is_not_installed() {
+        let properties = "LoadState=not-found\nNeedDaemonReload=no\n";
+        for status in [0, 1, 4] {
+            verify_quic_udp_exec_start(properties, Some(status)).unwrap();
+        }
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

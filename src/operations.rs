@@ -117,12 +117,12 @@ pub async fn restore(archive_path: &Path) -> Result<Option<PathBuf>> {
     let _: Vec<serde_json::Value> =
         crate::yaml::from_str(&yaml).context("备份中的 config.yaml 不是有效 YAML 数组")?;
     if restored.join("ping-rust-state.json").exists() {
-        let quic_udp_supported = installer::installed_supports_quic_udp_routing().await;
-        config::prepare_managed_snapshot(&restored, quic_udp_supported)?;
+        let blocker = installer::installed_quic_udp_routing_blocker().await;
+        config::prepare_managed_snapshot(&restored, blocker.as_deref())?;
         config::validate_managed_snapshot(
             &restored.join("config.yaml"),
             &restored.join("ping-rust-state.json"),
-            quic_udp_supported,
+            blocker.as_deref(),
         )?;
     }
 

@@ -672,12 +672,16 @@ pub(crate) fn version_supports_quic_udp_routing(version: Option<&str>) -> bool {
     version
         .and_then(|version| version.strip_prefix("shoes "))
         .and_then(release_version)
-        .is_some_and(|version| version >= Version::new(0, 3, 8))
+        .is_some_and(|version| version.pre.is_empty() && version >= Version::new(0, 3, 8))
 }
 
-pub(crate) async fn installed_supports_quic_udp_routing() -> bool {
+pub(crate) async fn installed_quic_udp_routing_blocker() -> Option<String> {
+    if let Err(error) = crate::service::verify_shoes_exec_start().await {
+        return Some(format!("无法确认版本：{error:#}"));
+    }
     let version = read_version(Path::new(utils::SHOES_BIN)).await;
-    version_supports_quic_udp_routing(version.as_deref().ok())
+    (!version_supports_quic_udp_routing(version.as_deref().ok()))
+        .then(|| "当前 shoes 低于 v0.3.8、为预发布版或无法确认版本".to_owned())
 }
 
 async fn read_version(binary: &Path) -> Result<String> {
