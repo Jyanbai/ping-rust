@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-VERSION = "0.3.6"
+VERSION = "0.3.7"
 
 
 class ReleaseMetadataTest(unittest.TestCase):
@@ -56,6 +56,7 @@ class ReleaseMetadataTest(unittest.TestCase):
         )
         self.assertIn("删除 VLESS-ENC 节点后再降级的其他行为未验证。", notes)
         downgrade = notes[notes.index("## 降级限制"):]
+        self.assertIn(f"再在 v{VERSION} 中删除全部 VLESS-ENC 节点", downgrade)
         self.assertLess(downgrade.index("先做完整备份"), downgrade.index("删除全部 VLESS-ENC 节点"))
 
     def test_release_notes_cover_compatibility_and_upgrade_order(self):
@@ -64,12 +65,29 @@ class ReleaseMetadataTest(unittest.TestCase):
             "25.5.16", "旧版 v2rayN", "aes-128-gcm", "已有节点",
             "通配符", "自动迁移", "先升级 shoes", "不套 TLS",
             "不支持 sing-box", "v26.6.27", "v1.19.33", "CI 实测",
-            "不能降级到 v0.2.x", "v0.3.6",
+            "不能降级到 v0.2.x", f"# ping-rust v{VERSION}\n",
         ):
             with self.subTest(requirement=requirement):
                 self.assertIn(requirement, notes)
         self.assertLess(notes.index("sudo ping-rust self-update"), notes.index("sudo ping-rust update"))
         self.assertNotIn("bero", notes)
+
+    def test_release_notes_warn_about_quic_udp_downgrade(self):
+        notes = (ROOT / "docs" / f"RELEASE_NOTES_v{VERSION}.md").read_text(encoding="utf-8")
+        downgrade = notes.split("## 降级限制\n", 1)[1].split("\n## ", 1)[0]
+        for requirement in (
+            "同时启用链式代理和 Hysteria2/TUIC 节点",
+            "将 shoes 降到 v0.3.8 以下",
+            "回退到使用旧版 shoes 的 ping-rust",
+            "必须先停用链式代理或删除所有 Hysteria2/TUIC 节点",
+            "UDP 流量可能绕过链式代理而直连",
+        ):
+            with self.subTest(requirement=requirement):
+                self.assertIn(requirement, downgrade)
+
+        actions = notes.split("## 升级后需要你操作的事项\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("必须先停用链式代理或删除所有 Hysteria2/TUIC 节点", actions)
+        self.assertIn("[降级限制](#降级限制)", actions)
 
     def test_release_notes_only_upgrade_shoes_when_needed(self):
         notes = (ROOT / "docs" / f"RELEASE_NOTES_v{VERSION}.md").read_text(encoding="utf-8")
