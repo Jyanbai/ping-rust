@@ -965,19 +965,40 @@ pub(crate) fn preflight_shoes_migration() -> Result<()> {
     Ok(())
 }
 
-fn ensure_chain_proxy_has_no_direct_udp_path(state: &ManagedState) -> Result<()> {
-    if !state.chain_proxy.enabled {
-        return Ok(());
-    }
-    let unsafe_profiles = state
+fn chain_quic_profiles(state: &ManagedState) -> impl Iterator<Item = &ManagedProfile> {
+    state
         .profiles
         .iter()
         .filter(|profile| matches!(profile.protocol(), Protocol::Hysteria2 | Protocol::Tuic))
+}
+
+async fn ensure_installed_chain_quic_udp_routing(state: &ManagedState) -> Result<()> {
+    if !state.chain_proxy.enabled || chain_quic_profiles(state).next().is_none() {
+        return Ok(());
+    }
+    let blocker = crate::installer::installed_quic_udp_routing_blocker().await;
+    ensure_chain_proxy_has_no_direct_udp_path(state, blocker.as_deref())
+}
+
+#[cfg(test)]
+const QUIC_UDP_ROUTING_BLOCKER: Option<&str> = Some("无法确认版本");
+
+fn ensure_chain_proxy_has_no_direct_udp_path(
+    state: &ManagedState,
+    quic_udp_routing_blocker: Option<&str>,
+) -> Result<()> {
+    let Some(reason) = quic_udp_routing_blocker else {
+        return Ok(());
+    };
+    if !state.chain_proxy.enabled {
+        return Ok(());
+    }
+    let unsafe_profiles = chain_quic_profiles(state)
         .map(ManagedProfile::config_file_name)
         .collect::<Vec<_>>();
     if !unsafe_profiles.is_empty() {
         bail!(
-            "无法启用全局链式代理：当前 shoes 的 Hysteria2/TUIC UDP 路径会绕过 client chain 并直连。请先删除这些配置：{}",
+            "无法启用全局链式代理：{reason}，不能排除 Hysteria2/TUIC UDP 会绕过 client chain 并直连。请先升级 shoes 至 v0.3.8 或更高的稳定版。受影响的配置：{}",
             unsafe_profiles.join("、")
         );
     }
@@ -1158,7 +1179,7 @@ async fn generate_inner_with_lock(
 
     apply_new_xhttp_limits(&mut server, &credentials)?;
     state.profiles.push(profile.clone());
-    ensure_chain_proxy_has_no_direct_udp_path(&state)?;
+    ensure_installed_chain_quic_udp_routing(&state).await?;
     if state.chain_proxy.enabled {
         apply_chain_proxy_rules(std::slice::from_mut(&mut server), &state);
     }
@@ -2455,7 +2476,10 @@ async fn ensure_profile_files_at(directory: &Path, validate_with_shoes: bool) ->
     Ok(true)
 }
 
-pub(crate) fn prepare_managed_snapshot(directory: &Path) -> Result<bool> {
+pub(crate) fn prepare_managed_snapshot(
+    directory: &Path,
+    quic_udp_routing_blocker: Option<&str>,
+) -> Result<bool> {
     let state_path = directory.join("ping-rust-state.json");
     if !state_path.exists() {
         return Ok(false);
@@ -2465,7 +2489,8 @@ pub(crate) fn prepare_managed_snapshot(directory: &Path) -> Result<bool> {
     let complete = snapshot.check_copies_for_migration(&state.profiles)?;
     ensure_servers_match_state(&snapshot.servers, &state.profiles).context("备份内容不一致")?;
     ensure_chain_proxy_matches_state(&snapshot.servers, &state).context("备份内容不一致")?;
-    ensure_chain_proxy_has_no_direct_udp_path(&state).context("备份内容不安全")?;
+    ensure_chain_proxy_has_no_direct_udp_path(&state, quic_udp_routing_blocker)
+        .context("备份内容不安全")?;
     let migrate_listen = socks5::listen_migration_pending(&state_path)?;
     let migrated_rules = snapshot.migrate_rule_syntax(false)?;
     if complete && !migrate_listen && !migrated_rules {
@@ -2858,7 +2883,7 @@ async fn update_chain_proxy_at(
     ensure_servers_match_state(&snapshot.servers, &state.profiles)?;
     ensure_chain_proxy_matches_state(&snapshot.servers, &state)?;
     state.chain_proxy.apply(change)?;
-    ensure_chain_proxy_has_no_direct_udp_path(&state)?;
+    ensure_installed_chain_quic_udp_routing(&state).await?;
     let configuration_changed = snapshot.replace_rules(&chain_proxy_rules(&state))?;
     let has_servers = !snapshot.servers.is_empty();
     let (yaml, rollback) = snapshot.prepare(&state.profiles)?;
@@ -3337,12 +3362,17 @@ fn write_candidate(candidate: &mut tempfile::NamedTempFile, yaml: &str) -> Resul
     candidate.as_file().sync_all().context("同步候选配置失败")
 }
 
-pub(crate) fn validate_managed_snapshot(config_path: &Path, state_path: &Path) -> Result<()> {
+pub(crate) fn validate_managed_snapshot(
+    config_path: &Path,
+    state_path: &Path,
+    quic_udp_routing_blocker: Option<&str>,
+) -> Result<()> {
     let snapshot = ManagedYaml::load_from(config_path, state_path)?;
     let state = snapshot.state(true)?;
     ensure_servers_match_state(&snapshot.servers, &state.profiles).context("备份内容不一致")?;
     ensure_chain_proxy_matches_state(&snapshot.servers, &state).context("备份内容不一致")?;
-    ensure_chain_proxy_has_no_direct_udp_path(&state).context("备份内容不安全")?;
+    ensure_chain_proxy_has_no_direct_udp_path(&state, quic_udp_routing_blocker)
+        .context("备份内容不安全")?;
     if !snapshot.check_copies(&state.profiles)? {
         bail!("备份中的节点文件与聚合配置不一致");
     }
@@ -3826,8 +3856,8 @@ mod tests {
         });
         let old_bytes = serde_json::to_vec_pretty(&old_json).unwrap();
         fs::write(&old_state, &old_bytes).unwrap();
-        assert!(prepare_managed_snapshot(old_dir.path()).unwrap());
-        validate_managed_snapshot(&old_config, &old_state).unwrap();
+        assert!(prepare_managed_snapshot(old_dir.path(), QUIC_UDP_ROUTING_BLOCKER).unwrap());
+        validate_managed_snapshot(&old_config, &old_state, QUIC_UDP_ROUTING_BLOCKER).unwrap();
         assert_eq!(fs::read(&old_state).unwrap(), old_bytes);
         let restored_old = load_state_from(&old_state).unwrap();
         assert!(restored_old.chain_proxy.enabled);
@@ -3883,8 +3913,8 @@ mod tests {
         apply_chain_proxy_rules(&mut servers, &state);
         fs::write(&new_config, crate::yaml::to_string(&servers).unwrap()).unwrap();
         save_state_to(&new_state, &state).unwrap();
-        assert!(prepare_managed_snapshot(new_dir.path()).unwrap());
-        validate_managed_snapshot(&new_config, &new_state).unwrap();
+        assert!(prepare_managed_snapshot(new_dir.path(), QUIC_UDP_ROUTING_BLOCKER).unwrap());
+        validate_managed_snapshot(&new_config, &new_state, QUIC_UDP_ROUTING_BLOCKER).unwrap();
         let restored_new = load_state_from(&new_state).unwrap();
         assert_eq!(restored_new.chain_proxy.rules, vec![first, second]);
     }
@@ -3975,6 +4005,8 @@ mod tests {
 
     #[test]
     fn enabled_chain_rejects_quic_inbounds_that_can_bypass_the_chain() {
+        use crate::installer::version_supports_quic_udp_routing;
+
         let (_, safe_profile) = reality_server_and_profile(53453);
         let node = crate::chain_proxy::parse_share_uri(
             "socks5://alice:secret@proxy.example.com:1080#exit",
@@ -3998,7 +4030,7 @@ mod tests {
             .chain_proxy
             .apply(ChainProxyChange::SetEnabled(true))
             .unwrap();
-        ensure_chain_proxy_has_no_direct_udp_path(&state).unwrap();
+        ensure_chain_proxy_has_no_direct_udp_path(&state, QUIC_UDP_ROUTING_BLOCKER).unwrap();
 
         for credentials in [
             Credentials::Hysteria2 {
@@ -4019,11 +4051,31 @@ mod tests {
             unsafe_profile.credentials = credentials;
             let expected_name = unsafe_profile.config_file_name();
             state.profiles.push(unsafe_profile);
-            let error = ensure_chain_proxy_has_no_direct_udp_path(&state)
+            for version in [
+                Some("shoes 0.3.7"),
+                Some("shoes 0.3.8-rc.1"),
+                Some("shoes 0.3.9-rc.1"),
+                Some("shoes unknown"),
+                None,
+            ] {
+                let error = ensure_chain_proxy_has_no_direct_udp_path(
+                    &state,
+                    if version_supports_quic_udp_routing(version) {
+                        None
+                    } else {
+                        QUIC_UDP_ROUTING_BLOCKER
+                    },
+                )
                 .unwrap_err()
                 .to_string();
-            assert!(error.contains("会绕过 client chain 并直连"));
-            assert!(error.contains(&expected_name));
+                assert!(error.contains("会绕过 client chain 并直连"));
+                assert!(error.contains("请先升级 shoes"));
+                assert!(error.contains(&expected_name));
+            }
+            for version in ["shoes 0.3.8", "shoes 0.3.10", "shoes v0.3.10"] {
+                assert!(version_supports_quic_udp_routing(Some(version)));
+                ensure_chain_proxy_has_no_direct_udp_path(&state, None).unwrap();
+            }
             state.profiles.pop();
         }
 
@@ -4038,7 +4090,7 @@ mod tests {
             alpn_protocols: vec!["h3".to_owned()],
         };
         state.profiles.push(unsafe_profile);
-        ensure_chain_proxy_has_no_direct_udp_path(&state).unwrap();
+        ensure_chain_proxy_has_no_direct_udp_path(&state, QUIC_UDP_ROUTING_BLOCKER).unwrap();
     }
 
     #[test]
@@ -4752,7 +4804,7 @@ mod tests {
             serde_json::to_vec(&ManagedState::default()).unwrap(),
         )
         .unwrap();
-        assert!(validate_managed_snapshot(&config, &state).is_err());
+        assert!(validate_managed_snapshot(&config, &state, QUIC_UDP_ROUTING_BLOCKER).is_err());
     }
 
     #[test]
@@ -4821,14 +4873,14 @@ mod tests {
         )
         .unwrap();
 
-        assert!(prepare_managed_snapshot(dir.path()).unwrap());
+        assert!(prepare_managed_snapshot(dir.path(), QUIC_UDP_ROUTING_BLOCKER).unwrap());
         let profile_path = dir.path().join("profiles").join("VLESS-REALITY-53453.yaml");
         let profile_yaml = fs::read_to_string(&profile_path).unwrap();
         let parsed: ServerConfig = crate::yaml::from_str(&profile_yaml).unwrap();
         assert_eq!(parsed.address, "0.0.0.0:53453");
         assert!(!profile_yaml.trim_start().starts_with('-'));
-        assert!(!prepare_managed_snapshot(dir.path()).unwrap());
-        validate_managed_snapshot(&config, &state).unwrap();
+        assert!(!prepare_managed_snapshot(dir.path(), QUIC_UDP_ROUTING_BLOCKER).unwrap());
+        validate_managed_snapshot(&config, &state, QUIC_UDP_ROUTING_BLOCKER).unwrap();
     }
 
     #[test]

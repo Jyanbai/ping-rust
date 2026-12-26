@@ -11,7 +11,7 @@ use anyhow::{bail, Context, Result};
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use tar::Archive;
 
-use crate::{config, service, utils};
+use crate::{config, installer, service, utils};
 
 pub struct PortStatus {
     pub tcp_available: Option<Result<(), String>>,
@@ -117,10 +117,12 @@ pub async fn restore(archive_path: &Path) -> Result<Option<PathBuf>> {
     let _: Vec<serde_json::Value> =
         crate::yaml::from_str(&yaml).context("备份中的 config.yaml 不是有效 YAML 数组")?;
     if restored.join("ping-rust-state.json").exists() {
-        config::prepare_managed_snapshot(&restored)?;
+        let blocker = installer::installed_quic_udp_routing_blocker().await;
+        config::prepare_managed_snapshot(&restored, blocker.as_deref())?;
         config::validate_managed_snapshot(
             &restored.join("config.yaml"),
             &restored.join("ping-rust-state.json"),
+            blocker.as_deref(),
         )?;
     }
 

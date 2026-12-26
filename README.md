@@ -334,11 +334,13 @@ sudo ping-rust update --method cargo
 
 Pool 与多 Chain 轮询只表示连接分布，不提供健康检查、自动故障切换或延迟选择。可在 `8) 链式代理 → 7) 测试节点 / Chain → 3) 测试 Pool 内全部节点` 手动逐个排查。
 
-当前支持 SOCKS5、HTTP/HTTPS、Shadowsocks、VLESS TCP/TLS/Reality/WebSocket、Trojan TLS/WebSocket，以及由 ping-rust 生成的 VMess WebSocket TLS 分享链接。由于当前 shoes 内核没有对应客户端实现，Hysteria2、TUIC、WireGuard/WARP 不能作为链式出口；ping-rust 会返回明确错误，不生成近似配置。HTTP、SOCKS5 和 Trojan 出口不支持 UDP-over-TCP，启用或切换时会再次警告；相关 UDP 请求会失败，不会自动回退直连。
+当前支持 SOCKS5、HTTP/HTTPS、Shadowsocks、VLESS TCP/TLS/Reality/WebSocket、Trojan TLS/WebSocket，以及由 ping-rust 生成的 VMess WebSocket TLS 分享链接。ping-rust 目前不支持 Hysteria2、TUIC、WireGuard/WARP 作为链式出口，会返回明确错误，不生成近似配置。HTTP、SOCKS5 和 Trojan 出口不支持 UDP-over-TCP，启用或切换时会再次警告；相关 UDP 请求会失败，不会自动回退直连。
 
 “测试节点 / Chain”严格复用临时 shoes SOCKS5 入口执行完整代理请求；Chain 测试会验证所有有序 hop，而不是逐节点测试的集合。Pool 手动测试按成员顺序输出每个节点的可用性、失败原因和耗时，不改变在线路由。测试进程和权限为 `0600` 的临时配置随后立即删除。它不会修改当前出口或线上 systemd 服务。
 
-新建 v2 状态的默认路由是 DIRECT；在节点管理中“选择出口”会创建或更新单跳默认 Chain，兼容旧版操作习惯。旧版 `active_node` 状态在内存中迁移为单跳 Chain，保留原启用状态与出口；仅读取状态不会改写文件。仍被 Pool、Chain、规则或默认路由引用的对象不能删除。固定 shoes 0.3.6 的 Hysteria2/TUIC UDP 服务端路径会忽略 client chain 并直接创建 UDP socket，因此存在这些入站时会拒绝启用全局链式代理。节点凭据保存在权限为 `0600` 的管理状态和配置文件中，备份同样包含这些敏感信息。
+新建 v2 状态的默认路由是 DIRECT；在节点管理中“选择出口”会创建或更新单跳默认 Chain，兼容旧版操作习惯。旧版 `active_node` 状态在内存中迁移为单跳 Chain，保留原启用状态与出口；仅读取状态不会改写文件。仍被 Pool、Chain、规则或默认路由引用的对象不能删除。shoes v0.3.8 及以上的稳定版允许 Hysteria2/TUIC 入站与全局链式代理同时启用：UDP 遵循路由规则；选中的出口不支持 UDP 时，请求失败，不会回退直连。shoes 低于 v0.3.8、为预发布版或无法确认服务使用的版本时，拒绝同时启用。节点凭据保存在权限为 `0600` 的管理状态和配置文件中，备份同样包含这些敏感信息。
+
+**降级警告：**同时启用了链式代理和 Hysteria2/TUIC 节点时，将 shoes 降到 v0.3.8 以下，或回退到使用旧版 shoes 的 ping-rust 之前，必须先停用链式代理或删除所有 Hysteria2/TUIC 节点，否则这些节点的 UDP 流量可能绕过链式代理而直连。
 
 示例：`JP Pool = jp-1, jp-2`；`HK-JP Chain = HK → JP Pool`；规则 `10.0.0.0/8 → DIRECT`、`*.finance.example → TW Chain`、`*.ads.example → BLOCK`；默认路由 `HK-JP Chain`。规则顺序与菜单顺序相同，先匹配的规则优先；可上移和下移。Chain/路由修改继续走候选 `shoes --dry-run`、原子提交、systemd 重启与失败回滚；普通 profile 的已验证 Hot Reload 行为不变。
 
@@ -547,6 +549,8 @@ sudo ping-rust update --method release --allow-downgrade
 ```
 
 已添加 VLESS-ENC 节点时不能降级到 v0.2.x，详见[发版说明的降级限制](docs/RELEASE_NOTES_v0.3.0.md#降级限制)。
+
+同时启用了链式代理和 Hysteria2/TUIC 节点时，将 shoes 降到 v0.3.8 以下，或回退到使用旧版 shoes 的 ping-rust 之前，必须先停用链式代理或删除所有 Hysteria2/TUIC 节点，否则这些节点的 UDP 流量可能绕过链式代理而直连。
 
 菜单内自更新完成后按回车返回主菜单，重新运行 ping-rust 可使用新版本。shoes 安装来源记录在 `/var/lib/ping-rust/shoes-install.json`；legacy 安装没有来源记录时显示为 unknown。定期运行的 `shoes-upstream-drift` workflow 会构建并验证 cfal/shoes master，但不会自动修改生产 pin。
 

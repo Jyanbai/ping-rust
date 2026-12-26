@@ -557,10 +557,10 @@ async fn socks5_legacy_snapshot_persists_listen_even_when_profiles_are_current()
         .remove("listen");
     let state_path = directory.path().join("ping-rust-state.json");
     fs::write(&state_path, serde_json::to_vec(&json).unwrap()).unwrap();
-    assert!(prepare_managed_snapshot(directory.path()).unwrap());
+    assert!(prepare_managed_snapshot(directory.path(), QUIC_UDP_ROUTING_BLOCKER).unwrap());
     assert!(!socks5::listen_migration_pending(&state_path).unwrap());
-    assert!(!prepare_managed_snapshot(directory.path()).unwrap());
-    validate_managed_snapshot(&result.config_path, &state_path).unwrap();
+    assert!(!prepare_managed_snapshot(directory.path(), QUIC_UDP_ROUTING_BLOCKER).unwrap());
+    validate_managed_snapshot(&result.config_path, &state_path, QUIC_UDP_ROUTING_BLOCKER).unwrap();
     assert!(load_state_from(&state_path).unwrap().profiles[0]
         .socks5_risk_warning()
         .is_none());
