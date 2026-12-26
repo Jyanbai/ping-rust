@@ -7,7 +7,9 @@ mod test_executable;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{self, Read, Write},
     net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
@@ -24,6 +26,7 @@ use std::{
 
 const CONFIG_DIR: &str = "/etc/shoes";
 const UNIT_PATH: &str = "/etc/systemd/system/shoes.service";
+const INSTALLED_SHOES: &str = "/usr/local/bin/shoes";
 const ORIGIN_BODY: &str = "ping-rust-production-chain";
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -808,11 +811,259 @@ fn systemctl(args: &[&str], description: &str) -> TestResult {
     run_status(Command::new("systemctl").args(args), description)
 }
 
+type ConfigSnapshot = BTreeMap<PathBuf, [u8; 32]>;
+
+fn file_digest(path: &Path) -> io::Result<[u8; 32]> {
+    let mut hasher = Sha256::new();
+    io::copy(&mut File::open(path)?, &mut hasher)?;
+    Ok(hasher.finalize().into())
+}
+
+fn config_snapshot() -> TestResult<ConfigSnapshot> {
+    fn collect(root: &Path, relative: &Path, snapshot: &mut ConfigSnapshot) -> TestResult {
+        for entry in fs::read_dir(root.join(relative))? {
+            let entry = entry?;
+            let path = relative.join(entry.file_name());
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                collect(root, &path, snapshot)?;
+            } else if kind.is_file() {
+                snapshot.insert(path, file_digest(&entry.path())?);
+            } else {
+                return Err("unexpected non-regular file in the shoes configuration".into());
+            }
+        }
+        Ok(())
+    }
+
+    let mut snapshot = BTreeMap::new();
+    collect(Path::new(CONFIG_DIR), Path::new(""), &mut snapshot)?;
+    Ok(snapshot)
+}
+
+fn assert_quic_chain_state(enabled: bool) -> TestResult {
+    let state: Value = serde_json::from_slice(&fs::read(
+        Path::new(CONFIG_DIR).join("ping-rust-state.json"),
+    )?)?;
+    if state["chain_proxy"]["enabled"].as_bool() != Some(enabled) {
+        return Err(format!("expected chain_proxy.enabled to be {enabled}").into());
+    }
+    let profiles = state["profiles"].as_array().ok_or("missing profiles")?;
+    for (name, protocol) in [("chain-hysteria2", "Hysteria2"), ("chain-tuic", "Tuic")] {
+        if !profiles.iter().any(|profile| {
+            profile["name"].as_str() == Some(name) && profile["credentials"][protocol].is_object()
+        }) {
+            return Err(format!("managed state is missing the {protocol} profile").into());
+        }
+    }
+    Ok(())
+}
+
+fn quiet_cli(command: &mut Command, label: &str) -> TestResult {
+    run_status(
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+        label,
+    )
+}
+
+fn assert_quic_rejected(
+    expect_script: &Path,
+    ping_rust: &Path,
+    archive: &Path,
+    reason: &str,
+) -> TestResult {
+    assert_quic_chain_state(false)?;
+    let before = config_snapshot()?;
+    let enable = run_menu(
+        expect_script,
+        ping_rust,
+        "enable_rejected",
+        Some(reason),
+        None,
+    );
+    if config_snapshot()? != before {
+        return Err("rejected enable changed files under /etc/shoes".into());
+    }
+    enable?;
+
+    let restore = Command::new(ping_rust)
+        .arg("restore")
+        .arg(archive)
+        .stdin(Stdio::null())
+        .output()?;
+    if config_snapshot()? != before {
+        return Err("rejected restore changed files under /etc/shoes".into());
+    }
+    let stderr = String::from_utf8_lossy(&restore.stderr);
+    if restore.status.success()
+        || !stderr.contains("无法启用全局链式代理")
+        || !stderr.contains(reason)
+    {
+        return Err("restore did not fail with the expected QUIC chain rejection".into());
+    }
+    Ok(())
+}
+
+fn with_alternate_exec_start(check: impl FnOnce() -> TestResult) -> TestResult {
+    let directory = PathBuf::from(format!("{UNIT_PATH}.d"));
+    fs::create_dir(&directory)?;
+    let result = (|| {
+        fs::write(
+            directory.join("99-quic-acceptance.conf"),
+            format!("[Service]\nExecStart=\nExecStart=/bin/sh -c 'exec {INSTALLED_SHOES} {CONFIG_DIR}/config.yaml'\n"),
+        )?;
+        systemctl(&["daemon-reload"], "load alternate ExecStart")?;
+        check()
+    })();
+    fs::remove_dir_all(&directory)?;
+    systemctl(&["daemon-reload"], "restore normal ExecStart")?;
+    result
+}
+
+fn with_old_shoes_version(check: impl FnOnce() -> TestResult) -> TestResult {
+    let installed = Path::new(INSTALLED_SHOES);
+    let original_hash = file_digest(installed)?;
+    let staging = tempfile::tempdir_in("/usr/local/bin")?;
+    let original = staging.path().join("shoes");
+    let wrapper = staging.path().join("wrapper");
+    test_executable::write_test_script(
+        &wrapper,
+        format!(
+            "if [ \"$#\" -eq 1 ] && [ \"$1\" = --version ]; then\n  echo 'shoes 0.3.7'\n  exit 0\nfi\nexec '{}' \"$@\"\n",
+            original.display()
+        ),
+    )?;
+    fs::rename(installed, &original)?;
+    let result = (|| {
+        fs::rename(&wrapper, installed)?;
+        let version = Command::new(installed).arg("--version").output()?;
+        if !version.status.success() || version.stdout != b"shoes 0.3.7\n" {
+            return Err("shoes version wrapper did not report 0.3.7".into());
+        }
+        check()
+    })();
+    if let Err(error) = fs::rename(&original, installed) {
+        let retained = staging.keep();
+        return Err(format!("cannot restore shoes from {}: {error}", retained.display()).into());
+    }
+    if file_digest(installed)? != original_hash {
+        return Err("restored shoes executable does not match its original SHA-256".into());
+    }
+    result
+}
+
+fn restore_rollback_dirs() -> io::Result<BTreeSet<PathBuf>> {
+    let mut paths = BTreeSet::new();
+    for entry in fs::read_dir("/etc")? {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("shoes.pre-restore-")
+            && entry.file_type()?.is_dir()
+        {
+            paths.insert(entry.path());
+        }
+    }
+    Ok(paths)
+}
+
+fn run_quic_coexistence(
+    harness: &mut Harness,
+    expect_script: &Path,
+    ping_rust: &Path,
+    upstream_uri: &str,
+    server_port: u16,
+) -> TestResult {
+    let previous_rollbacks = restore_rollback_dirs()?;
+    let result = (|| {
+        harness.set_stage("adding Hysteria2 and TUIC and enabling chain proxy");
+        for (protocol, name) in [("hysteria2", "chain-hysteria2"), ("tuic", "chain-tuic")] {
+            quiet_cli(
+                Command::new(ping_rust).args([
+                    "add",
+                    protocol,
+                    "--name",
+                    name,
+                    "--server-address",
+                    "203.0.113.1",
+                    "--server-name",
+                    "example.com",
+                ]),
+                &format!("add managed {protocol} profile"),
+            )?;
+        }
+        run_menu(expect_script, ping_rust, "add", Some(upstream_uri), None)?;
+        run_menu(expect_script, ping_rust, "select", Some("1"), None)?;
+        run_menu(expect_script, ping_rust, "enable", None, None)?;
+        assert_quic_chain_state(true)?;
+        systemctl(
+            &["is-active", "--quiet", "shoes.service"],
+            "check QUIC chain service",
+        )?;
+
+        harness.set_stage("backing up, disabling and restoring QUIC chain proxy");
+        let archive = harness.path("quic-chain.tar.gz");
+        let backed_up = config_snapshot()?;
+        quiet_cli(
+            Command::new(ping_rust).arg("backup").arg(&archive),
+            "back up QUIC chain proxy",
+        )?;
+        run_menu(expect_script, ping_rust, "disable", None, None)?;
+        assert_quic_chain_state(false)?;
+        let disabled = config_snapshot()?;
+        if disabled.get(Path::new("config.yaml")) == backed_up.get(Path::new("config.yaml")) {
+            return Err("disabling chain proxy did not change config.yaml".into());
+        }
+        quiet_cli(
+            Command::new(ping_rust).arg("restore").arg(&archive),
+            "restore QUIC chain proxy",
+        )?;
+        if config_snapshot()? != backed_up {
+            return Err("restored /etc/shoes contents differ from the backup baseline".into());
+        }
+        wait_for_port(SocketAddr::from(([127, 0, 0, 1], server_port)))?;
+        systemctl(
+            &["is-active", "--quiet", "shoes.service"],
+            "check restored QUIC chain service",
+        )?;
+        run_menu(expect_script, ping_rust, "disable", None, None)?;
+
+        harness.set_stage("rejecting QUIC chain enable and restore with alternate ExecStart");
+        with_alternate_exec_start(|| {
+            assert_quic_rejected(expect_script, ping_rust, &archive, "ExecStart 不是")
+        })?;
+        systemctl(
+            &["is-active", "--quiet", "shoes.service"],
+            "check service after removing drop-in",
+        )?;
+
+        harness.set_stage("rejecting QUIC chain enable and restore with shoes 0.3.7");
+        with_old_shoes_version(|| {
+            assert_quic_rejected(expect_script, ping_rust, &archive, "当前 shoes 低于 v0.3.8")
+        })?;
+        systemctl(
+            &["is-active", "--quiet", "shoes.service"],
+            "check service with original shoes",
+        )
+    })();
+    if result.is_ok() {
+        harness.set_stage("cleaning up QUIC chain acceptance artifacts");
+    }
+    for directory in restore_rollback_dirs()?.difference(&previous_rollbacks) {
+        fs::remove_dir_all(directory)?;
+    }
+    result
+}
+
 fn run_acceptance(harness: &mut Harness) -> TestResult {
     assert_root_and_clean_host()?;
     harness.host_claimed = true;
     let ping_rust = required_file_from_env("PING_RUST_BIN", "/usr/local/bin/ping-rust")?;
-    let shoes = required_file_from_env("SHOES_BIN", "/usr/local/bin/shoes")?;
+    let shoes = required_file_from_env("SHOES_BIN", INSTALLED_SHOES)?;
     let repo_dir = std::env::var_os("REPO_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
@@ -1142,7 +1393,7 @@ fn run_acceptance(harness: &mut Harness) -> TestResult {
         &["is-active", "--quiet", "shoes.service"],
         "final active service check",
     )?;
-    Ok(())
+    run_quic_coexistence(harness, &expect_script, &ping_rust, &uri_two, *server_port)
 }
 
 #[test]
