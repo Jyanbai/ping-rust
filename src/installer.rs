@@ -665,10 +665,27 @@ fn is_musl() -> bool {
 pub async fn installed_version() -> Result<String> {
     let binary = Path::new(utils::SHOES_BIN);
     binary_health(binary).await?;
-    let output = Command::new(binary)
-        .arg("--version")
-        .output()
+    read_version(binary).await
+}
+
+pub(crate) fn version_supports_quic_udp_routing(version: Option<&str>) -> bool {
+    version
+        .and_then(|version| version.strip_prefix("shoes "))
+        .and_then(release_version)
+        .is_some_and(|version| version >= Version::new(0, 3, 8))
+}
+
+pub(crate) async fn installed_supports_quic_udp_routing() -> bool {
+    let version = read_version(Path::new(utils::SHOES_BIN)).await;
+    version_supports_quic_udp_routing(version.as_deref().ok())
+}
+
+async fn read_version(binary: &Path) -> Result<String> {
+    let mut command = Command::new(binary);
+    command.kill_on_drop(true).arg("--version");
+    let output = tokio::time::timeout(Duration::from_secs(5), command.output())
         .await
+        .context("读取 shoes 版本超时")?
         .with_context(|| format!("无法执行 {} --version", binary.display()))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);

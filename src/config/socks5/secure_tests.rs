@@ -132,7 +132,7 @@ async fn secure_preserves_unmodeled_fields_from_the_latest_snapshot() {
             SecureMode::Local => entries[1]["address"] = json!("127.0.0.1:1080"),
         }
         assert!(actual[1] == entries[1]);
-        validate_managed_snapshot(&config, &state_path).unwrap();
+        validate_managed_snapshot(&config, &state_path, false).unwrap();
     }
 }
 
@@ -729,8 +729,8 @@ async fn repaired_socks5_stays_safe_after_port_edit_and_profile_rebuild() {
         )
         .unwrap();
         fs::remove_file(profile_path(path, &state.profiles[0])).unwrap();
-        assert!(prepare_managed_snapshot(path).unwrap());
-        validate_managed_snapshot(&config, &saved_state).unwrap();
+        assert!(prepare_managed_snapshot(path, false).unwrap());
+        validate_managed_snapshot(&config, &saved_state, false).unwrap();
         let state = load_state_from(&saved_state).unwrap();
         assert!(state.profiles[0].socks5_risk_warning().is_none());
         let json = serde_json::to_value(&state).unwrap();

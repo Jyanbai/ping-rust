@@ -103,15 +103,16 @@ async fn managed_restore_rebuilds_profile_with_unmodeled_fields() {
     let (state, entries) = write_fixture(path).await;
     let missing = profile_file(path, &state.profiles[0]);
     fs::remove_file(&missing).unwrap();
-    assert!(prepare_managed_snapshot(path).unwrap());
+    assert!(prepare_managed_snapshot(path, false).unwrap());
     validate_managed_snapshot(
         &path.join("config.yaml"),
         &path.join("ping-rust-state.json"),
+        false,
     )
     .unwrap();
     assert!(read_entries(path) == entries);
     assert!(read_yaml::<Value>(&missing) == entries[0]);
-    assert!(!prepare_managed_snapshot(path).unwrap());
+    assert!(!prepare_managed_snapshot(path, false).unwrap());
 }
 
 #[tokio::test]
@@ -207,7 +208,7 @@ async fn conflicting_profile_copies_are_refused_without_exposing_values() {
                 .err()
                 .unwrap();
         let ensure = ensure_profile_files_at(path, false).await.unwrap_err();
-        let restore = prepare_managed_snapshot(path).unwrap_err();
+        let restore = prepare_managed_snapshot(path, false).unwrap_err();
         let upgrade = migrate_managed_config_at(path, &path.join("no-shoes"))
             .await
             .err()
@@ -258,8 +259,8 @@ async fn restoring_legacy_singular_client_chain_allows_adding_a_node() {
 
     fs::remove_file(&profile_path).unwrap();
     let original_state = fs::read(&state_path).unwrap();
-    assert!(prepare_managed_snapshot(path).unwrap());
-    validate_managed_snapshot(&path.join("config.yaml"), &state_path).unwrap();
+    assert!(prepare_managed_snapshot(path, false).unwrap());
+    validate_managed_snapshot(&path.join("config.yaml"), &state_path, false).unwrap();
     assert_eq!(fs::read(&state_path).unwrap(), original_state);
     assert!(
         load_state_from(&state_path)
@@ -270,7 +271,7 @@ async fn restoring_legacy_singular_client_chain_allows_adding_a_node() {
     assert!(read_yaml::<Value>(&profile_path) == read_entries(path)[0]);
     assert!(read_entries(path) == [expected]);
     write_yaml(&profile_path, &legacy);
-    assert!(prepare_managed_snapshot(path).unwrap());
+    assert!(prepare_managed_snapshot(path, false).unwrap());
     assert!(read_yaml::<Value>(&profile_path) == read_entries(path)[0]);
     let added = generate_inner_with_lock(socks5_request(path, 3080), false, Some(lock(path)), path)
         .await
@@ -327,7 +328,7 @@ async fn shoes_migration_changes_only_legacy_aliases_and_wildcard_masks() {
         assert!(read_yaml::<Value>(&profile_file(path, profile)) == *entry);
     }
     assert!(read_entries(path) == entries);
-    validate_managed_snapshot(&path.join("config.yaml"), &state_path).unwrap();
+    validate_managed_snapshot(&path.join("config.yaml"), &state_path, false).unwrap();
 }
 
 #[tokio::test]
