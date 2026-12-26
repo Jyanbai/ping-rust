@@ -577,6 +577,7 @@ fn run_menu(
         .arg(expect_script)
         .arg(ping_rust)
         .arg(action)
+        .env("LC_ALL", "C.UTF-8")
         .stdin(Stdio::null());
     if let Some(argument) = argument {
         command.arg(argument);
@@ -605,6 +606,39 @@ fn run_menu_expect_failure(
         command.arg(argument);
     }
     expect_failure(&mut command, &format!("PTY chain menu action {action}"))
+}
+
+fn check_quic_rejection_menu(expect_script: &Path) -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let menu = directory.path().join("fake-menu");
+    test_executable::write_test_script(
+        &menu,
+        r#"printf '%s\n' '请选择 [0-10]'
+IFS= read -r choice && [ "$choice" = 8 ] || exit 2
+printf '%s\n' 'Chain Proxy 2.0'
+IFS= read -r choice && [ "$choice" = 6 ] || exit 2
+printf '%s\n' '错误：无法启用全局链式代理：ExecStart 不是预期命令' >&2
+printf '%s\n' '按回车返回主菜单...'
+IFS= read -r choice && [ -z "$choice" ] || exit 2
+printf '%s\n' '请选择 [0-10]'
+IFS= read -r choice && [ "$choice" = 0 ] || exit 2
+printf '%s\n' '已退出。'
+"#,
+    )?;
+    run_menu(
+        expect_script,
+        &menu,
+        "enable_rejected",
+        Some("ExecStart 不是"),
+        None,
+    )
+}
+
+#[test]
+#[ignore = "requires Expect and a PTY"]
+fn chain_menu_reports_quic_enable_rejection() {
+    let expect_script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/chain_menu.exp");
+    check_quic_rejection_menu(&expect_script).unwrap();
 }
 
 fn assert_menu_test_peer(
@@ -1071,6 +1105,9 @@ fn run_acceptance(harness: &mut Harness) -> TestResult {
     if !expect_script.is_file() {
         return Err(format!("Expect menu driver is missing: {}", expect_script.display()).into());
     }
+
+    harness.set_stage("checking PTY decoding of the QUIC enable rejection");
+    check_quic_rejection_menu(&expect_script)?;
 
     let ports = reserve_ports(5)?;
     let [origin_port, upstream_one_port, upstream_two_port, client_port, server_port] =
