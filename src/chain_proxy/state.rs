@@ -419,6 +419,15 @@ impl ChainProxyState {
                     .ok_or_else(|| anyhow!("未找到路由规则 {}", rule.id))?;
                 *current = rule;
             }
+            ChainProxyChange::UpdateRuleRouting { id, masks, target } => {
+                let current = self
+                    .rules
+                    .iter_mut()
+                    .find(|current| current.id == id)
+                    .ok_or_else(|| anyhow!("未找到路由规则 {id}"))?;
+                current.masks = masks;
+                current.target = target;
+            }
             ChainProxyChange::DeleteRule(id) => {
                 if !self.rules.iter().any(|rule| rule.id == id) {
                     bail!("未找到路由规则 {id}");
@@ -512,6 +521,11 @@ pub enum ChainProxyChange {
     DeleteChain(Uuid),
     AddRule(RoutingRule),
     UpdateRule(RoutingRule),
+    UpdateRuleRouting {
+        id: Uuid,
+        masks: Vec<String>,
+        target: RouteTarget,
+    },
     DeleteRule(Uuid),
     SetDefault(RouteTarget),
     SetRules(Vec<RoutingRule>),
@@ -521,6 +535,58 @@ pub enum ChainProxyChange {
 mod tests {
     use super::*;
     use crate::chain_proxy::parse_share_uri;
+
+    #[test]
+    fn routing_preset_overwrite_preserves_latest_fields_and_rejects_deleted_rule() {
+        let original = RoutingRule {
+            id: Uuid::new_v4(),
+            name: "预设：Netflix".to_owned(),
+            enabled: true,
+            masks: vec!["custom.example.com".to_owned()],
+            target: RouteTarget::Direct,
+        };
+        let mut state = ChainProxyState::default();
+        state
+            .apply(ChainProxyChange::AddRule(original.clone()))
+            .unwrap();
+        let overwrite = ChainProxyChange::UpdateRuleRouting {
+            id: original.id,
+            masks: vec!["netflix.com".to_owned()],
+            target: RouteTarget::Block,
+        };
+        state
+            .apply(ChainProxyChange::UpdateRule(RoutingRule {
+                name: "renamed-preset".to_owned(),
+                enabled: false,
+                ..original.clone()
+            }))
+            .unwrap();
+        state.apply(overwrite.clone()).unwrap();
+        assert_eq!(
+            state.rules,
+            vec![RoutingRule {
+                name: "renamed-preset".to_owned(),
+                enabled: false,
+                masks: vec!["netflix.com".to_owned()],
+                target: RouteTarget::Block,
+                ..original.clone()
+            }]
+        );
+        state
+            .apply(ChainProxyChange::DeleteRule(original.id))
+            .unwrap();
+        let replacement = RoutingRule {
+            id: Uuid::new_v4(),
+            ..original
+        };
+        state
+            .apply(ChainProxyChange::AddRule(replacement.clone()))
+            .unwrap();
+
+        let error = state.apply(overwrite).unwrap_err();
+        assert!(error.to_string().contains("未找到路由规则"));
+        assert_eq!(state.rules, vec![replacement]);
+    }
 
     #[test]
     fn new_state_defaults_direct_and_does_not_serialize_legacy_selection() {

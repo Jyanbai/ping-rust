@@ -600,7 +600,7 @@ async fn add_routing_preset(state: &ChainProxyState) -> Result<()> {
         .iter()
         .map(|domain| (*domain).to_owned())
         .collect();
-    let change = if let Some(rule) = state
+    let (rule_id, change) = if let Some(rule) = state
         .rules
         .iter()
         .find(|rule| rule.name.eq_ignore_ascii_case(&name))
@@ -611,27 +611,50 @@ async fn add_routing_preset(state: &ChainProxyState) -> Result<()> {
         )? {
             return Err(input::back());
         }
-        ChainProxyChange::UpdateRule(RoutingRule {
-            masks,
-            target,
-            ..rule.clone()
-        })
+        (
+            rule.id,
+            ChainProxyChange::UpdateRuleRouting {
+                id: rule.id,
+                masks,
+                target,
+            },
+        )
     } else {
-        ChainProxyChange::AddRule(RoutingRule {
-            id: Uuid::new_v4(),
-            name,
-            enabled: true,
-            masks,
-            target,
-        })
+        let id = Uuid::new_v4();
+        (
+            id,
+            ChainProxyChange::AddRule(RoutingRule {
+                id,
+                name,
+                enabled: true,
+                masks,
+                target,
+            }),
+        )
     };
     let updated = deployment::update_chain_proxy(change).await?;
-    if !updated.chain_proxy.enabled
-        && input::confirm("链式代理未启用，规则尚未生效，是否现在启用？", false)?
-    {
-        deployment::update_chain_proxy(ChainProxyChange::SetEnabled(true))
-            .await
-            .context("规则已保存，但启用链式代理失败")?;
+    let closed_rule = updated
+        .chain_proxy
+        .rules
+        .iter()
+        .find(|rule| rule.id == rule_id && !rule.enabled);
+    if let Some(rule) = closed_rule {
+        println!(
+            "路由规则 {} 已关闭，不会生效；请在路由规则菜单中启用该规则。",
+            rule.name
+        );
+    }
+    if !updated.chain_proxy.enabled {
+        let prompt = if closed_rule.is_some() {
+            "链式代理未启用，是否现在启用链式代理？"
+        } else {
+            "链式代理未启用，规则尚未生效，是否现在启用？"
+        };
+        if input::confirm(prompt, false)? {
+            deployment::update_chain_proxy(ChainProxyChange::SetEnabled(true))
+                .await
+                .context("规则已保存，但启用链式代理失败")?;
+        }
     }
     Ok(())
 }

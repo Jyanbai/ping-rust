@@ -132,7 +132,26 @@ switch -- $action {
         send_choice 1
         expect_or_fail {操作成功。} "direct default result"
     }
-    preset_back - preset_add - preset_overwrite {
+    rule_masks - rule_rename - rule_toggle {
+        send_choice 4
+        expect_or_fail {请选择 \[0-9\]} "routing rules menu"
+        switch -- $action {
+            rule_masks { send_choice 3 }
+            rule_rename { send_choice 2 }
+            rule_toggle { send_choice 5 }
+        }
+        expect_or_fail {选择规则} "rule selector"
+        send_choice $argument
+        if {$action eq "rule_masks"} {
+            expect_or_fail {Masks（逗号分隔）（默认：[^\r\n]+，输入 0 返回）：} "masks prompt"
+            send_choice "custom.example.com"
+        } elseif {$action eq "rule_rename"} {
+            expect_or_fail {新名称（默认：[^\r\n]+，输入 0 返回）：} "rule name prompt"
+            send_choice "renamed-preset"
+        }
+        expect_or_fail {操作成功。} "rule edited"
+    }
+    preset_back - preset_add - preset_overwrite - preset_overwrite_closed - preset_overwrite_changed {
         send_choice 4
         expect_or_fail {9\) 从预设添加} "routing preset entry"
         send_choice 9
@@ -151,20 +170,42 @@ switch -- $action {
             leave_rules_menu
             set result_page 0
         } else {
-            send_choice 2
-            expect_or_fail {路由动作} "preset target selector"
-            if {$action eq "preset_overwrite"} {
+            if {$action eq "preset_add" && $argument eq "other"} {
+                send_choice 3
+            } else {
                 send_choice 2
+            }
+            expect_or_fail {路由动作} "preset target selector"
+            if {[string match preset_overwrite* $action]} {
+                if {$action eq "preset_overwrite_closed"} {
+                    send_choice 1
+                } else {
+                    send_choice 2
+                }
                 expect_or_fail {使用内置名单和新动作覆盖？ \[y/N\]} "overwrite confirmation"
-                send_choice $argument
-                if {$argument eq ""} {
+                if {$action eq "preset_overwrite_changed"} {
+                    exec [info nameofexecutable] [info script] $binary rule_rename $argument
+                    exec [info nameofexecutable] [info script] $binary rule_toggle $argument
+                }
+                if {$action eq "preset_overwrite"} {
+                    send_choice $argument
+                } else {
+                    send_choice y
+                }
+                if {$action eq "preset_overwrite" && $argument eq ""} {
                     leave_rules_menu
                     set result_page 0
                 }
             } else {
                 send_choice 1
             }
-            if {$result_page && ($argument eq "disabled" || $argument eq "y")} {
+            if {$action eq "preset_overwrite_closed"} {
+                expect_or_fail {路由规则 预设：Netflix 已关闭，不会生效；请在路由规则菜单中启用该规则。} "closed rule warning with chain proxy enabled"
+            } elseif {$action eq "preset_overwrite_changed"} {
+                expect_or_fail {路由规则 renamed-preset 已关闭，不会生效；请在路由规则菜单中启用该规则。} "closed rule warning with chain proxy disabled"
+                expect_or_fail {链式代理未启用，是否现在启用链式代理？ \[y/N\]} "chain proxy enable confirmation for closed rule"
+                send_choice ""
+            } elseif {$result_page && ($argument in {disabled other y})} {
                 expect_or_fail {规则尚未生效，是否现在启用？ \[y/N\]} "enable confirmation"
                 if {$argument eq "y"} {
                     send_choice y
