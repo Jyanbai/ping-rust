@@ -17,7 +17,7 @@ if {$argc >= 3} {
 
 proc expect_or_fail {pattern stage} {
     expect {
-        -re $pattern { return }
+        -re $pattern { return $expect_out(0,string) }
         eof {
             puts stderr "chain menu ended during $stage"
             exit 1
@@ -64,6 +64,15 @@ switch -- $action {
     enable {
         send_choice 6
         expect_or_fail {操作成功。} "enable result"
+    }
+    enable_rejected {
+        send_choice 6
+        set result [expect_or_fail {(操作成功。|错误：[^\r\n]*[\r\n])} "rejected enable result"]
+        if {$argument eq "" || [string first "无法启用全局链式代理" $result] < 0 ||
+            [string first $argument $result] < 0} {
+            puts stderr "chain menu did not report the expected enable rejection"
+            exit 1
+        }
     }
     disable {
         send_choice 6

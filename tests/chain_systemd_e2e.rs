@@ -7,10 +7,14 @@ mod test_executable;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{self, Read, Write},
-    net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
+    net::{
+        IpAddr, Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket,
+    },
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -24,7 +28,9 @@ use std::{
 
 const CONFIG_DIR: &str = "/etc/shoes";
 const UNIT_PATH: &str = "/etc/systemd/system/shoes.service";
+const INSTALLED_SHOES: &str = "/usr/local/bin/shoes";
 const ORIGIN_BODY: &str = "ping-rust-production-chain";
+const QUIC_UDP_TIMEOUT: Duration = Duration::from_secs(5);
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -401,11 +407,11 @@ fn configure_namespace(
     )
 }
 
-fn write_upstream(path: &Path, port: u16, password: &str) -> io::Result<()> {
+fn write_upstream(path: &Path, port: u16, password: &str, udp_enabled: bool) -> io::Result<()> {
     fs::write(
         path,
         format!(
-            "- address: 0.0.0.0:{port}\n  protocol:\n    type: shadowsocks\n    cipher: aes-128-gcm\n    password: {password}\n    udp_enabled: false\n  rules:\n    - allow-all-direct\n"
+            "- address: 0.0.0.0:{port}\n  protocol:\n    type: shadowsocks\n    cipher: aes-128-gcm\n    password: {password}\n    udp_enabled: {udp_enabled}\n  rules:\n    - allow-all-direct\n"
         ),
     )
 }
@@ -574,6 +580,7 @@ fn run_menu(
         .arg(expect_script)
         .arg(ping_rust)
         .arg(action)
+        .env("LC_ALL", "C.UTF-8")
         .stdin(Stdio::null());
     if let Some(argument) = argument {
         command.arg(argument);
@@ -602,6 +609,39 @@ fn run_menu_expect_failure(
         command.arg(argument);
     }
     expect_failure(&mut command, &format!("PTY chain menu action {action}"))
+}
+
+fn check_quic_rejection_menu(expect_script: &Path) -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let menu = directory.path().join("fake-menu");
+    test_executable::write_test_script(
+        &menu,
+        r#"printf '%s\n' '请选择 [0-10]'
+IFS= read -r choice && [ "$choice" = 8 ] || exit 2
+printf '%s\n' 'Chain Proxy 2.0'
+IFS= read -r choice && [ "$choice" = 6 ] || exit 2
+printf '%s\n' '错误：无法启用全局链式代理：ExecStart 不是预期命令' >&2
+printf '%s\n' '按回车返回主菜单...'
+IFS= read -r choice && [ -z "$choice" ] || exit 2
+printf '%s\n' '请选择 [0-10]'
+IFS= read -r choice && [ "$choice" = 0 ] || exit 2
+printf '%s\n' '已退出。'
+"#,
+    )?;
+    run_menu(
+        expect_script,
+        &menu,
+        "enable_rejected",
+        Some("ExecStart 不是"),
+        None,
+    )
+}
+
+#[test]
+#[ignore = "requires Expect and a PTY"]
+fn chain_menu_reports_quic_enable_rejection() {
+    let expect_script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/chain_menu.exp");
+    check_quic_rejection_menu(&expect_script).unwrap();
 }
 
 fn assert_menu_test_peer(
@@ -808,11 +848,549 @@ fn systemctl(args: &[&str], description: &str) -> TestResult {
     run_status(Command::new("systemctl").args(args), description)
 }
 
+type ConfigSnapshot = BTreeMap<PathBuf, [u8; 32]>;
+
+fn file_digest(path: &Path) -> io::Result<[u8; 32]> {
+    let mut hasher = Sha256::new();
+    io::copy(&mut File::open(path)?, &mut hasher)?;
+    Ok(hasher.finalize().into())
+}
+
+fn config_snapshot() -> TestResult<ConfigSnapshot> {
+    fn collect(root: &Path, relative: &Path, snapshot: &mut ConfigSnapshot) -> TestResult {
+        for entry in fs::read_dir(root.join(relative))? {
+            let entry = entry?;
+            let path = relative.join(entry.file_name());
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                collect(root, &path, snapshot)?;
+            } else if kind.is_file() {
+                snapshot.insert(path, file_digest(&entry.path())?);
+            } else {
+                return Err("unexpected non-regular file in the shoes configuration".into());
+            }
+        }
+        Ok(())
+    }
+
+    let mut snapshot = BTreeMap::new();
+    collect(Path::new(CONFIG_DIR), Path::new(""), &mut snapshot)?;
+    Ok(snapshot)
+}
+
+fn assert_quic_chain_state(enabled: bool) -> TestResult {
+    let state: Value = serde_json::from_slice(&fs::read(
+        Path::new(CONFIG_DIR).join("ping-rust-state.json"),
+    )?)?;
+    if state["chain_proxy"]["enabled"].as_bool() != Some(enabled) {
+        return Err(format!("expected chain_proxy.enabled to be {enabled}").into());
+    }
+    let profiles = state["profiles"].as_array().ok_or("missing profiles")?;
+    for (name, protocol) in [("chain-hysteria2", "Hysteria2"), ("chain-tuic", "Tuic")] {
+        if !profiles.iter().any(|profile| {
+            profile["name"].as_str() == Some(name) && profile["credentials"][protocol].is_object()
+        }) {
+            return Err(format!("managed state is missing the {protocol} profile").into());
+        }
+    }
+    Ok(())
+}
+
+struct QuicProbeProcess(Child);
+
+impl QuicProbeProcess {
+    fn start(command: &mut Command) -> io::Result<Self> {
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(Self)
+    }
+}
+
+impl Drop for QuicProbeProcess {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn reserve_socks_address() -> io::Result<(TcpListener, UdpSocket)> {
+    for _ in 0..16 {
+        let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        match UdpSocket::bind(tcp.local_addr()?) {
+            Ok(udp) => return Ok((tcp, udp)),
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::other("could not reserve a TCP/UDP SOCKS5 port"))
+}
+
+fn write_quic_client(
+    config: &mut File,
+    address: SocketAddr,
+    protocol: &str,
+    credential_key: &str,
+) -> TestResult {
+    let state: Value = serde_json::from_slice(&fs::read(
+        Path::new(CONFIG_DIR).join("ping-rust-state.json"),
+    )?)?;
+    let name = format!("chain-{protocol}");
+    let profile = state["profiles"]
+        .as_array()
+        .and_then(|profiles| {
+            profiles
+                .iter()
+                .find(|profile| profile["name"].as_str() == Some(name.as_str()))
+        })
+        .ok_or("missing managed QUIC profile")?;
+    let port = profile["port"]
+        .as_u64()
+        .ok_or("missing managed QUIC port")?;
+    let credentials = &profile["credentials"][credential_key];
+    let field = |key: &str| {
+        credentials[key]
+            .as_str()
+            .ok_or("missing managed QUIC credential")
+    };
+    let mut outbound = serde_json::json!({
+        "type": protocol,
+        "password": field("password")?,
+        "udp_enabled": true,
+    });
+    if protocol == "tuic" {
+        outbound["uuid"] = Value::from(field("user_id")?);
+    }
+    let client = serde_json::json!([{
+        "address": address.to_string(),
+        "protocol": {"type": "socks", "udp_enabled": true},
+        "rules": [{
+            "masks": "0.0.0.0/0",
+            "action": "allow",
+            "client_chain": {
+                "address": format!("127.0.0.1:{port}"),
+                "quic_settings": {
+                    "verify": false,
+                    "sni_hostname": field("server_name")?,
+                    "alpn_protocols": ["h3"],
+                },
+                "protocol": outbound,
+            },
+        }],
+    }]);
+    config.write_all(serde_saphyr::to_string(&client)?.as_bytes())?;
+    Ok(())
+}
+
+fn socks_udp_associate(
+    client: &mut QuicProbeProcess,
+    address: SocketAddr,
+) -> TestResult<(TcpStream, SocketAddr)> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut control = loop {
+        if let Some(status) = client.0.try_wait()? {
+            return Err(format!("QUIC probe client exited during startup: {status}").into());
+        }
+        match TcpStream::connect_timeout(&address, Duration::from_millis(100)) {
+            Ok(stream) => break stream,
+            Err(error) if Instant::now() >= deadline => return Err(error.into()),
+            Err(_) => thread::sleep(Duration::from_millis(25)),
+        }
+    };
+    control.set_read_timeout(Some(QUIC_UDP_TIMEOUT))?;
+    control.set_write_timeout(Some(QUIC_UDP_TIMEOUT))?;
+    control.write_all(&[5, 1, 0])?;
+    let mut greeting = [0; 2];
+    control.read_exact(&mut greeting)?;
+    if greeting != [5, 0] {
+        return Err("QUIC probe SOCKS5 handshake failed".into());
+    }
+    control.write_all(&[5, 3, 0, 1, 0, 0, 0, 0, 0, 0])?;
+    let mut response = [0; 10];
+    control.read_exact(&mut response)?;
+    if response[..4] != [5, 0, 0, 1] {
+        return Err("QUIC probe SOCKS5 UDP ASSOCIATE did not return an IPv4 relay".into());
+    }
+    let ip = Ipv4Addr::new(response[4], response[5], response[6], response[7]);
+    let ip = if ip.is_unspecified() {
+        address.ip()
+    } else {
+        ip.into()
+    };
+    let port = u16::from_be_bytes([response[8], response[9]]);
+    Ok((control, SocketAddr::new(ip, port)))
+}
+
+struct QuicUdpEcho {
+    socket: UdpSocket,
+    address: SocketAddrV4,
+}
+
+impl QuicUdpEcho {
+    fn bind(ip: Ipv4Addr) -> io::Result<Self> {
+        let socket = UdpSocket::bind((ip, 0))?;
+        socket.set_write_timeout(Some(QUIC_UDP_TIMEOUT))?;
+        let address = SocketAddrV4::new(ip, socket.local_addr()?.port());
+        Ok(Self { socket, address })
+    }
+
+    fn receive_probe(&self, payload: &[u8]) -> io::Result<Option<SocketAddr>> {
+        let deadline = Instant::now() + QUIC_UDP_TIMEOUT;
+        let mut buffer = [0; 512];
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            self.socket.set_read_timeout(Some(remaining))?;
+            match self.socket.recv_from(&mut buffer) {
+                Ok((length, peer)) if &buffer[..length] == payload => return Ok(Some(peer)),
+                Ok(_) => continue,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    break
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(None)
+    }
+
+    fn probe(
+        &self,
+        shoes: &Path,
+        work_dir: &Path,
+        phase: &str,
+        expected_peer: Option<Ipv4Addr>,
+    ) -> TestResult {
+        for (protocol, credential_key) in [("hysteria2", "Hysteria2"), ("tuic", "Tuic")] {
+            self.probe_profile(
+                shoes,
+                work_dir,
+                phase,
+                expected_peer,
+                protocol,
+                credential_key,
+            )
+            .map_err(|error| format!("{phase} {protocol} UDP probe: {error}"))?;
+        }
+        Ok(())
+    }
+
+    fn probe_profile(
+        &self,
+        shoes: &Path,
+        work_dir: &Path,
+        phase: &str,
+        expected_peer: Option<Ipv4Addr>,
+        protocol: &str,
+        credential_key: &str,
+    ) -> TestResult {
+        let reservations = reserve_socks_address()?;
+        let address = reservations.0.local_addr()?;
+        let mut config = tempfile::Builder::new()
+            .suffix(".yaml")
+            .tempfile_in(work_dir)?;
+        write_quic_client(config.as_file_mut(), address, protocol, credential_key)?;
+        drop(reservations);
+        let mut client = QuicProbeProcess::start(Command::new(shoes).arg(config.path()))?;
+        let (_control, relay) = socks_udp_associate(&mut client, address)?;
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        sender.set_read_timeout(Some(QUIC_UDP_TIMEOUT))?;
+        sender.set_write_timeout(Some(QUIC_UDP_TIMEOUT))?;
+        let payload = format!("ping-rust-quic-udp-{phase}-{protocol}");
+        let payload = payload.as_bytes();
+        let mut packet = vec![0, 0, 0, 1];
+        packet.extend_from_slice(&self.address.ip().octets());
+        packet.extend_from_slice(&self.address.port().to_be_bytes());
+        packet.extend_from_slice(payload);
+        sender.send_to(&packet, relay)?;
+
+        let peer = self.receive_probe(payload)?;
+        if let Some(expected) = expected_peer {
+            let peer = peer.ok_or("UDP echo did not receive the probe before its deadline")?;
+            if peer.ip() != expected {
+                return Err(format!("UDP echo peer was {}, expected {expected}", peer.ip()).into());
+            }
+            self.socket.send_to(payload, peer)?;
+            let mut reply = [0; 512];
+            let (length, peer) = sender
+                .recv_from(&mut reply)
+                .map_err(|error| format!("waiting for the SOCKS5 UDP echo reply: {error}"))?;
+            if peer != relay
+                || !reply[..length].starts_with(&[0, 0, 0, 1])
+                || reply.get(10..length) != Some(payload)
+            {
+                return Err("invalid SOCKS5 UDP echo reply".into());
+            }
+        } else if let Some(peer) = peer {
+            return Err(
+                format!("UDP echo received traffic from {peer} with its exit offline").into(),
+            );
+        }
+        if let Some(status) = client.0.try_wait()? {
+            return Err(format!("QUIC probe client exited: {status}").into());
+        }
+        Ok(())
+    }
+}
+
+fn quiet_cli(command: &mut Command, label: &str) -> TestResult {
+    run_status(
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+        label,
+    )
+}
+
+fn assert_quic_rejected(
+    expect_script: &Path,
+    ping_rust: &Path,
+    archive: &Path,
+    reason: &str,
+) -> TestResult {
+    assert_quic_chain_state(false)?;
+    let before = config_snapshot()?;
+    let enable = run_menu(
+        expect_script,
+        ping_rust,
+        "enable_rejected",
+        Some(reason),
+        None,
+    );
+    if config_snapshot()? != before {
+        return Err("rejected enable changed files under /etc/shoes".into());
+    }
+    enable?;
+
+    let restore = Command::new(ping_rust)
+        .arg("restore")
+        .arg(archive)
+        .stdin(Stdio::null())
+        .output()?;
+    if config_snapshot()? != before {
+        return Err("rejected restore changed files under /etc/shoes".into());
+    }
+    let stderr = String::from_utf8_lossy(&restore.stderr);
+    if restore.status.success()
+        || !stderr.contains("无法启用全局链式代理")
+        || !stderr.contains(reason)
+    {
+        return Err("restore did not fail with the expected QUIC chain rejection".into());
+    }
+    Ok(())
+}
+
+fn with_alternate_exec_start(check: impl FnOnce() -> TestResult) -> TestResult {
+    let directory = PathBuf::from(format!("{UNIT_PATH}.d"));
+    fs::create_dir(&directory)?;
+    let result = (|| {
+        fs::write(
+            directory.join("99-quic-acceptance.conf"),
+            format!("[Service]\nExecStart=\nExecStart=/bin/sh -c 'exec {INSTALLED_SHOES} {CONFIG_DIR}/config.yaml'\n"),
+        )?;
+        systemctl(&["daemon-reload"], "load alternate ExecStart")?;
+        check()
+    })();
+    fs::remove_dir_all(&directory)?;
+    systemctl(&["daemon-reload"], "restore normal ExecStart")?;
+    result
+}
+
+fn with_old_shoes_version(check: impl FnOnce() -> TestResult) -> TestResult {
+    let installed = Path::new(INSTALLED_SHOES);
+    let original_hash = file_digest(installed)?;
+    let staging = tempfile::tempdir_in("/usr/local/bin")?;
+    let original = staging.path().join("shoes");
+    let wrapper = staging.path().join("wrapper");
+    test_executable::write_test_script(
+        &wrapper,
+        format!(
+            "if [ \"$#\" -eq 1 ] && [ \"$1\" = --version ]; then\n  echo 'shoes 0.3.7'\n  exit 0\nfi\nexec '{}' \"$@\"\n",
+            original.display()
+        ),
+    )?;
+    fs::rename(installed, &original)?;
+    let result = (|| {
+        fs::rename(&wrapper, installed)?;
+        let version = Command::new(installed).arg("--version").output()?;
+        if !version.status.success() || version.stdout != b"shoes 0.3.7\n" {
+            return Err("shoes version wrapper did not report 0.3.7".into());
+        }
+        check()
+    })();
+    if let Err(error) = fs::rename(&original, installed) {
+        let retained = staging.keep();
+        return Err(format!("cannot restore shoes from {}: {error}", retained.display()).into());
+    }
+    if file_digest(installed)? != original_hash {
+        return Err("restored shoes executable does not match its original SHA-256".into());
+    }
+    result
+}
+
+fn restore_rollback_dirs() -> io::Result<BTreeSet<PathBuf>> {
+    let mut paths = BTreeSet::new();
+    for entry in fs::read_dir("/etc")? {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("shoes.pre-restore-")
+            && entry.file_type()?.is_dir()
+        {
+            paths.insert(entry.path());
+        }
+    }
+    Ok(paths)
+}
+
+fn run_quic_coexistence(
+    harness: &mut Harness,
+    expect_script: &Path,
+    ping_rust: &Path,
+    shoes: &Path,
+    server_port: u16,
+) -> TestResult {
+    let previous_rollbacks = restore_rollback_dirs()?;
+    let result = (|| {
+        harness.set_stage("starting an isolated UDP chain exit and echo origin");
+        let suffix = format!("{:05}", std::process::id() % 100_000);
+        let namespace = format!("pr-chain-udp-{suffix}");
+        configure_namespace(
+            harness,
+            &namespace,
+            &format!("pru{suffix}"),
+            &format!("pcu{suffix}"),
+            3,
+        )?;
+        let origin_ip = Ipv4Addr::new(10, 231, 3, 1);
+        let exit_ip = Ipv4Addr::new(10, 231, 3, 2);
+        let echo = QuicUdpEcho::bind(origin_ip)?;
+        let upstream_port = reserve_ports(1)?[0];
+        let upstream_config = harness.path("upstream-udp.yaml");
+        let password = "chain-udp-test-password";
+        write_upstream(&upstream_config, upstream_port, password, true)?;
+        validate_shoes(shoes, &upstream_config)?;
+        let upstream = QuicProbeProcess::start(
+            Command::new("ip")
+                .args(["netns", "exec", &namespace])
+                .arg(shoes)
+                .arg(&upstream_config),
+        )?;
+        wait_for_port(SocketAddr::from((exit_ip, upstream_port)))?;
+        let encoded = STANDARD.encode(format!("aes-128-gcm:{password}"));
+        let upstream_uri = format!("ss://{encoded}@{exit_ip}:{upstream_port}#namespace-udp");
+
+        harness.set_stage("adding Hysteria2 and TUIC and enabling chain proxy");
+        for (protocol, name) in [("hysteria2", "chain-hysteria2"), ("tuic", "chain-tuic")] {
+            quiet_cli(
+                Command::new(ping_rust).args([
+                    "add",
+                    protocol,
+                    "--name",
+                    name,
+                    "--server-address",
+                    "203.0.113.1",
+                    "--server-name",
+                    "example.com",
+                ]),
+                &format!("add managed {protocol} profile"),
+            )?;
+        }
+        run_menu(expect_script, ping_rust, "add", Some(&upstream_uri), None)?;
+        run_menu(expect_script, ping_rust, "select", Some("1"), None)?;
+        run_menu(expect_script, ping_rust, "enable", None, None)?;
+        assert_quic_chain_state(true)?;
+        systemctl(
+            &["is-active", "--quiet", "shoes.service"],
+            "check QUIC chain service",
+        )?;
+        harness.set_stage("verifying Hysteria2 and TUIC UDP through the enabled chain exit");
+        echo.probe(shoes, harness.work_dir.path(), "enabled", Some(exit_ip))?;
+
+        harness.set_stage("backing up and disabling QUIC chain proxy");
+        let archive = harness.path("quic-chain.tar.gz");
+        let backed_up = config_snapshot()?;
+        quiet_cli(
+            Command::new(ping_rust).arg("backup").arg(&archive),
+            "back up QUIC chain proxy",
+        )?;
+        run_menu(expect_script, ping_rust, "disable", None, None)?;
+        assert_quic_chain_state(false)?;
+        let disabled = config_snapshot()?;
+        if disabled.get(Path::new("config.yaml")) == backed_up.get(Path::new("config.yaml")) {
+            return Err("disabling chain proxy did not change config.yaml".into());
+        }
+        harness.set_stage("verifying Hysteria2 and TUIC UDP goes direct with the chain disabled");
+        echo.probe(shoes, harness.work_dir.path(), "disabled", Some(origin_ip))?;
+
+        harness.set_stage("restoring the QUIC chain backup");
+        quiet_cli(
+            Command::new(ping_rust).arg("restore").arg(&archive),
+            "restore QUIC chain proxy",
+        )?;
+        if config_snapshot()? != backed_up {
+            return Err("restored /etc/shoes contents differ from the backup baseline".into());
+        }
+        wait_for_port(SocketAddr::from(([127, 0, 0, 1], server_port)))?;
+        systemctl(
+            &["is-active", "--quiet", "shoes.service"],
+            "check restored QUIC chain service",
+        )?;
+        harness.set_stage("verifying Hysteria2 and TUIC UDP through the restored chain exit");
+        echo.probe(shoes, harness.work_dir.path(), "restored", Some(exit_ip))?;
+
+        harness.set_stage("verifying no QUIC UDP direct fallback with the restored exit offline");
+        drop(upstream);
+        echo.probe(
+            shoes,
+            harness.work_dir.path(),
+            "restored-exit-offline",
+            None,
+        )?;
+        run_menu(expect_script, ping_rust, "disable", None, None)?;
+
+        harness.set_stage("rejecting QUIC chain enable and restore with alternate ExecStart");
+        with_alternate_exec_start(|| {
+            assert_quic_rejected(expect_script, ping_rust, &archive, "ExecStart 不是")
+        })?;
+        systemctl(
+            &["is-active", "--quiet", "shoes.service"],
+            "check service after removing drop-in",
+        )?;
+
+        harness.set_stage("rejecting QUIC chain enable and restore with shoes 0.3.7");
+        with_old_shoes_version(|| {
+            assert_quic_rejected(expect_script, ping_rust, &archive, "当前 shoes 低于 v0.3.8")
+        })?;
+        systemctl(
+            &["is-active", "--quiet", "shoes.service"],
+            "check service with original shoes",
+        )
+    })();
+    if result.is_ok() {
+        harness.set_stage("cleaning up QUIC chain acceptance artifacts");
+    }
+    for directory in restore_rollback_dirs()?.difference(&previous_rollbacks) {
+        fs::remove_dir_all(directory)?;
+    }
+    result
+}
+
 fn run_acceptance(harness: &mut Harness) -> TestResult {
     assert_root_and_clean_host()?;
     harness.host_claimed = true;
     let ping_rust = required_file_from_env("PING_RUST_BIN", "/usr/local/bin/ping-rust")?;
-    let shoes = required_file_from_env("SHOES_BIN", "/usr/local/bin/shoes")?;
+    let shoes = required_file_from_env("SHOES_BIN", INSTALLED_SHOES)?;
     let repo_dir = std::env::var_os("REPO_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
@@ -820,6 +1398,9 @@ fn run_acceptance(harness: &mut Harness) -> TestResult {
     if !expect_script.is_file() {
         return Err(format!("Expect menu driver is missing: {}", expect_script.display()).into());
     }
+
+    harness.set_stage("checking PTY decoding of the QUIC enable rejection");
+    check_quic_rejection_menu(&expect_script)?;
 
     let ports = reserve_ports(5)?;
     let [origin_port, upstream_one_port, upstream_two_port, client_port, server_port] =
@@ -842,8 +1423,18 @@ fn run_acceptance(harness: &mut Harness) -> TestResult {
 
     let upstream_one = harness.path("upstream-one.yaml");
     let upstream_two = harness.path("upstream-two.yaml");
-    write_upstream(&upstream_one, *upstream_one_port, "chain-one-password")?;
-    write_upstream(&upstream_two, *upstream_two_port, "chain-two-password")?;
+    write_upstream(
+        &upstream_one,
+        *upstream_one_port,
+        "chain-one-password",
+        false,
+    )?;
+    write_upstream(
+        &upstream_two,
+        *upstream_two_port,
+        "chain-two-password",
+        false,
+    )?;
     validate_shoes(&shoes, &upstream_one)?;
     validate_shoes(&shoes, &upstream_two)?;
     harness.spawn_logged(
@@ -1142,7 +1733,7 @@ fn run_acceptance(harness: &mut Harness) -> TestResult {
         &["is-active", "--quiet", "shoes.service"],
         "final active service check",
     )?;
-    Ok(())
+    run_quic_coexistence(harness, &expect_script, &ping_rust, &shoes, *server_port)
 }
 
 #[test]
