@@ -74,6 +74,20 @@ grep -H -v '^exit=0$' -x "$WORK"/new/* /dev/null | grep 'exit=' || true
 /usr/local/bin/shoes --dry-run /etc/shoes/config.yaml
 echo "backward compatibility: PASS"
 
+echo "== read state with a Netflix routing preset using $OLD_TAG"
+expect "$EXPECT_SCRIPT" "$NEW" preset_add
+jq -e '.chain_proxy.rules[-1] | .name == "预设：Netflix" and .enabled == true
+  and .target == "Direct" and (.masks | index("netflix.com") != null)' \
+  /etc/shoes/ping-rust-state.json >/dev/null
+mkdir -p "$WORK/old-with-preset"
+find /etc/shoes -type f -exec sha256sum {} + | sort -k2 >"$WORK/hash-preset-before"
+capture "$OLD" "$WORK/old-with-preset"
+grep -x 'exit=0' "$WORK/old-with-preset/info"
+diff -qr "$WORK/old" "$WORK/old-with-preset"
+find /etc/shoes -type f -exec sha256sum {} + | sort -k2 >"$WORK/hash-preset-after"
+diff -u "$WORK/hash-preset-before" "$WORK/hash-preset-after"
+echo 'v0.2.1: info/exports unchanged with a routing preset: PASS'
+
 # The XHTTP extension must leave legacy profiles readable by the actual v0.2.1
 # binary, with identical legacy info/exports and no changes made by reading.
 cp /etc/shoes/ping-rust-state.json "$WORK/legacy-state.json"

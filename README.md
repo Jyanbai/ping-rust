@@ -330,7 +330,11 @@ sudo ping-rust update --method cargo
 0) 返回
 ```
 
-配置按 **Nodes → Pools → Chains → Routing Rules → Default Route** 组合。Chain 可以包含有序的多跳；Pool 在某一 hop 内轮询节点；多条完整 Chain 可以通过 whole-chain round-robin 轮询。规则支持 IPv4/IPv6 CIDR、精确主机名和通配主机名，并提供 DIRECT、BLOCK、Chain 和多 Chain 轮询目标。默认路由覆盖未匹配规则的 IPv4 与 IPv6 流量。
+配置按 **Nodes → Pools → Chains → Routing Rules → Default Route** 组合。Chain 可以包含有序的多跳；Pool 在某一 hop 内轮询节点；多条完整 Chain 可以通过 whole-chain round-robin 轮询。规则支持 IPv4/IPv6 CIDR、普通域名和通配域名，并提供 DIRECT、BLOCK、Chain 和多 Chain 轮询目标。默认路由覆盖未匹配规则的 IPv4 与 IPv6 流量。
+
+在 `8) 链式代理 → 4) 路由规则 → 9) 从预设添加` 中可选择 AI 服务、Netflix、Disney+、YouTube、Spotify 或 TikTok，再选择路由动作，无需手输域名。名单[编译时内置](data/routing-presets.txt)，运行时不联网下载。新规则追加到列表末尾，可以像普通规则一样编辑；升级不会改动已保存的规则。同名规则默认不覆盖；确认覆盖只替换域名名单和动作。链式代理未启用时，规则会保存但不生效，默认不立即启用。
+
+普通域名匹配自身和所有层级的子域名（例如 `example.com` 也匹配 `a.b.example.com`）；`*.example.com` 只匹配一级子域名（如 `a.example.com`），不匹配 `example.com` 或 `a.b.example.com`。如果客户端先把域名解析成 IP、再发送只带 IP 的连接，域名规则不会命中。
 
 Pool 与多 Chain 轮询只表示连接分布，不提供健康检查、自动故障切换或延迟选择。可在 `8) 链式代理 → 7) 测试节点 / Chain → 3) 测试 Pool 内全部节点` 手动逐个排查。
 

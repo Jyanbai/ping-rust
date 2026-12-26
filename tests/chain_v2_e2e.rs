@@ -12,6 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "../src/chain_proxy/routing_presets.rs"]
+mod routing_presets;
 #[path = "support/shoes_e2e.rs"]
 mod shoes_e2e;
 
@@ -37,6 +39,10 @@ struct SocksHop {
 
 impl SocksHop {
     fn start() -> io::Result<Self> {
+        Self::start_with_destination(None)
+    }
+
+    fn start_with_destination(destination: Option<SocketAddr>) -> io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
@@ -50,7 +56,7 @@ impl SocksHop {
                     Ok((incoming, _)) => {
                         worker_count.fetch_add(1, Ordering::Relaxed);
                         thread::spawn(move || {
-                            let _ = serve_socks(incoming);
+                            let _ = serve_socks(incoming, destination);
                         });
                     }
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -82,7 +88,7 @@ impl Drop for SocksHop {
     }
 }
 
-fn serve_socks(mut incoming: TcpStream) -> io::Result<()> {
+fn serve_socks(mut incoming: TcpStream, destination: Option<SocketAddr>) -> io::Result<()> {
     incoming.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut greeting = [0; 2];
     incoming.read_exact(&mut greeting)?;
@@ -114,15 +120,20 @@ fn serve_socks(mut incoming: TcpStream) -> io::Result<()> {
     };
     let mut port = [0; 2];
     incoming.read_exact(&mut port)?;
-    let addresses = (host.as_str(), u16::from_be_bytes(port))
-        .to_socket_addrs()?
-        .collect::<Vec<_>>();
-    let destination = addresses
-        .iter()
-        .find(|address| address.is_ipv4())
-        .or_else(|| addresses.first())
-        .copied()
-        .ok_or_else(|| io::Error::other("unresolved SOCKS destination"))?;
+    let destination = match destination {
+        Some(address) => address,
+        None => {
+            let addresses = (host.as_str(), u16::from_be_bytes(port))
+                .to_socket_addrs()?
+                .collect::<Vec<_>>();
+            addresses
+                .iter()
+                .find(|address| address.is_ipv4())
+                .or_else(|| addresses.first())
+                .copied()
+                .ok_or_else(|| io::Error::other("unresolved SOCKS destination"))?
+        }
+    };
     let mut outgoing = TcpStream::connect_timeout(&destination, Duration::from_secs(3))?;
     incoming.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0])?;
     incoming.set_read_timeout(None)?;
@@ -403,13 +414,16 @@ fn chain_v2_local_routing_traffic() -> io::Result<()> {
 
     // Keep the ingress ports bound while relays and dry-run start, so those
     // local allocations cannot steal a port selected for shoes.
-    let reservations = reserve_ports(9)?;
+    let reservations = reserve_ports(10)?;
     let p = reservations
         .iter()
         .map(|listener| listener.local_addr().map(|address| address.port()))
         .collect::<io::Result<Vec<_>>>()?;
     let relay_a = SocksHop::start()?;
     let relay_b = SocksHop::start()?;
+    let loopback_origin = SocketAddr::from(([127, 0, 0, 1], origin_port));
+    let preset_relay = SocksHop::start_with_destination(Some(loopback_origin))?;
+    let default_relay = SocksHop::start_with_destination(Some(loopback_origin))?;
     let a = relay_a.address;
     let b = relay_b.address;
     let single_a = chain(&[a]);
@@ -467,6 +481,22 @@ fn chain_v2_local_routing_traffic() -> io::Result<()> {
                 "allow",
                 Some("        protocol:\n          type: direct\n")
             )
+        ),
+    ));
+    let netflix = routing_presets::routing_presets()
+        .into_iter()
+        .find(|preset| preset.name == "Netflix")
+        .expect("Netflix routing preset");
+    let masks = format!("[{}]", netflix.domains.join(", "));
+    let preset_chain = chain(&[preset_relay.address]);
+    let default_chain = chain(&[default_relay.address]);
+    yaml.push_str(&ingress(
+        p[9],
+        &format!(
+            "{}{}{}",
+            rule(&masks, "allow", Some(&preset_chain)),
+            rule("0.0.0.0/0", "allow", Some(&default_chain)),
+            rule("::/0", "allow", Some(&default_chain)),
         ),
     ));
     let directory = tempfile::tempdir()?;
@@ -566,5 +596,27 @@ fn chain_v2_local_routing_traffic() -> io::Result<()> {
         request(p[8], "127.0.0.1", origin_port).is_err(),
         "BLOCK allowed connection"
     );
+    for (host, matching) in [
+        ("netflix.com", true),
+        ("www.netflix.com", true),
+        ("video.www.netflix.com", true),
+        ("example.com", false),
+        ("notnetflix.com", false),
+        ("127.0.0.1", false),
+    ] {
+        let preset_before = preset_relay.connections();
+        let default_before = default_relay.connections();
+        assert!(checked("Netflix preset", p[9], host)?.ends_with("ok"));
+        assert_eq!(
+            preset_relay.connections() > preset_before,
+            matching,
+            "{host}"
+        );
+        assert_eq!(
+            default_relay.connections() > default_before,
+            !matching,
+            "{host}"
+        );
+    }
     Ok(())
 }

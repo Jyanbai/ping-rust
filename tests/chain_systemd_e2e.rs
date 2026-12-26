@@ -1003,6 +1003,58 @@ fn run_acceptance(harness: &mut Harness) -> TestResult {
         IpAddr::V4(Ipv4Addr::new(10, 231, 1, 1)),
     )?;
 
+    let state_path = format!("{CONFIG_DIR}/ping-rust-state.json");
+    harness.set_stage("adding and overwriting a routing preset through the PTY");
+    let before = fs::read(&state_path)?;
+    run_menu(&expect_script, &ping_rust, "preset_back", None, None)?;
+    assert!(fs::read(&state_path)? == before, "cancelling changed state");
+    run_menu(
+        &expect_script,
+        &ping_rust,
+        "preset_add",
+        Some("disabled"),
+        None,
+    )?;
+    let added = fs::read(&state_path)?;
+    let before: Value = serde_json::from_slice(&before)?;
+    let state: Value = serde_json::from_slice(&added)?;
+    let rules = state["chain_proxy"]["rules"]
+        .as_array()
+        .ok_or("missing rules")?;
+    let (preset, earlier) = rules.split_last().ok_or("missing Netflix preset")?;
+    assert_eq!(
+        Some(earlier),
+        before["chain_proxy"]["rules"].as_array().map(Vec::as_slice)
+    );
+    assert_eq!(preset["name"], "预设：Netflix");
+    assert_eq!(preset["target"], "Direct");
+    assert_eq!(preset["enabled"], true);
+    assert!(preset["masks"]
+        .as_array()
+        .is_some_and(|masks| masks.iter().any(|mask| mask == "netflix.com")));
+    assert_eq!(state["chain_proxy"]["enabled"], false);
+    run_menu(&expect_script, &ping_rust, "preset_overwrite", None, None)?;
+    assert!(
+        fs::read(&state_path)? == added,
+        "default overwrite changed state"
+    );
+    run_menu(
+        &expect_script,
+        &ping_rust,
+        "preset_overwrite",
+        Some("y"),
+        None,
+    )?;
+    let updated: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
+    let mut expected_rules = rules.clone();
+    expected_rules.last_mut().ok_or("missing added rule")?["target"] = Value::from("Block");
+    assert_eq!(
+        updated["chain_proxy"]["rules"],
+        Value::Array(expected_rules)
+    );
+    assert_eq!(updated["chain_proxy"]["enabled"], true);
+    run_menu(&expect_script, &ping_rust, "disable", None, None)?;
+
     harness.set_stage("removing default route and its referenced chain");
     run_menu(&expect_script, &ping_rust, "set_direct", None, None)?;
     run_menu(&expect_script, &ping_rust, "delete_chain", None, None)?;

@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::{client::VMESS_WS_TLS_CIPHER, h2mux::H2MuxOptions, utils};
 
+pub(crate) mod routing_presets;
 mod state;
 #[allow(unused_imports)]
 pub use state::{

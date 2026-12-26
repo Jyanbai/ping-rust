@@ -1,7 +1,7 @@
 use super::*;
 use crate::chain_proxy::{
-    ChainDefinition, ChainHop, ChainPool, ChainProxyChange, ChainProxyState, RouteTarget,
-    RoutingRule,
+    routing_presets::routing_presets, ChainDefinition, ChainHop, ChainPool, ChainProxyChange,
+    ChainProxyState, RouteTarget, RoutingRule,
 };
 use uuid::Uuid;
 
@@ -584,6 +584,58 @@ fn parse_masks(input: &str) -> Result<Vec<String>> {
     Ok(masks)
 }
 
+async fn add_routing_preset(state: &ChainProxyState) -> Result<()> {
+    let presets = routing_presets();
+    let names = presets.iter().map(|preset| preset.name).collect::<Vec<_>>();
+    let Some(index) = select_numbered("选择路由预设", &names)? else {
+        return Err(input::back());
+    };
+    let Some(target) = select_target(state)? else {
+        return Err(input::back());
+    };
+    let preset = &presets[index];
+    let name = format!("预设：{}", preset.name);
+    let masks = preset
+        .domains
+        .iter()
+        .map(|domain| (*domain).to_owned())
+        .collect();
+    let change = if let Some(rule) = state
+        .rules
+        .iter()
+        .find(|rule| rule.name.eq_ignore_ascii_case(&name))
+    {
+        if !input::confirm(
+            format!("已存在规则 {name}，是否使用内置名单和新动作覆盖？"),
+            false,
+        )? {
+            return Err(input::back());
+        }
+        ChainProxyChange::UpdateRule(RoutingRule {
+            masks,
+            target,
+            ..rule.clone()
+        })
+    } else {
+        ChainProxyChange::AddRule(RoutingRule {
+            id: Uuid::new_v4(),
+            name,
+            enabled: true,
+            masks,
+            target,
+        })
+    };
+    let updated = deployment::update_chain_proxy(change).await?;
+    if !updated.chain_proxy.enabled
+        && input::confirm("链式代理未启用，规则尚未生效，是否现在启用？", false)?
+    {
+        deployment::update_chain_proxy(ChainProxyChange::SetEnabled(true))
+            .await
+            .context("规则已保存，但启用链式代理失败")?;
+    }
+    Ok(())
+}
+
 async fn rules_menu() -> Result<()> {
     loop {
         let state = config::load_state()?.chain_proxy;
@@ -608,6 +660,7 @@ async fn rules_menu() -> Result<()> {
                 (6, "上移"),
                 (7, "下移"),
                 (8, "删除"),
+                (9, "从预设添加"),
                 (0, "返回"),
             ],
         )?;
@@ -683,6 +736,7 @@ async fn rules_menu() -> Result<()> {
                         deployment::update_chain_proxy(change).await?;
                     }
                 }
+                9 => add_routing_preset(&state).await?,
                 _ => unreachable!(),
             }
             Ok(())
@@ -747,4 +801,36 @@ fn print_topology(state: &ChainProxyState) {
             "不支持"
         }
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn routing_presets_contain_unique_lowercase_domains() {
+        let presets = routing_presets();
+        assert_eq!(
+            presets.iter().map(|preset| preset.name).collect::<Vec<_>>(),
+            [
+                "AI 服务",
+                "Netflix",
+                "Disney+",
+                "YouTube",
+                "Spotify",
+                "TikTok"
+            ]
+        );
+        for preset in presets {
+            assert!((1..=128).contains(&preset.domains.len()), "{}", preset.name);
+            let mut seen = HashSet::new();
+            for domain in preset.domains {
+                assert!(config::validate_server_name(domain).is_ok(), "{domain}");
+                assert!(domain.contains('.') && domain.parse::<std::net::IpAddr>().is_err());
+                assert_eq!(domain, domain.to_ascii_lowercase());
+                assert!(seen.insert(domain), "{}: {domain}", preset.name);
+            }
+        }
+    }
 }
