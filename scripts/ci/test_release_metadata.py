@@ -92,6 +92,7 @@ class ReleaseMetadataTest(unittest.TestCase):
             "必须先停用链式代理或删除所有 Hysteria2/TUIC 节点",
             "UDP 流量可能绕过链式代理而直连",
             "停用立即生效，原本走链式代理的所有入站流量都会改为从本机直连",
+            "停用也会让 `BLOCK` 规则立即失效，原本被拒绝的请求可能从本机直连",
             "即使 shoes 已停止，停用链式代理也会启动服务",
             "删除节点不会启动已停止的服务",
             "只把 ping-rust 退回 v0.3.6、shoes 仍为 v0.3.8",
@@ -116,6 +117,13 @@ class ReleaseMetadataTest(unittest.TestCase):
                 self.assertIn(later, downgrade)
                 self.assertLess(downgrade.index(earlier), downgrade.index(later))
 
+        block_mitigation = (
+            "停用前必须在 shoes 服务外设置等效拦截；"
+            "若无法做到，请保留链式代理并删除所有 Hysteria2/TUIC 节点"
+        )
+        self.assertIn(block_mitigation, downgrade)
+        self.assertLess(downgrade.index(block_mitigation), downgrade.index(steps[2]))
+
         actions = notes.split("## 升级后需要你操作的事项\n", 1)[1].split("\n## ", 1)[0]
         self.assertIn(
             "必须先执行 `sudo prs backup` 做完整备份，再停用链式代理或删除所有 Hysteria2/TUIC 节点",
@@ -123,6 +131,7 @@ class ReleaseMetadataTest(unittest.TestCase):
         )
         self.assertIn("停用会立即让原本走链式代理的所有入站流量改为从本机直连", actions)
         self.assertIn("不能接受直连时，先停止这些流量", actions)
+        self.assertIn("停用也会让 `BLOCK` 规则失效", actions)
         self.assertIn("只把 ping-rust 退回 v0.3.6、shoes 仍为 v0.3.8", actions)
         self.assertIn("[降级限制](#降级限制)", actions)
 
