@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-VERSION = "0.3.6"
+VERSION = "0.3.7"
 
 
 class ReleaseMetadataTest(unittest.TestCase):
@@ -46,6 +46,16 @@ class ReleaseMetadataTest(unittest.TestCase):
             r"(?m)^[^\n]*\b(?:ping-rust|prs)\s+self-update\b[^\n]*--allow-downgrade\b",
         )
 
+    def test_readme_quic_udp_downgrade_warnings_link_to_safe_steps(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        warnings = [
+            line for line in readme.splitlines()
+            if "UDP 流量可能绕过链式代理而直连" in line
+        ]
+        self.assertEqual(len(warnings), 2)
+        for warning in warnings:
+            self.assertIn(f"](docs/RELEASE_NOTES_v{VERSION}.md#降级限制)", warning)
+
     def test_release_notes_state_verified_reality_clients_and_downgrade_limit(self):
         notes = (ROOT / "docs" / f"RELEASE_NOTES_v{VERSION}.md").read_text(encoding="utf-8")
         self.assertIn(
@@ -56,6 +66,7 @@ class ReleaseMetadataTest(unittest.TestCase):
         )
         self.assertIn("删除 VLESS-ENC 节点后再降级的其他行为未验证。", notes)
         downgrade = notes[notes.index("## 降级限制"):]
+        self.assertIn(f"再在 v{VERSION} 中删除全部 VLESS-ENC 节点", downgrade)
         self.assertLess(downgrade.index("先做完整备份"), downgrade.index("删除全部 VLESS-ENC 节点"))
 
     def test_release_notes_cover_compatibility_and_upgrade_order(self):
@@ -64,12 +75,65 @@ class ReleaseMetadataTest(unittest.TestCase):
             "25.5.16", "旧版 v2rayN", "aes-128-gcm", "已有节点",
             "通配符", "自动迁移", "先升级 shoes", "不套 TLS",
             "不支持 sing-box", "v26.6.27", "v1.19.33", "CI 实测",
-            "不能降级到 v0.2.x", "v0.3.6",
+            "不能降级到 v0.2.x", f"# ping-rust v{VERSION}\n",
         ):
             with self.subTest(requirement=requirement):
                 self.assertIn(requirement, notes)
         self.assertLess(notes.index("sudo ping-rust self-update"), notes.index("sudo ping-rust update"))
         self.assertNotIn("bero", notes)
+
+    def test_release_notes_warn_about_quic_udp_downgrade(self):
+        notes = (ROOT / "docs" / f"RELEASE_NOTES_v{VERSION}.md").read_text(encoding="utf-8")
+        downgrade = notes.split("## 降级限制\n", 1)[1].split("\n## ", 1)[0]
+        for requirement in (
+            "同时启用链式代理和 Hysteria2/TUIC 节点",
+            "将 shoes 降到 v0.3.8 以下",
+            "回退到使用旧版 shoes 的 ping-rust",
+            "必须先停用链式代理或删除所有 Hysteria2/TUIC 节点",
+            "UDP 流量可能绕过链式代理而直连",
+            "停用立即生效，原本走链式代理的所有入站流量都会改为从本机直连",
+            "停用也会让 `BLOCK` 规则立即失效，原本被拒绝的请求可能从本机直连",
+            "即使 shoes 已停止，停用链式代理也会启动服务",
+            "删除节点不会启动已停止的服务",
+            "只把 ping-rust 退回 v0.3.6、shoes 仍为 v0.3.8",
+            "v0.3.6 不允许 Hysteria2/TUIC 入站与全局链式代理同时启用",
+            "添加节点、修改链式路由或恢复包含该组合的备份都会被拒绝",
+            "两种情况都按以下顺序操作",
+            "停用后备份会丢失原启用状态，删除后备份会缺少原节点和凭据",
+            "包含两项功能同时启用的配置",
+            f"只有 ping-rust v{VERSION} 及以上、shoes v0.3.8 及以上稳定版才能恢复",
+        ):
+            with self.subTest(requirement=requirement):
+                self.assertIn(requirement, downgrade)
+        steps = (
+            "先执行 `sudo prs backup` 做完整备份",
+            "先断开相关客户端并阻止重连",
+            "必须先停用链式代理或删除所有 Hysteria2/TUIC 节点",
+            "确认操作成功后再降级",
+        )
+        for earlier, later in zip(steps, steps[1:]):
+            with self.subTest(earlier=earlier, later=later):
+                self.assertIn(earlier, downgrade)
+                self.assertIn(later, downgrade)
+                self.assertLess(downgrade.index(earlier), downgrade.index(later))
+
+        block_mitigation = (
+            "停用前必须在 shoes 服务外设置等效拦截；"
+            "若无法做到，请保留链式代理并删除所有 Hysteria2/TUIC 节点"
+        )
+        self.assertIn(block_mitigation, downgrade)
+        self.assertLess(downgrade.index(block_mitigation), downgrade.index(steps[2]))
+
+        actions = notes.split("## 升级后需要你操作的事项\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn(
+            "必须先执行 `sudo prs backup` 做完整备份，再停用链式代理或删除所有 Hysteria2/TUIC 节点",
+            actions,
+        )
+        self.assertIn("停用会立即让原本走链式代理的所有入站流量改为从本机直连", actions)
+        self.assertIn("不能接受直连时，先停止这些流量", actions)
+        self.assertIn("停用也会让 `BLOCK` 规则失效", actions)
+        self.assertIn("只把 ping-rust 退回 v0.3.6、shoes 仍为 v0.3.8", actions)
+        self.assertIn("[降级限制](#降级限制)", actions)
 
     def test_release_notes_only_upgrade_shoes_when_needed(self):
         notes = (ROOT / "docs" / f"RELEASE_NOTES_v{VERSION}.md").read_text(encoding="utf-8")
