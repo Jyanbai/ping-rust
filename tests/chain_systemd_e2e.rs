@@ -1,5 +1,7 @@
 #![cfg(target_os = "linux")]
 
+#[path = "../src/chain_proxy/routing_presets.rs"]
+mod routing_presets;
 #[path = "support/test_executable.rs"]
 mod test_executable;
 
@@ -1002,6 +1004,126 @@ fn run_acceptance(harness: &mut Harness) -> TestResult {
         *client_port,
         IpAddr::V4(Ipv4Addr::new(10, 231, 1, 1)),
     )?;
+
+    let state_path = format!("{CONFIG_DIR}/ping-rust-state.json");
+    harness.set_stage("adding and overwriting a routing preset through the PTY");
+    run_menu(
+        &expect_script,
+        &ping_rust,
+        "preset_add",
+        Some("other"),
+        None,
+    )?;
+    let before = fs::read(&state_path)?;
+    run_menu(&expect_script, &ping_rust, "preset_back", None, None)?;
+    assert!(fs::read(&state_path)? == before, "cancelling changed state");
+    run_menu(
+        &expect_script,
+        &ping_rust,
+        "preset_add",
+        Some("disabled"),
+        None,
+    )?;
+    let added = fs::read(&state_path)?;
+    let before: Value = serde_json::from_slice(&before)?;
+    let state: Value = serde_json::from_slice(&added)?;
+    let rules = state["chain_proxy"]["rules"]
+        .as_array()
+        .ok_or("missing rules")?;
+    let (preset, earlier) = rules.split_last().ok_or("missing Netflix preset")?;
+    assert!(!earlier.is_empty(), "missing other routing rules");
+    assert_eq!(
+        Some(earlier),
+        before["chain_proxy"]["rules"].as_array().map(Vec::as_slice)
+    );
+    assert_eq!(preset["name"], "预设：Netflix");
+    assert_eq!(preset["target"], "Direct");
+    assert_eq!(preset["enabled"], true);
+    assert!(preset["masks"]
+        .as_array()
+        .is_some_and(|masks| masks.iter().any(|mask| mask == "netflix.com")));
+    let netflix = routing_presets::routing_presets()
+        .into_iter()
+        .find(|preset| preset.name == "Netflix")
+        .ok_or("missing built-in Netflix preset")?;
+    assert_eq!(preset["masks"], serde_json::to_value(netflix.domains)?);
+    assert_eq!(state["chain_proxy"]["enabled"], false);
+    run_menu(&expect_script, &ping_rust, "preset_overwrite", None, None)?;
+    assert!(
+        fs::read(&state_path)? == added,
+        "default overwrite changed state"
+    );
+    let preset_index = rules.len() - 1;
+    let rule_number = rules.len().to_string();
+    run_menu(
+        &expect_script,
+        &ping_rust,
+        "rule_masks",
+        Some(&rule_number),
+        None,
+    )?;
+    let customized: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
+    let mut expected_customized = state["chain_proxy"].clone();
+    expected_customized["rules"][preset_index]["masks"] = serde_json::json!(["custom.example.com"]);
+    assert_eq!(customized["chain_proxy"], expected_customized);
+    run_menu(
+        &expect_script,
+        &ping_rust,
+        "preset_overwrite",
+        Some("y"),
+        None,
+    )?;
+    let updated: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
+    let mut expected_rules = rules.clone();
+    expected_rules.last_mut().ok_or("missing added rule")?["target"] = Value::from("Block");
+    assert_eq!(
+        updated["chain_proxy"]["rules"],
+        Value::Array(expected_rules)
+    );
+    assert_eq!(updated["chain_proxy"]["enabled"], true);
+
+    harness.set_stage("overwriting a closed routing preset with chain proxy enabled");
+    run_menu(
+        &expect_script,
+        &ping_rust,
+        "rule_toggle",
+        Some(&rule_number),
+        None,
+    )?;
+    run_menu(
+        &expect_script,
+        &ping_rust,
+        "preset_overwrite_closed",
+        None,
+        None,
+    )?;
+    let closed: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
+    let mut expected_chain = updated["chain_proxy"].clone();
+    expected_chain["rules"][preset_index]["enabled"] = Value::from(false);
+    expected_chain["rules"][preset_index]["target"] = Value::from("Direct");
+    assert_eq!(closed["chain_proxy"], expected_chain);
+    run_menu(&expect_script, &ping_rust, "disable", None, None)?;
+
+    harness.set_stage("preserving routing rule edits made during overwrite confirmation");
+    run_menu(
+        &expect_script,
+        &ping_rust,
+        "rule_toggle",
+        Some(&rule_number),
+        None,
+    )?;
+    run_menu(
+        &expect_script,
+        &ping_rust,
+        "preset_overwrite_changed",
+        Some(&rule_number),
+        None,
+    )?;
+    let changed: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
+    expected_chain["enabled"] = Value::from(false);
+    expected_chain["rules"][preset_index]["name"] = Value::from("renamed-preset");
+    expected_chain["rules"][preset_index]["target"] = Value::from("Block");
+    assert_eq!(changed["chain_proxy"], expected_chain);
 
     harness.set_stage("removing default route and its referenced chain");
     run_menu(&expect_script, &ping_rust, "set_direct", None, None)?;
