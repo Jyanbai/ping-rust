@@ -650,6 +650,8 @@ class DispatchCollectTest(unittest.TestCase):
         tree.mkdir(parents=True)
         git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.test"]
         subprocess.run(["git", "init", "-q", str(tree)], check=True)
+        for key, value in (("maintenance.auto", "false"), ("gc.auto", "0")):
+            subprocess.run(["git", "-C", str(tree), "config", "--local", key, value], check=True)
         (tree / "README.md").write_text("base\n")
         # 目标分支里原本就有同一地址（如旧的默认基址），模型没动它时不能算泄露。
         (tree / "old-guide.md").write_text(f"旧默认：{BASE_URL}\n主机 CPA.INVALID\n")
@@ -768,6 +770,21 @@ class DispatchCollectTest(unittest.TestCase):
         subprocess.run([*git, "-C", str(self.tree), "commit", "-q", "-m", "target"], check=True)
         subprocess.run(["rm", "-rf", str(self.work / "pristine.git")], check=True)
         subprocess.run(["cp", "-a", str(self.tree / ".git"), str(self.work / "pristine.git")], check=True)
+
+    def test_pristine_git_snapshots_keep_automatic_maintenance_disabled(self):
+        for snapshot in ("base", "target"):
+            if snapshot == "target":
+                (self.tree / "README.md").write_text("target\n")
+                self._commit_on_target()
+            for key, expected in (("maintenance.auto", "false"), ("gc.auto", "0")):
+                with self.subTest(snapshot=snapshot, key=key):
+                    result = subprocess.run(
+                        ["git", "--git-dir", str(self.work / "pristine.git"),
+                         "config", "--local", "--get", key],
+                        text=True, capture_output=True,
+                    )
+                    self.assertEqual(result.stdout.strip(), expected, result.stderr)
+                    self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_key_in_special_filenames_is_rejected(self):
         # 这些文件名曾被 git cat-file 的 ":" + path 解析成索引阶段；必须按 blob ID 读取。

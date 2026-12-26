@@ -1,14 +1,15 @@
 use std::{
-    fs,
+    fs::{self, File},
     io::{self, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
     path::Path,
     process::{Child, Command, Stdio},
+    sync::Mutex,
     thread,
     time::{Duration, Instant},
 };
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use rcgen::{generate_simple_self_signed, CertifiedKey};
 
 #[path = "support/shoes_e2e.rs"]
@@ -19,6 +20,8 @@ const PAYLOAD: &[u8] = b"ping-rust-quic-udp-probe";
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const NO_REPLY_TIMEOUT: Duration = Duration::from_secs(2);
 const QUIET_WINDOW: Duration = Duration::from_millis(300);
+const MAX_STARTUP_RETRIES: usize = 3;
+static ROUTE_LOCK: Mutex<()> = Mutex::new(());
 
 struct Shoes(Child);
 
@@ -52,16 +55,10 @@ impl Route {
     }
 }
 
-fn socks_udp_associate(shoes: &mut Shoes, address: SocketAddr) -> Result<(TcpStream, SocketAddr)> {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut control = loop {
-        ensure!(shoes.0.try_wait()?.is_none(), "shoes exited during startup");
-        match TcpStream::connect_timeout(&address, Duration::from_millis(100)) {
-            Ok(stream) => break stream,
-            Err(error) if Instant::now() >= deadline => return Err(error.into()),
-            Err(_) => thread::sleep(Duration::from_millis(25)),
-        }
-    };
+fn socks_udp_associate(
+    mut control: TcpStream,
+    address: SocketAddr,
+) -> Result<(TcpStream, SocketAddr)> {
     control.set_read_timeout(Some(IO_TIMEOUT))?;
     control.set_write_timeout(Some(IO_TIMEOUT))?;
     control.write_all(&[5, 1, 0])?;
@@ -119,7 +116,40 @@ fn reserve_tcp_and_udp() -> io::Result<(TcpListener, UdpSocket)> {
     ))
 }
 
-fn run_route(binary: &Path, protocol: &str, route: Route) -> Result<()> {
+enum RouteOutcome {
+    ProbePassed,
+    StartupExit(String),
+}
+
+fn retry_startup_port_conflicts(
+    mut attempt: impl FnMut(&File) -> Result<RouteOutcome>,
+) -> Result<()> {
+    let mut retries_left = MAX_STARTUP_RETRIES;
+    loop {
+        let log = tempfile::NamedTempFile::new()?;
+        let (error, startup_exit) = match attempt(log.as_file()) {
+            Ok(RouteOutcome::ProbePassed) => return Ok(()),
+            Ok(RouteOutcome::StartupExit(status)) => {
+                (anyhow!("shoes exited during startup: {status}"), true)
+            }
+            Err(error) => (error, false),
+        };
+        let output = match fs::read(log.path()) {
+            Ok(output) => output,
+            Err(log_error) => {
+                return Err(error.context(format!("could not read shoes output: {log_error}")));
+            }
+        };
+        let output = String::from_utf8_lossy(&output);
+        if startup_exit && retries_left > 0 && output.contains("Address in use") {
+            retries_left -= 1;
+            continue;
+        }
+        return Err(error.context(format!("shoes output:\n{output}")));
+    }
+}
+
+fn run_route(binary: &Path, protocol: &str, route: Route, log: &File) -> Result<RouteOutcome> {
     let direct = UdpSocket::bind(LOOPBACK)?;
     let exit = UdpSocket::bind(LOOPBACK)?;
     let sender = UdpSocket::bind(LOOPBACK)?;
@@ -195,19 +225,45 @@ fn run_route(binary: &Path, protocol: &str, route: Route) -> Result<()> {
 "#
         ),
     )?;
+    let mut command = Command::new(binary);
+    command
+        .arg(config_path)
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log.try_clone()?);
     drop((
         quic_reservation,
         shadowsocks_reservation,
         socks_exit_reservation,
         client_reservation,
     ));
-    let mut shoes = Shoes(
-        Command::new(binary)
-            .arg(config_path)
-            .stdin(Stdio::null())
-            .spawn()?,
-    );
-    let (_control, relay) = socks_udp_associate(&mut shoes, client_addr)?;
+    let mut shoes = Shoes(command.spawn()?);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let control = loop {
+        if let Some(status) = shoes.0.try_wait()? {
+            return Ok(RouteOutcome::StartupExit(status.to_string()));
+        }
+        match TcpStream::connect_timeout(&client_addr, Duration::from_millis(100)) {
+            Ok(stream) => break stream,
+            Err(error) if Instant::now() >= deadline => return Err(error.into()),
+            Err(_) => thread::sleep(Duration::from_millis(25)),
+        }
+    };
+    let association = socks_udp_associate(control, client_addr);
+    let timed_out = association.as_ref().err().is_some_and(|error| {
+        error.downcast_ref::<io::Error>().is_some_and(|error| {
+            matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            )
+        })
+    });
+    if !timed_out {
+        if let Some(status) = shoes.0.try_wait()? {
+            return Ok(RouteOutcome::StartupExit(status.to_string()));
+        }
+    }
+    let (_control, relay) = association?;
     let mut packet = vec![0, 0, 0, 1];
     packet.extend_from_slice(&destination.ip().octets());
     packet.extend_from_slice(&destination.port().to_be_bytes());
@@ -246,20 +302,22 @@ fn run_route(binary: &Path, protocol: &str, route: Route) -> Result<()> {
         shoes.0.try_wait()?.is_none(),
         "shoes exited during the probe"
     );
-    Ok(())
+    Ok(RouteOutcome::ProbePassed)
 }
 
 fn check_routes(test: &str, protocol: &str) -> Result<()> {
     let Some(binary) = shoes_e2e::shoes_binary(test, &[shoes_e2e::SHOES_E2E_BIN]) else {
         return Ok(());
     };
+    let _guard = ROUTE_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     for route in [
         Route::Direct,
         Route::Shadowsocks,
         Route::Block,
         Route::SocksWithoutUdp,
     ] {
-        run_route(&binary, protocol, route).with_context(|| format!("{protocol} {route:?}"))?;
+        retry_startup_port_conflicts(|log| run_route(&binary, protocol, route, log))
+            .with_context(|| format!("{protocol} {route:?}"))?;
     }
     Ok(())
 }
@@ -272,4 +330,56 @@ fn hysteria2_udp_obeys_chain_rules() -> Result<()> {
 #[test]
 fn tuic_udp_obeys_chain_rules() -> Result<()> {
     check_routes("tuic_udp_obeys_chain_rules", "tuic")
+}
+
+#[test]
+fn retries_startup_port_conflicts_up_to_three_times() -> Result<()> {
+    for recovers in [true, false] {
+        let mut attempts = 0;
+        let result = retry_startup_port_conflicts(|mut log| {
+            attempts += 1;
+            if recovers && attempts == 4 {
+                return Ok(RouteOutcome::ProbePassed);
+            }
+            writeln!(log, "Address in use (os error 98), attempt {attempts}")?;
+            Ok(RouteOutcome::StartupExit("exit status: 1".into()))
+        });
+        assert_eq!(attempts, 4);
+        if recovers {
+            result?;
+        } else {
+            let error = result.unwrap_err();
+            assert!(format!("{error:#}").contains("Address in use (os error 98), attempt 4"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn does_not_retry_other_startup_errors_or_probe_failures() {
+    for (output, outcome) in [
+        (
+            "invalid shoes config",
+            Ok(RouteOutcome::StartupExit("exit status: 1".into())),
+        ),
+        (
+            "Address in use (os error 98)",
+            Err(io::Error::new(io::ErrorKind::TimedOut, "startup timed out").into()),
+        ),
+        (
+            "Address in use (os error 98)",
+            Err(anyhow!("shoes exited during the probe")),
+        ),
+    ] {
+        let mut attempts = 0;
+        let mut outcome = Some(outcome);
+        let error = retry_startup_port_conflicts(|mut log| {
+            attempts += 1;
+            writeln!(log, "{output}")?;
+            outcome.take().expect("unexpected retry")
+        })
+        .unwrap_err();
+        assert_eq!(attempts, 1);
+        assert!(format!("{error:#}").contains(output));
+    }
 }
