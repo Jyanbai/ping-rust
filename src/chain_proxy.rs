@@ -291,10 +291,10 @@ pub fn parse_share_uri(input: &str) -> Result<ChainNode> {
         .map(|(scheme, _)| scheme.to_ascii_lowercase())
         .context("分享链接必须包含 ://")?;
     match scheme.as_str() {
-        "hy2" | "hysteria2" => bail!("当前 shoes 内核不支持将 Hysteria2 作为链式代理出口"),
-        "tuic" => bail!("当前 shoes 内核不支持将 TUIC 作为链式代理出口"),
+        "hy2" | "hysteria2" => bail!("ping-rust 目前不支持将 Hysteria2 作为链式代理出口"),
+        "tuic" => bail!("ping-rust 目前不支持将 TUIC 作为链式代理出口"),
         "wireguard" | "wg" | "warp" => {
-            bail!("当前 shoes 内核不支持将 WireGuard/WARP 作为链式代理出口")
+            bail!("ping-rust 目前不支持将 WireGuard/WARP 作为链式代理出口")
         }
         "socks" | "socks5" => parse_url_proxy(input, ProxyKind::Socks),
         "http" => parse_url_proxy(input, ProxyKind::Http),
