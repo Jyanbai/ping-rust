@@ -12,7 +12,9 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{self, Read, Write},
-    net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
+    net::{
+        IpAddr, Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket,
+    },
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -28,6 +30,7 @@ const CONFIG_DIR: &str = "/etc/shoes";
 const UNIT_PATH: &str = "/etc/systemd/system/shoes.service";
 const INSTALLED_SHOES: &str = "/usr/local/bin/shoes";
 const ORIGIN_BODY: &str = "ping-rust-production-chain";
+const QUIC_UDP_TIMEOUT: Duration = Duration::from_secs(5);
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -404,11 +407,11 @@ fn configure_namespace(
     )
 }
 
-fn write_upstream(path: &Path, port: u16, password: &str) -> io::Result<()> {
+fn write_upstream(path: &Path, port: u16, password: &str, udp_enabled: bool) -> io::Result<()> {
     fs::write(
         path,
         format!(
-            "- address: 0.0.0.0:{port}\n  protocol:\n    type: shadowsocks\n    cipher: aes-128-gcm\n    password: {password}\n    udp_enabled: false\n  rules:\n    - allow-all-direct\n"
+            "- address: 0.0.0.0:{port}\n  protocol:\n    type: shadowsocks\n    cipher: aes-128-gcm\n    password: {password}\n    udp_enabled: {udp_enabled}\n  rules:\n    - allow-all-direct\n"
         ),
     )
 }
@@ -893,6 +896,251 @@ fn assert_quic_chain_state(enabled: bool) -> TestResult {
     Ok(())
 }
 
+struct QuicProbeProcess(Child);
+
+impl QuicProbeProcess {
+    fn start(command: &mut Command) -> io::Result<Self> {
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(Self)
+    }
+}
+
+impl Drop for QuicProbeProcess {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn reserve_socks_address() -> io::Result<(TcpListener, UdpSocket)> {
+    for _ in 0..16 {
+        let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        match UdpSocket::bind(tcp.local_addr()?) {
+            Ok(udp) => return Ok((tcp, udp)),
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::other("could not reserve a TCP/UDP SOCKS5 port"))
+}
+
+fn write_quic_client(
+    config: &mut File,
+    address: SocketAddr,
+    protocol: &str,
+    credential_key: &str,
+) -> TestResult {
+    let state: Value = serde_json::from_slice(&fs::read(
+        Path::new(CONFIG_DIR).join("ping-rust-state.json"),
+    )?)?;
+    let name = format!("chain-{protocol}");
+    let profile = state["profiles"]
+        .as_array()
+        .and_then(|profiles| {
+            profiles
+                .iter()
+                .find(|profile| profile["name"].as_str() == Some(name.as_str()))
+        })
+        .ok_or("missing managed QUIC profile")?;
+    let port = profile["port"]
+        .as_u64()
+        .ok_or("missing managed QUIC port")?;
+    let credentials = &profile["credentials"][credential_key];
+    let field = |key: &str| {
+        credentials[key]
+            .as_str()
+            .ok_or("missing managed QUIC credential")
+    };
+    let mut outbound = serde_json::json!({
+        "type": protocol,
+        "password": field("password")?,
+        "udp_enabled": true,
+    });
+    if protocol == "tuic" {
+        outbound["uuid"] = Value::from(field("user_id")?);
+    }
+    let client = serde_json::json!([{
+        "address": address.to_string(),
+        "protocol": {"type": "socks", "udp_enabled": true},
+        "rules": [{
+            "masks": "0.0.0.0/0",
+            "action": "allow",
+            "client_chain": {
+                "address": format!("127.0.0.1:{port}"),
+                "quic_settings": {
+                    "verify": false,
+                    "sni_hostname": field("server_name")?,
+                    "alpn_protocols": ["h3"],
+                },
+                "protocol": outbound,
+            },
+        }],
+    }]);
+    config.write_all(serde_saphyr::to_string(&client)?.as_bytes())?;
+    Ok(())
+}
+
+fn socks_udp_associate(
+    client: &mut QuicProbeProcess,
+    address: SocketAddr,
+) -> TestResult<(TcpStream, SocketAddr)> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut control = loop {
+        if let Some(status) = client.0.try_wait()? {
+            return Err(format!("QUIC probe client exited during startup: {status}").into());
+        }
+        match TcpStream::connect_timeout(&address, Duration::from_millis(100)) {
+            Ok(stream) => break stream,
+            Err(error) if Instant::now() >= deadline => return Err(error.into()),
+            Err(_) => thread::sleep(Duration::from_millis(25)),
+        }
+    };
+    control.set_read_timeout(Some(QUIC_UDP_TIMEOUT))?;
+    control.set_write_timeout(Some(QUIC_UDP_TIMEOUT))?;
+    control.write_all(&[5, 1, 0])?;
+    let mut greeting = [0; 2];
+    control.read_exact(&mut greeting)?;
+    if greeting != [5, 0] {
+        return Err("QUIC probe SOCKS5 handshake failed".into());
+    }
+    control.write_all(&[5, 3, 0, 1, 0, 0, 0, 0, 0, 0])?;
+    let mut response = [0; 10];
+    control.read_exact(&mut response)?;
+    if response[..4] != [5, 0, 0, 1] {
+        return Err("QUIC probe SOCKS5 UDP ASSOCIATE did not return an IPv4 relay".into());
+    }
+    let ip = Ipv4Addr::new(response[4], response[5], response[6], response[7]);
+    let ip = if ip.is_unspecified() {
+        address.ip()
+    } else {
+        ip.into()
+    };
+    let port = u16::from_be_bytes([response[8], response[9]]);
+    Ok((control, SocketAddr::new(ip, port)))
+}
+
+struct QuicUdpEcho {
+    socket: UdpSocket,
+    address: SocketAddrV4,
+}
+
+impl QuicUdpEcho {
+    fn bind(ip: Ipv4Addr) -> io::Result<Self> {
+        let socket = UdpSocket::bind((ip, 0))?;
+        socket.set_write_timeout(Some(QUIC_UDP_TIMEOUT))?;
+        let address = SocketAddrV4::new(ip, socket.local_addr()?.port());
+        Ok(Self { socket, address })
+    }
+
+    fn receive_probe(&self, payload: &[u8]) -> io::Result<Option<SocketAddr>> {
+        let deadline = Instant::now() + QUIC_UDP_TIMEOUT;
+        let mut buffer = [0; 512];
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            self.socket.set_read_timeout(Some(remaining))?;
+            match self.socket.recv_from(&mut buffer) {
+                Ok((length, peer)) if &buffer[..length] == payload => return Ok(Some(peer)),
+                Ok(_) => continue,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    break
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(None)
+    }
+
+    fn probe(
+        &self,
+        shoes: &Path,
+        work_dir: &Path,
+        phase: &str,
+        expected_peer: Option<Ipv4Addr>,
+    ) -> TestResult {
+        for (protocol, credential_key) in [("hysteria2", "Hysteria2"), ("tuic", "Tuic")] {
+            self.probe_profile(
+                shoes,
+                work_dir,
+                phase,
+                expected_peer,
+                protocol,
+                credential_key,
+            )
+            .map_err(|error| format!("{phase} {protocol} UDP probe: {error}"))?;
+        }
+        Ok(())
+    }
+
+    fn probe_profile(
+        &self,
+        shoes: &Path,
+        work_dir: &Path,
+        phase: &str,
+        expected_peer: Option<Ipv4Addr>,
+        protocol: &str,
+        credential_key: &str,
+    ) -> TestResult {
+        let reservations = reserve_socks_address()?;
+        let address = reservations.0.local_addr()?;
+        let mut config = tempfile::Builder::new()
+            .suffix(".yaml")
+            .tempfile_in(work_dir)?;
+        write_quic_client(config.as_file_mut(), address, protocol, credential_key)?;
+        drop(reservations);
+        let mut client = QuicProbeProcess::start(Command::new(shoes).arg(config.path()))?;
+        let (_control, relay) = socks_udp_associate(&mut client, address)?;
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        sender.set_read_timeout(Some(QUIC_UDP_TIMEOUT))?;
+        sender.set_write_timeout(Some(QUIC_UDP_TIMEOUT))?;
+        let payload = format!("ping-rust-quic-udp-{phase}-{protocol}");
+        let payload = payload.as_bytes();
+        let mut packet = vec![0, 0, 0, 1];
+        packet.extend_from_slice(&self.address.ip().octets());
+        packet.extend_from_slice(&self.address.port().to_be_bytes());
+        packet.extend_from_slice(payload);
+        sender.send_to(&packet, relay)?;
+
+        let peer = self.receive_probe(payload)?;
+        if let Some(expected) = expected_peer {
+            let peer = peer.ok_or("UDP echo did not receive the probe before its deadline")?;
+            if peer.ip() != expected {
+                return Err(format!("UDP echo peer was {}, expected {expected}", peer.ip()).into());
+            }
+            self.socket.send_to(payload, peer)?;
+            let mut reply = [0; 512];
+            let (length, peer) = sender
+                .recv_from(&mut reply)
+                .map_err(|error| format!("waiting for the SOCKS5 UDP echo reply: {error}"))?;
+            if peer != relay
+                || !reply[..length].starts_with(&[0, 0, 0, 1])
+                || reply.get(10..length) != Some(payload)
+            {
+                return Err("invalid SOCKS5 UDP echo reply".into());
+            }
+        } else if let Some(peer) = peer {
+            return Err(
+                format!("UDP echo received traffic from {peer} with its exit offline").into(),
+            );
+        }
+        if let Some(status) = client.0.try_wait()? {
+            return Err(format!("QUIC probe client exited: {status}").into());
+        }
+        Ok(())
+    }
+}
+
 fn quiet_cli(command: &mut Command, label: &str) -> TestResult {
     run_status(
         command
@@ -1009,11 +1257,39 @@ fn run_quic_coexistence(
     harness: &mut Harness,
     expect_script: &Path,
     ping_rust: &Path,
-    upstream_uri: &str,
+    shoes: &Path,
     server_port: u16,
 ) -> TestResult {
     let previous_rollbacks = restore_rollback_dirs()?;
     let result = (|| {
+        harness.set_stage("starting an isolated UDP chain exit and echo origin");
+        let suffix = format!("{:05}", std::process::id() % 100_000);
+        let namespace = format!("pr-chain-udp-{suffix}");
+        configure_namespace(
+            harness,
+            &namespace,
+            &format!("pru{suffix}"),
+            &format!("pcu{suffix}"),
+            3,
+        )?;
+        let origin_ip = Ipv4Addr::new(10, 231, 3, 1);
+        let exit_ip = Ipv4Addr::new(10, 231, 3, 2);
+        let echo = QuicUdpEcho::bind(origin_ip)?;
+        let upstream_port = reserve_ports(1)?[0];
+        let upstream_config = harness.path("upstream-udp.yaml");
+        let password = "chain-udp-test-password";
+        write_upstream(&upstream_config, upstream_port, password, true)?;
+        validate_shoes(shoes, &upstream_config)?;
+        let upstream = QuicProbeProcess::start(
+            Command::new("ip")
+                .args(["netns", "exec", &namespace])
+                .arg(shoes)
+                .arg(&upstream_config),
+        )?;
+        wait_for_port(SocketAddr::from((exit_ip, upstream_port)))?;
+        let encoded = STANDARD.encode(format!("aes-128-gcm:{password}"));
+        let upstream_uri = format!("ss://{encoded}@{exit_ip}:{upstream_port}#namespace-udp");
+
         harness.set_stage("adding Hysteria2 and TUIC and enabling chain proxy");
         for (protocol, name) in [("hysteria2", "chain-hysteria2"), ("tuic", "chain-tuic")] {
             quiet_cli(
@@ -1030,7 +1306,7 @@ fn run_quic_coexistence(
                 &format!("add managed {protocol} profile"),
             )?;
         }
-        run_menu(expect_script, ping_rust, "add", Some(upstream_uri), None)?;
+        run_menu(expect_script, ping_rust, "add", Some(&upstream_uri), None)?;
         run_menu(expect_script, ping_rust, "select", Some("1"), None)?;
         run_menu(expect_script, ping_rust, "enable", None, None)?;
         assert_quic_chain_state(true)?;
@@ -1038,8 +1314,10 @@ fn run_quic_coexistence(
             &["is-active", "--quiet", "shoes.service"],
             "check QUIC chain service",
         )?;
+        harness.set_stage("verifying Hysteria2 and TUIC UDP through the enabled chain exit");
+        echo.probe(shoes, harness.work_dir.path(), "enabled", Some(exit_ip))?;
 
-        harness.set_stage("backing up, disabling and restoring QUIC chain proxy");
+        harness.set_stage("backing up and disabling QUIC chain proxy");
         let archive = harness.path("quic-chain.tar.gz");
         let backed_up = config_snapshot()?;
         quiet_cli(
@@ -1052,6 +1330,10 @@ fn run_quic_coexistence(
         if disabled.get(Path::new("config.yaml")) == backed_up.get(Path::new("config.yaml")) {
             return Err("disabling chain proxy did not change config.yaml".into());
         }
+        harness.set_stage("verifying Hysteria2 and TUIC UDP goes direct with the chain disabled");
+        echo.probe(shoes, harness.work_dir.path(), "disabled", Some(origin_ip))?;
+
+        harness.set_stage("restoring the QUIC chain backup");
         quiet_cli(
             Command::new(ping_rust).arg("restore").arg(&archive),
             "restore QUIC chain proxy",
@@ -1063,6 +1345,17 @@ fn run_quic_coexistence(
         systemctl(
             &["is-active", "--quiet", "shoes.service"],
             "check restored QUIC chain service",
+        )?;
+        harness.set_stage("verifying Hysteria2 and TUIC UDP through the restored chain exit");
+        echo.probe(shoes, harness.work_dir.path(), "restored", Some(exit_ip))?;
+
+        harness.set_stage("verifying no QUIC UDP direct fallback with the restored exit offline");
+        drop(upstream);
+        echo.probe(
+            shoes,
+            harness.work_dir.path(),
+            "restored-exit-offline",
+            None,
         )?;
         run_menu(expect_script, ping_rust, "disable", None, None)?;
 
@@ -1130,8 +1423,18 @@ fn run_acceptance(harness: &mut Harness) -> TestResult {
 
     let upstream_one = harness.path("upstream-one.yaml");
     let upstream_two = harness.path("upstream-two.yaml");
-    write_upstream(&upstream_one, *upstream_one_port, "chain-one-password")?;
-    write_upstream(&upstream_two, *upstream_two_port, "chain-two-password")?;
+    write_upstream(
+        &upstream_one,
+        *upstream_one_port,
+        "chain-one-password",
+        false,
+    )?;
+    write_upstream(
+        &upstream_two,
+        *upstream_two_port,
+        "chain-two-password",
+        false,
+    )?;
     validate_shoes(&shoes, &upstream_one)?;
     validate_shoes(&shoes, &upstream_two)?;
     harness.spawn_logged(
@@ -1430,7 +1733,7 @@ fn run_acceptance(harness: &mut Harness) -> TestResult {
         &["is-active", "--quiet", "shoes.service"],
         "final active service check",
     )?;
-    run_quic_coexistence(harness, &expect_script, &ping_rust, &uri_two, *server_port)
+    run_quic_coexistence(harness, &expect_script, &ping_rust, &shoes, *server_port)
 }
 
 #[test]
