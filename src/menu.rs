@@ -572,10 +572,8 @@ async fn recommend_sni(mode: crate::sni::Mode) -> Result<Option<String>> {
     let choose_source = |redraw| {
         if redraw {
             input::clear_screen()?;
-            select_numbered("检测与推荐 SNI：选择候选来源", &sources)
-        } else {
-            read_numbered_selection(sources.len())
         }
+        select_numbered("检测与推荐 SNI：选择候选来源", &sources)
     };
     recommend_sni_with(choose_source, |source| async move {
         let candidates = match source {
@@ -599,7 +597,10 @@ async fn recommend_sni(mode: crate::sni::Mode) -> Result<Option<String>> {
                 )?;
                 sni::import(std::path::Path::new(&path), subnet, mode)?
             }
-            _ => sni::scan(false, mode).await?,
+            _ => match sni::scan(false, mode).await? {
+                Some(candidates) => candidates,
+                None => return Ok(None),
+            },
         };
         let reports = sni::check(candidates).await;
         sni::print_reports(&reports);
@@ -807,6 +808,12 @@ async fn change_profile_menu(profile: &config::ManagedProfile) -> Result<()> {
     let actions = change_actions(profile);
     let action_labels = actions.iter().map(|(_, label)| *label).collect::<Vec<_>>();
     input::clear_screen()?;
+    println!(
+        "当前节点：{}（{}，端口：{}）",
+        profile.name,
+        profile.protocol_name(),
+        profile.port
+    );
     let Some(action_index) = select_numbered("选择更改项目", &action_labels)? else {
         return Ok(());
     };

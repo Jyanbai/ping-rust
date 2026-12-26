@@ -88,7 +88,7 @@ pub(super) async fn vps_ipv4() -> Result<Ipv4Addr> {
     bail!("未检测到 VPS IPv4，请检查 IPv4 出站网络；仅 IPv6 的 VPS 不支持扫描，请使用默认名单、输入域名或导入其他 IPv4 网段的 CSV")
 }
 
-pub(super) async fn run(yes: bool, mode: Mode) -> Result<Vec<Candidate>> {
+pub(super) async fn run(yes: bool, mode: Mode) -> Result<Option<Vec<Candidate>>> {
     eprintln!("{WARNING}");
     if !authorize(io::stdin().is_terminal(), yes, || {
         crate::menu::input::validated_text(
@@ -102,7 +102,7 @@ pub(super) async fn run(yes: bool, mode: Mode) -> Result<Vec<Candidate>> {
             },
         )
     })? {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let (name, expected) = asset()?;
     let ip = vps_ipv4().await?;
@@ -174,5 +174,5 @@ pub(super) async fn run(yes: bool, mode: Mode) -> Result<Vec<Candidate>> {
     .await
     .context("RealiTLScanner 整体超时（5 分钟），已停止临时进程；请改用本地扫描 CSV");
     progress.finish_and_clear();
-    result?
+    result?.map(Some)
 }

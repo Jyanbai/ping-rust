@@ -132,6 +132,94 @@ fn check_menu_qr_width(directory: &Path, original: &BTreeMap<std::path::PathBuf,
     );
 }
 
+fn menu_redraw_profile_count(state: &Value) -> usize {
+    state["profiles"].as_array().unwrap().len()
+        + ["xhttp_profiles", "sudoku_profiles"]
+            .iter()
+            .filter_map(|field| state[*field].as_array())
+            .map(Vec::len)
+            .sum::<usize>()
+}
+
+#[test]
+fn menu_redraw_profile_count_includes_protocol_extensions() {
+    let mut state = serde_json::json!({ "profiles": [{}, {}] });
+    assert_eq!(menu_redraw_profile_count(&state), 2);
+    state["xhttp_profiles"] = serde_json::json!([{}]);
+    state["sudoku_profiles"] = serde_json::json!([{}, {}]);
+    assert_eq!(menu_redraw_profile_count(&state), 5);
+}
+
+fn check_menu_redraw(directory: &Path, original: &BTreeMap<std::path::PathBuf, Vec<u8>>) {
+    let state_path = directory.join("ping-rust-state.json");
+    let config_path = directory.join("config.yaml");
+    let mut state: Value = serde_json::from_slice(&original[&state_path]).unwrap();
+    let first = state["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|profile| profile["credentials"]["Socks5"]["listen"]["address"] == "0.0.0.0")
+        .expect("请预置一个监听 0.0.0.0 的 SOCKS5 测试节点");
+    let first_name = first["name"].as_str().unwrap().to_owned();
+    let first_port = first["port"].as_u64().unwrap();
+    let mut servers: Vec<Value> =
+        serde_saphyr::from_str(std::str::from_utf8(&original[&config_path]).unwrap()).unwrap();
+    let second_port = (25465..=65535)
+        .find(|port| {
+            let suffix = format!(":{port}");
+            !servers.iter().any(|server| {
+                server["address"]
+                    .as_str()
+                    .is_some_and(|address| address.ends_with(&suffix))
+            })
+        })
+        .expect("查找未受管的 SOCKS5 测试端口");
+    let second_name = "menu-redraw-second-socks5";
+    let mut second = first.clone();
+    second["id"] = Value::from(uuid::Uuid::new_v4().to_string());
+    second["name"] = Value::from(second_name);
+    second["port"] = Value::from(second_port);
+    state["profiles"].as_array_mut().unwrap().push(second);
+
+    let mut server = servers
+        .iter()
+        .find(|server| server["address"] == format!("0.0.0.0:{first_port}"))
+        .expect("查找 SOCKS5 聚合配置")
+        .clone();
+    server["address"] = Value::from(format!("0.0.0.0:{second_port}"));
+    let mut profile_file = tempfile::Builder::new()
+        .prefix(&format!("SOCKS5-{second_port}.yaml"))
+        .rand_bytes(0)
+        .tempfile_in(directory.join("profiles"))
+        .unwrap();
+    serde_json::to_writer(profile_file.as_file_mut(), &server).unwrap();
+    servers.push(server);
+    let _restore = RestoreFiles([
+        (&state_path, &original[&state_path]),
+        (&config_path, &original[&config_path]),
+    ]);
+    fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+    fs::write(&config_path, serde_json::to_vec(&servers).unwrap()).unwrap();
+    let before = snapshot(directory);
+    let redraw = Command::new("expect")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/menu_redraw.exp"))
+        .arg(env!("CARGO_BIN_EXE_ping-rust"))
+        .arg(menu_redraw_profile_count(&state).to_string())
+        .arg(first_name)
+        .arg(first_port.to_string())
+        .arg(second_name)
+        .arg(second_port.to_string())
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("运行子菜单清屏终端回归");
+    assert!(
+        redraw.status.success(),
+        "子菜单清屏回归失败：{}",
+        String::from_utf8_lossy(&redraw.stderr)
+    );
+    assert!(snapshot(directory) == before, "清屏回归改动了受管文件");
+}
+
 #[test]
 fn menu_input_returns_retries_defaults_to_no_and_handles_eof() {
     if std::env::var("PING_RUST_MENU_E2E").as_deref() != Ok("1") {
@@ -162,19 +250,8 @@ fn menu_input_returns_retries_defaults_to_no_and_handles_eof() {
     .unwrap();
     let profiles = state["profiles"].as_array().expect("受管 profiles");
     assert!(!profiles.is_empty(), "请预置至少一个测试节点");
-    let redraw = Command::new("expect")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/menu_redraw.exp"))
-        .arg(env!("CARGO_BIN_EXE_ping-rust"))
-        .arg(profiles.len().to_string())
-        .env("NO_COLOR", "1")
-        .output()
-        .expect("运行子菜单清屏终端回归");
-    assert!(
-        redraw.status.success(),
-        "子菜单清屏回归失败：{}",
-        String::from_utf8_lossy(&redraw.stderr)
-    );
-    assert!(snapshot(directory) == before, "清屏回归改动了受管文件");
+    check_menu_redraw(directory, &before);
+    assert!(snapshot(directory) == before, "清屏测试文件未完整恢复");
     let output = Command::new("expect")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/menu_input.exp"))
         .arg(env!("CARGO_BIN_EXE_ping-rust"))

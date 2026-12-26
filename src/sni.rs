@@ -379,13 +379,13 @@ pub(crate) async fn run(command: Command) -> Result<()> {
             }
             candidates
         }
-        Command::Scan { yes, protocol } => scan(yes, protocol).await?,
+        Command::Scan { yes, protocol } => scan(yes, protocol).await?.unwrap_or_default(),
     };
     print_reports(&check(candidates).await);
     Ok(())
 }
 
-pub(crate) async fn scan(yes: bool, mode: Mode) -> Result<Vec<Candidate>> {
+pub(crate) async fn scan(yes: bool, mode: Mode) -> Result<Option<Vec<Candidate>>> {
     scan::run(yes, mode).await
 }
 
