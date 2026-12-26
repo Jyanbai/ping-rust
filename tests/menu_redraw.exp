@@ -1,0 +1,247 @@
+#!/usr/bin/expect -f
+
+set timeout 15
+log_user 0
+set binary [lindex $argv 0]
+set profiles [lindex $argv 1]
+set port 25464
+set clear "\x1b\[2J"
+set main {------------- ping-rust v}
+set chain {------------- Chain Proxy 2\.0}
+set nodes {节点管理:}
+set share {粘贴分享链接（输入 0 返回）：}
+set pause {按回车返回主菜单\.\.\.}
+
+proc fail {stage} {
+    puts stderr "子菜单清屏回归：$stage"
+    exit 1
+}
+
+proc read_until {pattern} {
+    expect {
+        -re $pattern { return $expect_out(buffer) }
+        timeout { fail "等待 $pattern 超时" }
+        eof { fail "等待 $pattern 时提前退出" }
+    }
+}
+
+proc choose {value} { send -- "$value\r" }
+proc prompt {max} { read_until [format {请选择 \[0-%s\]: } $max] }
+
+proc redrawn {title max} {
+    global clear
+    set output [read_until $title]
+    if {[string first $clear $output] < 0} { fail "$title 前未清屏" }
+    if {[string first {按回车返回} $output] >= 0} { fail "$title 返回时不应暂停" }
+    prompt $max
+}
+
+proc without_clear {pattern} {
+    global clear
+    if {[string first $clear [read_until $pattern]] >= 0} {
+        fail "等待 $pattern 时不应清屏"
+    }
+}
+
+proc wait_for_enter {} {
+    global clear timeout
+    set previous_timeout $timeout
+    set timeout 1
+    expect {
+        -exact $clear { fail "按回车前就清除了结果" }
+        eof { fail "按回车前提前退出" }
+        timeout {}
+    }
+    set timeout $previous_timeout
+    choose ""
+}
+
+proc result_page {message} {
+    global main pause
+    without_clear $message
+    without_clear $pause
+    wait_for_enter
+    redrawn $main 10
+}
+
+spawn $binary
+redrawn $main 10
+choose 8
+read_until $chain
+prompt 8
+choose 1
+read_until $nodes
+prompt 7
+choose 99
+without_clear {无效序号！\r?\n请选择 \[0-7\]: }
+for {set attempt 0} {$attempt < 3} {incr attempt} {
+    choose 1
+    read_until $share
+    if {$attempt == 0} {
+        choose invalid-link
+        without_clear [format {错误！[^\r\n]+\r?\n%s} $share]
+    }
+    choose 0
+    redrawn $nodes 7
+}
+choose 0
+redrawn $chain 8
+foreach {choice title max input} {
+    2 {Pool 管理：} 4 {Pool 名称}
+    3 {Chain 管理：} 8 {Chain 名称}
+    4 {路由规则：} 9 {规则名称}
+} {
+    choose $choice
+    read_until $title
+    prompt $max
+    choose 1
+    read_until $input
+    choose 0
+    redrawn $title $max
+    choose 0
+    redrawn $chain 8
+}
+choose 7
+read_until {测试:}
+prompt 3
+choose 0
+redrawn $chain 8
+choose 8
+result_page {默认路由：UDP-over-TCP}
+
+choose 2
+if {$profiles > 1} {
+    read_until {请选择配置:}
+    prompt $profiles
+    choose 1
+}
+read_until {选择更改项目:}
+prompt {[0-9]+}
+choose 2
+read_until {新配置名称}
+choose 0
+redrawn {选择更改项目:} {[0-9]+}
+choose 0
+if {$profiles > 1} {
+    redrawn {请选择配置:} $profiles
+    choose 0
+}
+redrawn $main 10
+
+choose 1
+read_until {选择协议:}
+prompt 16
+choose 7
+read_until {AnyTLS 外层安全模式:}
+prompt 2
+choose 1
+read_until {请输入端口}
+choose 0
+redrawn {AnyTLS 外层安全模式:} 2
+choose 0
+redrawn {选择协议:} 16
+choose 3
+read_until {Shadowsocks 模式:}
+prompt 2
+choose 2
+read_until {请输入端口}
+choose $port
+prompt 3
+choose 0
+redrawn {Shadowsocks 模式:} 2
+choose 0
+redrawn {选择协议:} 16
+choose 5
+read_until {请输入端口}
+choose $port
+read_until {VLESS Encryption 外观:}
+prompt 3
+choose 1
+read_until {VLESS Encryption 认证:}
+prompt 2
+choose 1
+read_until {开启 Vision？}
+choose ""
+read_until {启用 Sudoku 外观？}
+choose 0
+if {[string first $clear [read_until {开启 Vision？}]] < 0} { fail "Vision 前未清屏" }
+choose 0
+redrawn {VLESS Encryption 认证:} 2
+choose 0
+redrawn {VLESS Encryption 外观:} 3
+choose 0
+redrawn {选择协议:} 16
+choose 0
+redrawn $main 10
+
+choose 9
+read_until {工具:}
+prompt 8
+choose 2
+read_until {选择协议:}
+prompt 16
+choose 3
+read_until {配置名称}
+choose menu-redraw
+read_until {监听端口}
+choose $port
+read_until {Shadowsocks 模式:}
+prompt 2
+choose 2
+read_until {选择加密方式:}
+prompt 3
+choose 0
+redrawn {Shadowsocks 模式:} 2
+choose 0
+redrawn {选择协议:} 16
+choose 1
+read_until {配置名称}
+choose menu-redraw
+read_until {监听端口}
+choose $port
+read_until {选择 SNI 方式:}
+prompt 3
+choose 2
+redrawn {选择候选来源:} 5
+choose 3
+read_until {输入 SNI 域名}
+choose "invalid/domain"
+without_clear {错误：[^\r\n]+\r?\n请选择 \[0-5\]: }
+choose 5
+without_clear {确认在 VPS 上扫描？}
+choose n
+without_clear {错误：没有候选通过检测}
+without_clear {按回车返回候选来源菜单\.\.\.}
+wait_for_enter
+redrawn {选择候选来源:} 5
+choose 0
+redrawn {选择 SNI 方式:} 3
+choose 0
+redrawn {选择协议:} 16
+choose 0
+redrawn {工具:} 8
+choose 0
+redrawn $main 10
+
+choose 6
+read_until {更新中心:}
+prompt 3
+choose 2
+prompt 2
+choose 0
+redrawn {更新中心:} 3
+choose 0
+redrawn $main 10
+choose 0
+read_until {已退出}
+expect {
+    eof {}
+    timeout { fail "终端进程未退出" }
+}
+if {[lrange [wait] 2 3] ne {0 0}} { fail "终端进程未正常退出" }
+
+set piped [exec -- $binary << "8\n1\n1\n0\n0\n0\n0\n" 2>@1]
+if {[string first "\x1b" $piped] >= 0} { fail "管道输出含控制字符" }
+if {[regexp -all -- $nodes $piped] != 2 || ![regexp {已退出} $piped]} {
+    fail "管道输入未完整走过取消流程"
+}

@@ -162,6 +162,19 @@ fn menu_input_returns_retries_defaults_to_no_and_handles_eof() {
     .unwrap();
     let profiles = state["profiles"].as_array().expect("受管 profiles");
     assert!(!profiles.is_empty(), "请预置至少一个测试节点");
+    let redraw = Command::new("expect")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/menu_redraw.exp"))
+        .arg(env!("CARGO_BIN_EXE_ping-rust"))
+        .arg(profiles.len().to_string())
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("运行子菜单清屏终端回归");
+    assert!(
+        redraw.status.success(),
+        "子菜单清屏回归失败：{}",
+        String::from_utf8_lossy(&redraw.stderr)
+    );
+    assert!(snapshot(directory) == before, "清屏回归改动了受管文件");
     let output = Command::new("expect")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/menu_input.exp"))
         .arg(env!("CARGO_BIN_EXE_ping-rust"))
