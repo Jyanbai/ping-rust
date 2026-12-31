@@ -416,7 +416,7 @@ enum ProxyKind {
 fn parse_url_proxy(input: &str, kind: ProxyKind) -> Result<ChainNode> {
     let url = Url::parse(input).context("代理分享链接格式无效")?;
     url_address(&url)?;
-    let default_sni = url_host(&url)?.to_owned();
+    let default_sni = fallback_sni(&url)?;
     let username = optional_decoded(url.username())?;
     let password = url.password().map(decode_component).transpose()?;
     let base = match kind {
@@ -456,7 +456,9 @@ fn escape_shadowsocks_user_info(input: &str) -> Result<String> {
     }
 
     // 旧式链接：Base64 的内容是未转义的 `加密方式:密码@主机:端口`，其中的 `%` 也是密码原文。
-    let decoded = decode_base64_text(payload).context("Shadowsocks Base64 主体无效")?;
+    // 内容以端口数字结尾，编码后不会以 `/` 结尾，所以末尾的 `/` 只能是 URL 路径，不能一起解码。
+    let body = payload.trim_end_matches('/');
+    let decoded = decode_base64_text(body).context("Shadowsocks Base64 主体无效")?;
     let (user_info, server) = decoded
         .rsplit_once('@')
         .context("Shadowsocks Base64 主体必须是 加密方式:密码@主机:端口")?;
@@ -552,10 +554,12 @@ fn parse_vless(input: &str) -> Result<ChainNode> {
             validate_reality_public_key(&public_key)?;
             let short_id = query.get("sid").cloned().unwrap_or_default();
             validate_reality_short_id(&short_id)?;
+            let sni_hostname = required_sni(&url, &query)?;
+            validate_reality_sni(&sni_hostname)?;
             ShoesClientProtocol::Reality {
                 public_key,
                 short_id,
-                sni_hostname: required_sni(&url, &query)?,
+                sni_hostname,
                 vision,
                 protocol: Box::new(protocol),
             }
@@ -655,15 +659,17 @@ fn url_address(url: &Url) -> Result<String> {
     if port == 0 {
         bail!("分享链接端口必须在 1..=65535 范围内");
     }
-    Ok(if host.contains(':') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    })
+    Ok(format!("{host}:{port}"))
 }
 
+/// IPv6 地址带方括号，可以直接和端口拼接。
 fn url_host(url: &Url) -> Result<&str> {
     url.host_str().context("分享链接缺少服务器地址")
+}
+
+/// 链接没写 SNI 时用服务器地址代替。IPv6 要去掉方括号，否则 shoes 会当成无效的 SNI。
+fn fallback_sni(url: &Url) -> Result<String> {
+    Ok(url_host(url)?.trim_matches(['[', ']']).to_owned())
 }
 
 fn query_map(url: &Url) -> BTreeMap<String, String> {
@@ -698,7 +704,7 @@ fn required_sni(url: &Url, query: &BTreeMap<String, String>) -> Result<String> {
     {
         return Ok(server_name.clone());
     }
-    url_host(url).map(ToOwned::to_owned)
+    fallback_sni(url)
 }
 
 fn validate_reality_public_key(public_key: &str) -> Result<()> {
@@ -718,6 +724,15 @@ fn validate_reality_short_id(short_id: &str) -> Result<()> {
             .all(|character| character.is_ascii_hexdigit())
     {
         bail!("Reality sid 必须是 0..=16 个十六进制字符");
+    }
+    Ok(())
+}
+
+/// shoes 的 Reality 只接受域名作 SNI。导入时就报错，避免存下一个用不了的节点。
+fn validate_reality_sni(sni: &str) -> Result<()> {
+    let host = sni.trim_matches(['[', ']']);
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        bail!("Reality 的 SNI 必须是域名，不能是 IP；请在分享链接中用 sni= 写明服务端配置的域名");
     }
     Ok(())
 }
