@@ -8,7 +8,7 @@
 |---|---|
 | Architecture（Claude 规划会话） | 只读分析 issue、相关源码、调用链、兼容性和技术风险，给出实施方案与测试计划；不改代码、不提交 |
 | Implementation（Claude 实现会话） | 按所有者确认的方案实现，先补回归测试再改代码，开或更新同一个 PR |
-| Independent Review（Claude 审查会话） | 用独立上下文只读审查 PR 的精确提交，按下面的清单主动检查，给出中文问题、文件行号与证据 |
+| Independent Review（Claude 审查会话） | 用独立上下文只读审查 PR 的精确提交，按下面的清单主动检查，给出中文问题、文件行号与证据；做法见 `docs/CLAUDE_REVIEW.md` |
 | CI Verification（GitHub Actions） | 全部编译和测试只在 Actions 执行，结论以对应提交的运行记录为准 |
 | Repair（负责该 PR 的 Claude 实现会话） | 在同一个 PR 上处理失败检查和审查意见，有去重、次数上限、SHA 校验和人工接管 |
 | Merge Gate（PR Merge Gate、Release Gate） | 只按 main 上的策略核对当前 head 的必需运行与独立审查证明，不放宽 |
@@ -18,11 +18,10 @@
 Codex 自 2026-12-31 起没有可用额度，暂停使用：不再依赖 `/codex`、Codex Dispatch、Codex Architecture Plan、Codex CI Fix 和 Codex Code Review。
 Claude 接管规划、实现、审查和回修，但规划、实现和审查必须使用独立会话；规划和审查会话只读，不直接修代码，也不能把自己的结论当成运行证据。
 
-`PR Merge Gate` 的脚本目前只认 Codex 的审查证明，改成认 Claude 审查之前会一直显示未满足。这段时间合并 PR 必须同时满足：
+合并 PR 必须同时满足：
 
-1. PR 分支已包含最新 main，并且 `PR Merge Gate` 的运行日志对当前 head 只剩“缺少独立审查”这一类未满足项（它会逐个核对必需的 job 和步骤，被跳过也算不满足）；
-2. 与实现不同的 Claude 会话审查过当前 head，没有 P0/P1 问题，结论贴在 PR 上，并写明没有 Codex 审查证明；
-3. 用户在当次对话中明确同意合并。
+1. PR 分支已包含最新 main，`PR Merge Gate` 在当前 head 上显示通过。它核对全部必需检查，以及与实现不同的 Claude 会话按 `docs/CLAUDE_REVIEW.md` 发布的审查结论；
+2. 用户在当次对话中明确同意合并。
 
 main 前进后，先把最新 main 合进 PR 分支，再重跑检查并复审；复审可以只看上次审查之后的改动。
 例外只能由用户决定，请求同意时要写明缺了哪一项。

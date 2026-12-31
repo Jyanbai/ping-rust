@@ -1,12 +1,11 @@
 name: Codex Code Review
 run-name: Codex Review pr=${{ inputs.pr || '0' }} sha=${{ github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_sha || 'none' }}
 
+# Codex 从 2026-12-31 起暂停，独立审查由 Claude 会话完成（docs/CLAUDE_REVIEW.md），这里只留手动触发。
+# 恢复自动审查：在 on 下加回 workflow_run（workflows: [CI]，types: [completed]），下面的脚本仍支持它。
 # workflow_run 使用默认分支上的定义，符合 environment codex 只允许 main 的限制。
 # 只审查所有者在本仓库开的 PR；不执行 PR 中的脚本，不接收它生成的 artifact。
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
   workflow_dispatch:
     inputs:
       pr:

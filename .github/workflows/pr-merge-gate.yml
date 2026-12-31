@@ -4,6 +4,9 @@ name: PR Merge Gate
 on:
   pull_request_target:
     types: [opened, reopened, synchronize, ready_for_review, edited]
+  # Claude 审查会话把结论发成 PR 评论，发布、编辑或删除后马上重新核对。
+  issue_comment:
+    types: [created, edited, deleted]
   workflow_run:
     workflows:
       - CI
@@ -16,7 +19,6 @@ on:
       - Linux performance and reliability baseline
       - Rust dependency security audit
       - PR merge gate regression
-      - Codex Code Review
     types: [requested, in_progress, completed]
   schedule:
     - cron: '*/15 * * * *'
@@ -33,14 +35,40 @@ permissions:
   pull-requests: read
   statuses: write
 
-# 所有入口串行，避免较旧的证据快照覆盖较新的结论。
+# 同一个 PR 的核对串行，避免较旧的证据快照覆盖较新的结论。同一组里新的运行会取消排队中的那个，
+# 所以按 PR 分组，不同 PR 不会挤掉对方的核对；来自 fork 的 PR 在 workflow_run 里不带编号，按提交分组。
+# 不会运行 gate 的事件（不在 main 上的手动触发、push 触发的运行、与审查结论无关的评论）各自成组（run_id），
+# 条件与下面 gate 的 if 一致。定时和不带编号的手动触发检查全部 PR，单独一组；写回通过前都会再读一次证据。
 concurrency:
-  group: pr-merge-gate-publisher
+  group: >-
+    pr-merge-gate-${{
+    github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.run_id ||
+    github.event_name == 'workflow_run' && github.event.workflow_run.event != 'pull_request' && github.run_id ||
+    github.event_name == 'issue_comment' && !(
+    github.event.issue.pull_request &&
+    github.event.comment.author_association == 'OWNER' &&
+    (contains(github.event.comment.body, 'claude-review-verdict') ||
+    contains(github.event.changes.body.from, 'claude-review-verdict'))
+    ) && github.run_id ||
+    github.event.workflow_run.pull_requests[0].number ||
+    github.event.workflow_run.head_sha ||
+    github.event.issue.number ||
+    github.event.pull_request.number ||
+    inputs.pr || 'all' }}
   cancel-in-progress: false
 
 jobs:
   gate:
-    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    # 运行只处理 PR 触发的，评论只处理所有者在 PR 下发布、带审查标记的；评论内容只用于判断，不传给脚本。
+    if: >-
+      (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request') &&
+      (github.event_name != 'issue_comment' || (
+        github.event.issue.pull_request &&
+        github.event.comment.author_association == 'OWNER' &&
+        (contains(github.event.comment.body, 'claude-review-verdict') ||
+        contains(github.event.changes.body.from, 'claude-review-verdict'))
+      ))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

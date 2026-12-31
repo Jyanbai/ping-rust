@@ -10,8 +10,17 @@ import urllib.error
 import zipfile
 
 CONTEXT = "PR Merge Gate"
+# 独立审查由没有参与实现的 Claude 会话完成，结论是 PR 评论里的一行标记，格式见 docs/CLAUDE_REVIEW.md。
+# GitHub 会记录评论通过哪个 App 发布，手打的评论没有这条记录。blocking 是 P0/P1 数。
+CLAUDE_APP = {"id": 1236702, "slug": "claude"}
+CLAUDE_VERDICT = re.compile(r"^<!-- claude-review-verdict sha=([0-9a-f]{40}) base=([0-9a-f]{40}) findings=([0-9]+) blocking=([0-9]+) -->$", re.M)
+# 行首出现标记开头就算一条结论：写错格式的要拦下，不能当作没有发布而退回更早的结论。
+CLAUDE_MARKER = re.compile(r"^[ \t]*<!--[ \t]*claude-review-verdict\b", re.M)
+
+# 以下是 Codex Code Review 的证明格式。Codex 暂停后门禁不再使用，
+# 只供它手动运行时核验上一轮结论（--previous-review）。
 REVIEW_STEPS = ["Verify read-only sandbox", "Run Codex review", "Render review", "Publish review", "Upload review attestation"]
-# blocking 是 P0/P1 数。旧格式（没有 blocking）只在核验增量审查的上一轮结论时接受，门禁不接受。
+# 旧格式没有 blocking。
 VERDICT = re.compile(r"^<!-- codex-review-verdict sha=([0-9a-f]{40}) base=([0-9a-f]{40}) findings=([0-9]+)(?: blocking=([0-9]+))? run=([0-9]+) attempt=([0-9]+) -->$", re.M)
 REVIEW_WORKFLOW = ".github/workflows/codex-code-review.yml"
 
@@ -67,6 +76,45 @@ def evaluate(sha, policy, runs, jobs):
     return errors
 
 
+def published_by_claude(comment):
+    """仓库所有者的账号通过官方 Claude App 发布。核对不了是哪个会话发布的，审查和实现分开靠 AGENTS.md 的规则。"""
+    app = comment.get("performed_via_github_app") or {}
+    return (comment.get("author_association") == "OWNER"
+            and all(app.get(key) == value for key, value in CLAUDE_APP.items()))
+
+
+def claude_verdict(sha, base, comments):
+    """当前 head 最新一条独立审查结论的未满足项。只拦 P0/P1，P2/P3 只是建议。"""
+    untrusted = False
+    for comment in sorted(comments, key=lambda c: c.get("id", 0), reverse=True):
+        body = (comment.get("body") or "").replace("\r\n", "\n")
+        lines = CLAUDE_MARKER.findall(body)
+        if not lines:
+            continue
+        if not published_by_claude(comment):
+            untrusted = True
+            continue
+        # 先查编辑再看是哪个提交：把阻塞结论改成别的提交，也不能退回更早的结论。
+        if not comment.get("created_at") or comment["created_at"] != comment.get("updated_at"):
+            return ["最新的独立审查结论发布后被编辑过，请重新发布"]
+        markers = CLAUDE_VERDICT.findall(body)
+        if len(lines) != 1 or len(markers) != 1:
+            return ["最新的独立审查结论标记重复或格式不对，请按 docs/CLAUDE_REVIEW.md 重新发布"]
+        head, reviewed_base, findings, blocking = markers[0]
+        if head != sha:
+            continue
+        if reviewed_base != base:
+            return ["独立审查结论的 base 与 PR 当前 base 不一致，请重新审查"]
+        if int(blocking) > int(findings):
+            return ["独立审查结论的 P0/P1 数大于发现总数，请重新发布"]
+        if int(blocking):
+            return [f"独立审查有 {int(blocking)} 条 P0/P1 阻塞发现"]
+        return []
+    if untrusted:
+        return ["缺少当前 head 的独立审查结论（有带标记的评论，但不是仓库所有者通过 Claude 发布的，不算）"]
+    return ["缺少当前 head 的独立审查结论"]
+
+
 def bot_markers(comments):
     """github-actions[bot] 评论里恰好一条 verdict 标记的 (评论, 标记)。"""
     for c in comments:
@@ -95,7 +143,7 @@ def review_evidence(sha, base, comments):
 def verify_review(sha, base, comments, runs, jobs):
     """核验 head/base 的审查结论来自 main 上真实成功的 Review 运行，且证明产物一致。
 
-    返回 (errors, evidence)。门禁和增量审查的 prev 核验共用这一套检查。
+    返回 (errors, evidence)，供增量审查核验上一轮结论。
     """
     evidence = review_evidence(sha, base, comments)
     if not evidence:
@@ -117,24 +165,6 @@ def verify_review(sha, base, comments, runs, jobs):
     return errors, None if errors else evidence
 
 
-def review_candidates(number, sha, runs):
-    """可信 run-name 在 job 开始前即绑定目标，失败/取消无需先发布评论。"""
-    candidates = []
-    for run in runs:
-        if run.get("head_branch") != "main" or run.get("path") != ".github/workflows/codex-code-review.yml":
-            continue
-        title = run.get("display_title")
-        if ((run.get("event") == "workflow_run" and title == f"Codex Review pr=0 sha={sha}")
-                or (run.get("event") == "workflow_dispatch" and title == f"Codex Review pr={number} sha=none")):
-            candidates.append(run)
-    return candidates
-
-
-def latest_review(number, sha, runs):
-    candidates = review_candidates(number, sha, runs)
-    return max(candidates, key=lambda r: (r["id"], r.get("run_attempt", 1))) if candidates else None
-
-
 def run_jobs(api, run):
     """失败 job 重跑不包含此前成功的 job，按名称保留各 job 的最新执行。"""
     latest = {}
@@ -145,19 +175,6 @@ def run_jobs(api, run):
         # 保留同一 attempt 的重复项，让 check_jobs 继续拒绝歧义证据。
         latest.update(current)
     return [job for matches in latest.values() for job in matches]
-
-
-def review_verdict(sha, base, comments, runs, jobs):
-    """门禁只拦 P0/P1：要求新格式证明且 blocking == 0；P2/P3 只是建议。"""
-    evidence = review_evidence(sha, base, comments)
-    if evidence and evidence[3] is None:
-        return ["独立 Codex 审查结论是旧格式（没有 blocking），请重新审查"]
-    errors, verified = verify_review(sha, base, comments, runs, jobs)
-    if errors:
-        return errors
-    if verified[3] != 0:
-        return [f"独立 Codex 审查有 {verified[3]} 条 P0/P1 阻塞发现"]
-    return []
 
 
 def load_review_run(api, run_id, attempt):
@@ -301,28 +318,7 @@ def inspect_pr(api, number, policy, publish=True):
             if succeeded(run):
                 jobs[run["id"]] = run_jobs(api, run)
         errors = evaluate(sha, policy, runs, jobs)
-        comments = api.pages(f"issues/{number}/comments")
-        review_runs = {}
-        review_path = "actions/workflows/codex-code-review.yml/runs?branch=main"
-        candidates = review_candidates(number, sha, api.pages(review_path, "workflow_runs"))
-        selected = latest_review(number, sha, candidates)
-        evidence = review_evidence(sha, base, comments)
-        if not selected or not succeeded(selected):
-            errors.append("当前 PR/head 最新独立审查缺失或尚未实际成功（包括无证明的失败/取消/跳过）")
-        # 只接受最新 Review run/attempt 本身发布的证明。每次 CI 重跑产生的
-        # 新 Review 都必须实际执行；旧证明不能为新的 skipped steps 背书。
-        if evidence and selected and evidence[:2] == (selected["id"], selected["run_attempt"]):
-            rid = evidence[0]
-            run = api.request(f"actions/runs/{rid}")
-            review_runs[rid] = run
-            if (run.get("path") == ".github/workflows/codex-code-review.yml"
-                    and run.get("head_branch") == "main" and succeeded(run)
-                    and run.get("run_attempt") == evidence[1]):
-                jobs[rid] = api.pages(f"actions/runs/{rid}/attempts/{run['run_attempt']}/jobs", "jobs")
-                run["attestation"] = api.attestation(run)
-        elif evidence:
-            errors.append("最新独立审查未提供同 run/attempt 的证明，旧证明不可复用")
-        errors += review_verdict(sha, base, comments, review_runs, jobs)
+        errors += claude_verdict(sha, base, api.pages(f"issues/{number}/comments"))
         # 运行可能在取完 jobs 后被重新运行；只允许本次快照仍是最新 attempt。
         if not errors:
             fresh_runs = api.pages(f"actions/runs?head_sha={sha}&event=pull_request", "workflow_runs")
@@ -334,14 +330,12 @@ def inspect_pr(api, number, policy, publish=True):
                 newest = max(candidates, key=lambda r: (r['id'], r['run_attempt'])) if candidates else None
                 if not newest or (newest['id'], newest['run_attempt']) != (chosen['id'], chosen['run_attempt']) or not succeeded(newest):
                     errors.append(f"证据读取期间必需套件有新运行：{path}")
-            for run in list(latest.values()) + list(review_runs.values()):
+            for run in latest.values():
                 fresh = api.request(f"actions/runs/{run['id']}")
                 if fresh.get("run_attempt") != run.get("run_attempt") or not succeeded(fresh):
                     errors.append(f"证据读取期间运行已变化：{run['id']}")
-            latest = latest_review(number, sha, api.pages(review_path, "workflow_runs"))
-            if (not latest or not succeeded(latest)
-                    or (latest["id"], latest["run_attempt"]) != (selected["id"], selected["run_attempt"])):
-                errors.append("证据读取期间有新的独立审查，请等待最新运行完成")
+            # 核对运行期间可能发布了新的审查结论。
+            errors += claude_verdict(sha, base, api.pages(f"issues/{number}/comments"))
         # 写回前重读 PR，避免新提交沿用旧 head/base 的快照。
         current = api.request(f"pulls/{number}")
         if current["head"]["sha"] != sha or current["base"]["sha"] != base or current["state"] != "open":
@@ -371,22 +365,15 @@ def inspect_pr(api, number, policy, publish=True):
 
 def event_targets(api, event, resolve=True):
     """只核对事件关联的当前 PR；push 和旧 head 事件不扫描整个仓库。"""
+    if "issue" in event:
+        # 评论事件：只有 PR 的评论带 pull_request 字段。
+        return ([event["issue"]["number"]] if event["issue"].get("pull_request") else []), None
     run = event.get("workflow_run")
     if run is None:
         return None, None
-    if run.get("path") == ".github/workflows/codex-code-review.yml" or run.get("name") == "Codex Code Review":
-        title = re.fullmatch(r"Codex Review pr=([0-9]+) sha=(none|[0-9a-f]{40})", run.get("display_title", ""))
-        if not title or run.get("head_branch") != "main":
-            return [], None
-        number, sha = title.groups()
-        if run.get("event") == "workflow_dispatch" and number != "0" and sha == "none":
-            return [int(number)], None
-        if run.get("event") != "workflow_run" or number != "0" or sha == "none":
-            return [], None
-    elif run.get("event") == "pull_request":
-        sha = run.get("head_sha", "")
-    else:
+    if run.get("event") != "pull_request":
         return [], None
+    sha = run.get("head_sha", "")
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         return [], None
     if not resolve:

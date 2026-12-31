@@ -6,7 +6,9 @@ name: Codex Dispatch
 #   issue 下评论 → 从 main 开始改，推到新分支并开新 PR（Closes #issue）。
 #   手动触发     → workflow_dispatch，参数 prompt / pr / base；prompt 留空 = 只做自检。
 #   CI 失败      → codex-ci-fix.yml 用 GITHUB_TOKEN 触发 workflow_dispatch（带 pr），派回同一个 PR。
-#   定时任务     → 每 3 天自检一次，顺便让 Codex 按需刷新 token 并写回 secret。
+#   定时自检     → Codex 从 2026-12-31 起暂停，定时触发已去掉。恢复时在 on 下加回
+#                  schedule（cron: '17 19 */3 * *'）：Codex 在 last_refresh 超过约 8 天时才会刷新
+#                  token，每 3 天自检一次，让刷新尽量发生在这个空闲任务里。
 #
 # 为什么不用 `codex cloud exec`：网页上建的 Codex 云端环境，CLI 和 GitHub 的 @codex
 # 目前都查不到（接口返回空列表），所以改为在 runner 上运行 `codex exec`。
@@ -48,10 +50,6 @@ on:
         required: false
         default: main
         type: string
-  schedule:
-    # Codex 在 last_refresh 超过约 8 天时才会刷新 token；每 3 天自检一次，
-    # 让刷新尽量发生在这个空闲任务里。
-    - cron: '17 19 */3 * *'
 
 permissions:
   contents: read

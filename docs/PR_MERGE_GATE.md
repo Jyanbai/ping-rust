@@ -1,8 +1,5 @@
 # 统一 PR 合并门禁
 
-> **过渡期说明（2026-12-31）：** Codex 没有可用额度，独立审查由 Claude 接管，但门禁脚本仍只认 Codex 的审查证明，
-> 所以在脚本改造完成前，`PR Merge Gate` 会一直显示未满足。这段时间的合并条件见 `AGENTS.md` 的“Agent 分工与开发循环”。
-
 最终提交状态名为 **`PR Merge Gate`**。它由 main 上的可信策略发布到 PR 当前
 head SHA。实现入口、独立只读审查、限次回修及用户决定 squash 合并的流程保持不变。
 本门禁不合并 PR、不发版、不操作服务器。
@@ -15,7 +12,7 @@ head SHA。实现入口、独立只读审查、限次回修及用户决定 squas
 - schema（包括复用的 source matrix 和 default Release 验收）、v0.2.1 读取兼容。
 - VLESS/Sudoku 互通与产物/日志审计、Chain 双平台 systemd、旧版实例升级。
 - Ubuntu/Debian 完整生命周期及回滚、双平台性能可靠性、RustSec。
-- 门禁自身回归与独立 Codex Review。
+- 门禁自身回归，以及 Claude 会话的独立审查结论。
 
 每个必需 suite 只接受本仓库 Actions API 中 **当前 head 的 pull_request 运行**，
 同时绑定 PR 编号及 base SHA，以最新 run ID 为准，并合并截至最新 attempt 的各 job 最新执行，
@@ -25,25 +22,25 @@ workflow、每个 job、清单中的每个步骤必须 completed/success；缺�
 neutral、skipped 均阻止。写回前再次读取运行 attempt 和 PR head/base，API 错误也阻止。
 清单以外新出现的 job 也必须成功。
 
-独立审查的 bot 评论须有唯一的 `codex-review-verdict` 标记，绑定 head、base、
-发现数、真实 run ID/attempt，并从该 run 下载可信 publication 步骤生成的机器证明产物
-交叉核对，其他 bot 评论即使重放旧 Review run 的标记也不能冒充当前审查。
-只接受发现数为 0、可信 Review workflow 实际成功且
-只读隔离、模型执行、读取/完成验证和发布步骤均成功的证明。关闭 Review、草稿尚未
-实际审查、非所有者 PR 不符合现有审查准入等情况均保持阻止，不伪造审查成功。
-旧版仅有 status=complete 的评论不足以通过，部署后需要重新运行审查。
-为保持既有准入测试与历史去重行为，只有旧版成功标记而无新版 verdict 的自动 Review
-仍会按旧策略跳过；这种跳过不生成可信证明且门禁必然阻止，需在新策略上线后手动重审。
-有同 head/base 的新版 verdict 时新自动 Review 不跳过，必须产生独立 run/attempt 证明。
-证明产物保留 90 天，过期或删除时需要重新审查，不降级为仅信任评论。
-Review 使用确定性 run-name，在排队阶段即将 PR CI 触发的自动运行绑定 head、手动运行绑定 PR。
-push CI 触发的非审查运行使用空目标，不参与必需 Review 判定，保留原有跳过规则。
-门禁从 Actions 元数据中选最新运行，尚未发布任何评论的失败、取消或跳过也会阻止，
-每个新 Review run/attempt 均必须实际执行审查、发布并上传自己的可信证明。
-同 head/base 的旧成功评论和证明不能替代新运行；即使 CI 重跑再次触发 Review，
-其中必需步骤被跳过、失败或取消时依然阻止合并。仅同 run/attempt 的完全相同评论
-允许幂等处理，且不可跳过本次审查或证明上传。
-写回前再次检查证明运行的 attempt 及是否已有更新的 Review。
+独立审查由没有参与实现的 Claude 会话完成，做法和评论格式见 `docs/CLAUDE_REVIEW.md`。
+门禁读取 PR 评论里的 `claude-review-verdict` 标记，同时满足下面几条才算通过：
+
+- 评论由仓库所有者的账号发布，而且 GitHub 记录它是通过官方 Claude 应用发布的。
+  手打的评论、其他人和其他机器人的评论都不算。
+- 标记里的 `sha`、`base` 与 PR 当前的 head、base 一致。
+- 评论发布后没有编辑过。最新的结论被编辑过时阻止，不退回更早的结论。
+- 同一 head 有多条结论时，以最新一条为准，它的 `blocking`（P0/P1 数）必须是 0。P2/P3 只是建议。
+- 一条评论只能有一个标记。最新的标记重复或格式不对时阻止，不退回更早的结论。
+
+结论绑定提交，不绑定 CI 运行：只重跑检查不用重新审查，有新提交就要复审。
+写回通过状态前，会再读一次必需运行和审查结论。
+
+门禁核对不了审查和实现是不是两个会话，也核对不了审查会话实际读了什么。
+已删除的评论、被编辑掉整行标记的评论它也看不到：这样处理最新的阻塞结论，会退回同一 head 上更早的结论，
+所以不要删除或编辑审查结论。
+这几点靠 `AGENTS.md` 的分工规则和用户合并前的检查。
+
+Codex Code Review 从 2026-12-31 起暂停，它的结论不影响门禁。
 
 专用套件的 PR 路径过滤移除，性能套件增加 PR 事件，保证文档或 workflow 改动也有
 当前 head 的完整证据。push 和定时测试范围、命令、断言与既有权限不变。
@@ -54,11 +51,15 @@ direct fallback）和失败诊断不列为必需；相应验收在 Ubuntu 24 / D
 
 ## 触发及安全边界
 
-PR 事件、必需 workflow 的 completed、每 15 分钟兜底检查以及 main 上手动触发会重新计算。
+PR 事件、必需 workflow 的 completed、审查结论评论的发布 / 编辑 / 删除、定时兜底检查以及
+main 上手动触发会重新计算。兜底检查设为每 15 分钟，但 GitHub 会推迟或跳过高频定时任务，实际常常隔几小时才运行，不能指望它。
+评论只处理所有者在 PR 下发布、带审查标记的。
 workflow_run 事件只处理关联的当前 PR，忽略 push 和旧 head，避免每个事件全仓扫描。
 requested/in_progress 只对关联 PR 轻量发布 pending，重新运行开始后撤销旧绿灯；新提交因 SHA 不同天然没有
 旧状态可用。GitHub 事件和定时调度可能延迟，运行重试期间应等待新一轮门禁完成。
-发布过程串行，不取消中途运行；门禁读取失败后应排查日志并手动重跑，不无限重试测试。
+同一个 PR 的核对串行，不取消中途运行；排队中的核对只会被这个 PR 更新的事件取代。不同 PR 各自排队，
+push 触发的运行和其他评论不运行，也不占用任何 PR 的队列。
+门禁读取失败，或者审查结论发布后状态没有更新，应查看门禁日志并在 main 上手动触发一次，不无限重试测试。
 
 带 statuses:write 的发布 job 只 checkout main 的策略，不运行 PR 源码、脚本或产物，
 不读取 secrets，不授予 contents:write、actions:write 或合并权限。外部输入仅从环境
