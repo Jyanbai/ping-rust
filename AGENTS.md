@@ -2,27 +2,33 @@
 
 所有在本仓库工作的 agent 都遵守本文件。任务提示里另有规定时（例如 GitHub Actions 派发的运行环境约束），以任务提示为准。
 
-## Agent 分工与开发循环（Agent Pipeline 2.0，2026-11-14 更新）
+## Agent 分工与开发循环（Agent Pipeline 2.0，2026-12-31 更新）
 
 | 阶段 / 角色 | 职责 |
 |---|---|
-| Architecture（Codex 规划会话） | 只读分析 issue、相关源码、调用链、兼容性和技术风险，给出实施方案与测试计划；不改代码、不提交 |
-| Implementation（Codex 实现会话） | 按所有者确认的方案实现，先补回归测试再改代码，开或更新同一个 PR |
-| Independent Review（Codex 审查会话） | 用独立上下文只读审查 PR 的精确提交，按下面的清单主动检查，给出中文问题、文件行号与证据 |
+| Architecture（Claude 规划会话） | 只读分析 issue、相关源码、调用链、兼容性和技术风险，给出实施方案与测试计划；不改代码、不提交 |
+| Implementation（Claude 实现会话） | 按所有者确认的方案实现，先补回归测试再改代码，开或更新同一个 PR |
+| Independent Review（Claude 审查会话） | 用独立上下文只读审查 PR 的精确提交，按下面的清单主动检查，给出中文问题、文件行号与证据 |
 | CI Verification（GitHub Actions） | 全部编译和测试只在 Actions 执行，结论以对应提交的运行记录为准 |
-| Repair（Codex CI Fix / Review Fix） | 把失败检查或审查意见回派到同一个 PR，有去重、次数上限、SHA 校验和人工接管 |
+| Repair（负责该 PR 的 Claude 实现会话） | 在同一个 PR 上处理失败检查和审查意见，有去重、次数上限、SHA 校验和人工接管 |
 | Merge Gate（PR Merge Gate、Release Gate） | 只按 main 上的策略核对当前 head 的必需运行与独立审查证明，不放宽 |
 | Grok bot | 只读汇总进度、失败检查、待人工处理事项；不写代码、不提交、不合并 |
 | 用户 | 确定需求与取舍，确认实施方案，最终检查并决定合并；授权发版和实机操作 |
 
-Claude 当前完全不可用，不再依赖 Claude 的额度、GitHub Action、`@claude` 或用户手动转达。
-Codex 接管规划、实现和审查，但这几步必须使用独立会话；规划和审查会话只读，不直接修代码，也不能把自己的结论当成运行证据。
+Codex 自 2026-12-31 起没有可用额度，暂停使用：不再依赖 `/codex`、Codex Dispatch、Codex Architecture Plan、Codex CI Fix 和 Codex Code Review。
+Claude 接管规划、实现、审查和回修，但规划、实现和审查必须使用独立会话；规划和审查会话只读，不直接修代码，也不能把自己的结论当成运行证据。
+
+`PR Merge Gate` 的脚本目前只认 Codex 的审查证明，改成认 Claude 审查之前会一直显示未满足。这段时间合并 PR 必须同时满足：
+
+1. 当前 head 的必需 Actions 运行全部成功；
+2. 与实现不同的 Claude 会话审查过当前 head，没有 P0/P1 问题，结论贴在 PR 上，并写明没有 Codex 审查证明；
+3. 用户在当次对话中明确同意合并。
 
 开发循环：**issue 与验收标准 → Architecture（复杂任务）→ 所有者确认方案 → Implementation → Independent Review → CI Verification → Repair（同一个 PR）→ 再次 CI / 审查 → Merge Gate → 用户最终检查**。
 
-- **何时先规划**：跨模块改动、涉及 state / 配置格式、shoes 版本或 pin、客户端导出、systemd 生命周期、升级回滚、菜单交互或安全边界的任务，先规划再编码。单文件、行为明确的小修复（文案、注释、文档链接、显而易见的单点 bug）可以跳过规划，直接 `/codex`。
-- **方案确认**：方案只有经所有者确认后才作为实现依据。实现会话拿不到 issue 评论，所以所有者把确认后的方案（或要点）写进 `/codex` 评论或 issue 正文交给实现会话；方案与 AGENTS.md 冲突时以 AGENTS.md 为准。偏离方案时在 PR 描述里说明原因。
-- 写代码的入口仍是所有者的 `/codex <任务>` 和 Codex Dispatch；CI 失败由 Codex CI Fix 回派，审查有效发现由 Codex Code Review 回派，都修同一个 PR，不另开 PR。
+- **何时先规划**：跨模块改动、涉及 state / 配置格式、shoes 版本或 pin、客户端导出、systemd 生命周期、升级回滚、菜单交互或安全边界的任务，先规划再编码。单文件、行为明确的小修复（文案、注释、文档链接、显而易见的单点 bug）可以跳过规划，直接实现。
+- **方案确认**：方案只有经所有者确认后才作为实现依据。所有者在对话里明确确认，或把确认后的方案（或要点）写进 issue 正文；换另一个会话实现时，把确认过的方案一并交给它。方案与 AGENTS.md 冲突时以 AGENTS.md 为准。偏离方案时在 PR 描述里说明原因。
+- 写代码的入口是所有者在 Claude 会话里交代的任务；CI 失败和审查的有效发现由负责该 PR 的会话处理，都修同一个 PR，不另开 PR。
 - 自动回修必须有去重和次数上限，尊重 `no-auto-fix`；每次回派绑定具体提交 SHA，提交变化后不发布过期结论；预算耗尽、凭据/额度故障或无法验证时明确交给用户（`needs-human` 或停止评论），不无限重试。
 - 自动化不得删除或放宽断言、修改旧状态兼容夹具来换取绿灯；未运行的测试写“未验证”。
 - 新增的流水线阶段先只开放手动触发（`workflow_dispatch`），经过真实 issue → PR → CI → 审查 → 回修验证后再考虑自动启用。
@@ -83,10 +89,10 @@ ping-rust 是纯 Rust 编写的 [shoes](https://github.com/cfal/shoes) 代理内
 | `scripts/ci/` | CI 验收脚本 |
 | `tests/fixtures/yaml/` | YAML 兼容与 golden 夹具，说明见该目录的 README |
 
-## 构建与测试位置（2026-11-12 更新）
+## 构建与测试位置（2026-12-31 更新）
 
-- 编译和测试统一在 **GitHub Actions**，包括 Linux debug / release 和多平台检查。Codex 的实现、独立审查与回修使用现有 Actions 入口，本机只编辑、操作 Git、派发任务和读取日志。
-- 旧 SSH 构建环境已停用，不再向它同步源码、运行后台构建或清理编译缓存；本机也不运行编译和测试命令。
+- 编译和测试统一在 **GitHub Actions**，包括 Linux debug / release 和多平台检查。Claude 会话（包括云端容器）和本机都只编辑、操作 Git、派发任务和读取日志。
+- 旧 SSH 构建环境已停用，不再向它同步源码、运行后台构建或清理编译缓存；Claude 会话和本机也不运行编译和测试命令。
 - 使用仓库现有 workflow 验证，对照对应提交的 Actions 最终结论和 job / step 日志汇报。未运行、被跳过或受沙箱限制的检查写“未验证”；任务提交成功不代表验证通过。
 - 部署与实机验收单独按用户授权执行，不把它们混入自动构建与审查循环。
 

@@ -1,5 +1,8 @@
 # Codex Dispatch：在 GitHub 上用评论给 Codex 派任务
 
+> **2026-12-31 起暂停使用。** Codex 没有可用额度，规划、实现、审查和回修由 Claude 接管，分工见 `AGENTS.md`。
+> 下面的内容写于 Codex 负责期间，保留供额度恢复后参考。
+
 `.github/workflows/codex-dispatch.yml` 让仓库所有者用一条评论把任务交给 Codex，Codex 直接在 GitHub Actions 的 runner 上写代码：
 
 | 在哪里评论 | 写法 | 结果 |
