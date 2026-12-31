@@ -457,8 +457,13 @@ fn parse_shadowsocks(input: &str) -> Result<ChainNode> {
     let (cipher, password) = if let Some(password) = url.password() {
         (raw_user, decode_component(password)?)
     } else {
-        let decoded = decode_base64_text(&raw_user).context("Shadowsocks 用户信息 Base64 无效")?;
-        decoded
+        // Base64 字母表没有冒号；已经含冒号说明整段 `加密方式:密码` 只做了百分号编码。
+        let user_info = if raw_user.contains(':') {
+            raw_user
+        } else {
+            decode_base64_text(&raw_user).context("Shadowsocks 用户信息 Base64 无效")?
+        };
+        user_info
             .split_once(':')
             .map(|(cipher, password)| (cipher.to_owned(), password.to_owned()))
             .context("Shadowsocks 用户信息必须包含 加密方式:密码")?
@@ -733,11 +738,18 @@ fn validate_shadowsocks(cipher: &str, password: &str) -> Result<()> {
         bail!("Shadowsocks 密码不能为空或包含控制字符");
     }
     if let Some(expected) = expected_key_len {
-        let decoded = STANDARD
-            .decode(password)
-            .context("Shadowsocks 2022 密码必须使用标准 Base64 编码")?;
-        if decoded.len() != expected {
-            bail!("{cipher} 密码解码后必须为 {expected} 字节");
+        // 多用户链接的密码是 `服务端密钥:用户密钥`（经身份中继时更长），每段独立编码。
+        // shoes 客户端从 v0.3.5 起支持，且仅限 AES；更旧的版本会在 --dry-run 时拒绝。
+        if password.contains(':') && !cipher.starts_with("2022-blake3-aes-") {
+            bail!("Shadowsocks 2022 多用户密钥仅支持 AES 加密方式，不支持 {cipher}");
+        }
+        for key in password.split(':') {
+            let decoded = STANDARD
+                .decode(key)
+                .context("Shadowsocks 2022 密码必须使用标准 Base64 编码")?;
+            if decoded.len() != expected {
+                bail!("{cipher} 密码解码后必须为 {expected} 字节");
+            }
         }
     }
     Ok(())
@@ -978,6 +990,11 @@ async fn test_proxy_yaml(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+
+    fn percent_encoded(text: &str) -> String {
+        utf8_percent_encode(text, NON_ALPHANUMERIC).to_string()
+    }
 
     #[test]
     fn vless_encryption_chain_rejects_every_non_none_parameter() {
@@ -1095,6 +1112,101 @@ mod tests {
         let second = parse_share_uri(&format!("ss://{whole}#whole-form")).unwrap();
         assert_eq!(second.address(), "example.com:8389");
         assert_eq!(second.name, "whole-form");
+    }
+
+    #[test]
+    fn parses_multi_user_shadowsocks_2022_links() {
+        for (cipher, key_len) in [
+            ("2022-blake3-aes-128-gcm", 16),
+            ("2022-blake3-aes-256-gcm", 32),
+        ] {
+            // 0xfb 编码后同时含 `+`、`/` 和 `=`，覆盖需要转义的字符。
+            let server_key = STANDARD.encode(vec![0xfb_u8; key_len]);
+            let user_key = STANDARD.encode(vec![0x5a_u8; key_len]);
+            let password = format!("{server_key}:{user_key}");
+            let user_info = format!("{cipher}:{password}");
+            // 依次为：整段 Base64、整段百分号编码（含第一个冒号）、只转义密码的 SIP002 写法。
+            for encoded in [
+                STANDARD.encode(&user_info),
+                percent_encoded(&user_info),
+                format!("{cipher}:{}", percent_encoded(&password)),
+            ] {
+                let uri = format!("ss://{encoded}@example.com:8388#multi-user");
+                let node = parse_share_uri(&uri).unwrap();
+                assert_eq!(node.name, "multi-user");
+                assert_eq!(node.address(), "example.com:8388");
+                assert_eq!(
+                    node.client.protocol,
+                    ShoesClientProtocol::Shadowsocks {
+                        cipher: cipher.to_owned(),
+                        password: password.clone(),
+                        udp_enabled: true,
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_multi_user_shadowsocks_2022_passwords() {
+        let aes = "2022-blake3-aes-128-gcm";
+        let key = STANDARD.encode([0xfb_u8; 16]);
+        let short = STANDARD.encode([0xfb_u8; 15]);
+        validate_shadowsocks(aes, &format!("{key}:{key}:{key}")).unwrap();
+        for password in [
+            format!("{key}:"),
+            format!(":{key}"),
+            format!("{short}:{key}"),
+            format!("{key}:{short}"),
+            format!("{key}:not-base64!"),
+        ] {
+            let result = validate_shadowsocks(aes, &password);
+            assert!(result.is_err(), "accepted {password}");
+        }
+
+        let key = STANDARD.encode([0xfb_u8; 32]);
+        for cipher in [
+            "2022-blake3-chacha20-poly1305",
+            "2022-blake3-chacha20-ietf-poly1305",
+        ] {
+            validate_shadowsocks(cipher, &key).unwrap();
+            let error = validate_shadowsocks(cipher, &format!("{key}:{key}"))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("仅支持 AES"), "{error}");
+        }
+
+        // 非 2022 加密方式没有多段密钥，冒号仍是密码的一部分。
+        validate_shadowsocks("aes-128-gcm", "literal:password").unwrap();
+    }
+
+    #[test]
+    fn pinned_shoes_accepts_multi_user_shadowsocks_2022_node() {
+        let Some(binary) = crate::shoes_e2e::shoes_binary(
+            "chain_proxy::tests::pinned_shoes_accepts_multi_user_shadowsocks_2022_node",
+            &[
+                crate::shoes_e2e::SHOES_E2E_BIN,
+                crate::shoes_e2e::TEST_SHOES,
+            ],
+        ) else {
+            return;
+        };
+        let key = percent_encoded(&STANDARD.encode([0xfb_u8; 16]));
+        let uri = format!("ss://2022-blake3-aes-128-gcm:{key}%3A{key}@203.0.113.10:8388#multi");
+        let node = parse_share_uri(&uri).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("probe.yaml");
+        std::fs::write(&path, probe_config(&node, 19080).unwrap()).unwrap();
+        let output = std::process::Command::new(binary)
+            .arg("--dry-run")
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]
