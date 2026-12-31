@@ -20,7 +20,7 @@ Claude 接管规划、实现、审查和回修，但规划、实现和审查必�
 
 `PR Merge Gate` 的脚本目前只认 Codex 的审查证明，改成认 Claude 审查之前会一直显示未满足。这段时间合并 PR 必须同时满足：
 
-1. PR 分支已包含最新 main，`scripts/ci/pr_merge_gate_policy.json` 列出的工作流在当前 head 上全部成功；
+1. PR 分支已包含最新 main，并且 `PR Merge Gate` 的运行日志对当前 head 只剩“缺少独立审查”这一类未满足项（它会逐个核对必需的 job 和步骤，被跳过也算不满足）；
 2. 与实现不同的 Claude 会话审查过当前 head，没有 P0/P1 问题，结论贴在 PR 上，并写明没有 Codex 审查证明；
 3. 用户在当次对话中明确同意合并。
 
