@@ -3,9 +3,12 @@
 > **2026-12-31 起暂停使用。** Codex 没有可用额度，规划、实现、审查和回修由 Claude 接管，分工见 `AGENTS.md`。
 > 下面的内容写于 Codex 负责期间，保留供额度恢复后参考。
 >
-> **自动触发目前还没有关闭。** PR 的 CI 结束后仍会启动 **Codex Code Review**，没有额度时会运行失败或超时。
-> 额度恢复后，它报出 P0/P1 时会自动发 `/codex` 回修，可能和负责该 PR 的 Claude 会话同时改一个分支。
-> 要立即停掉，把仓库变量 `CODEX_REVIEW` 设为 `off`。
+> 自动审查和定时自检的触发已经去掉，`/codex` 评论和手动运行还能用。`PR Merge Gate` 只认 Claude 会话的审查结论，
+> Codex 的审查不影响它。恢复 Codex 时要做三件事：
+>
+> 1. 按 `codex-code-review.yml` 和 `codex-dispatch.yml` 开头的说明加回触发；
+> 2. 让门禁重新核对 Codex 的审查证明（`scripts/ci/pr_merge_gate.py`）；
+> 3. 使用 ChatGPT 登录时，先确认登录没有过期，过期了按“一次性配置”重新登录。
 
 `.github/workflows/codex-dispatch.yml` 让仓库所有者用一条评论把任务交给 Codex，Codex 直接在 GitHub Actions 的 runner 上写代码：
 
