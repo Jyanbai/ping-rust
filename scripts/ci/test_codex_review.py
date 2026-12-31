@@ -177,6 +177,9 @@ class WorkflowMigrationTest(unittest.TestCase):
                 text = path.read_text(encoding="utf-8")
                 on = text[text.index("\non:\n"):text.index("\npermissions:\n")]
                 self.assertEqual(re.findall(r"^  (\w+):", on, re.M), kept)
+        # Codex CI Fix 仍会自动触发，但只处理 codex/* 分支，不碰 Claude 的分支。
+        ci_fix = (ROOT / ".github/workflows/codex-ci-fix.yml").read_text(encoding="utf-8")
+        self.assertIn("startsWith(github.event.workflow_run.head_branch, 'codex/')", ci_fix)
 
     def test_inline_shell_scripts_parse(self):
         for name in (

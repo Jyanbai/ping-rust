@@ -22,6 +22,25 @@ def verdict_comment(sha, base, findings=0, blocking=0, **changes):
     return dict(comment, **changes)
 
 
+def evaluate_expression(expression, context):
+    """按 GitHub 表达式规则求值：缺失的属性为空，&& 和 || 返回操作数。只支持门禁工作流用到的写法。"""
+    def get(path):
+        value = context
+        for key in re.findall(r'\w+', path):
+            if isinstance(value, list):
+                value = value[int(key)] if int(key) < len(value) else None
+            else:
+                value = value.get(key) if isinstance(value, dict) else None
+        return value
+
+    def contains(search, item):
+        return item.lower() in (search or '').lower()
+
+    source = re.sub(r'\b(?:github|inputs)(?:\.\w+|\[\d+\])+', lambda m: f'get({m.group()!r})', expression)
+    source = re.sub(r'!(?!=)', ' not ', source.replace('&&', ' and ').replace('||', ' or '))
+    return eval(source, {'__builtins__': {}, 'get': get, 'contains': contains})
+
+
 class CollectorAPI:
     """离线模拟多 attempt 的必需运行和 PR 评论，未知请求直接失败。"""
     def __init__(self, case):
@@ -546,6 +565,9 @@ class ClaudeVerdictTests(unittest.TestCase):
     def test_edited_verdict_blocks(self):
         self.assertTrue(self.check(self.comment(updated_at='2026-12-31T14:15:51Z')))
         self.assertTrue(self.check(self.comment(created_at=None, updated_at=None)))
+        # 把较新的阻塞结论改成别的提交，不能让门禁退回更早的通过结论。
+        moved = verdict_comment(self.OTHER, self.BASE, 1, 1, id=2, updated_at='2026-12-31T14:15:51Z')
+        self.assertTrue(self.check(self.comment(id=1), moved))
 
     def test_only_p2_p3_gives_blocking_zero_and_passes(self):
         self.assertEqual(self.check(self.comment(findings=3, blocking=0)), [])
@@ -621,16 +643,51 @@ class GateWorkflowTests(unittest.TestCase):
         self.assertIn('persist-credentials: false', job)
         self.assertNotIn('github.event.', job[job.index('    steps:\n'):])
 
-    def test_unrelated_comments_neither_run_nor_displace_a_queued_check(self):
-        # 同一并发组里新的运行会取消排队中的那个，所以无关评论不能进发布队列，也不能运行 job。
-        relevant = ("github.event.issue.pull_request && github.event.comment.author_association == 'OWNER' && "
-                    "(contains(github.event.comment.body, 'claude-review-verdict') || "
-                    "contains(github.event.changes.body.from, 'claude-review-verdict'))")
-        flat = ' '.join(self.TEXT.split())
-        self.assertIn("(github.event_name != 'issue_comment' || ( " + relevant + " ))", flat)
-        self.assertIn("concurrency: group: >- ${{ github.event_name == 'issue_comment' && !( " + relevant
-                      + " ) && github.run_id || 'pr-merge-gate-publisher' }} cancel-in-progress: false", flat)
+    def expression(self, start, end):
+        return ' '.join(self.section(start, end)[len(start):].split())
+
+    def decide(self, name, event, run_id=1, **inputs):
+        """事件进入哪个并发组，gate 是否运行。"""
+        context = {'github': {'event_name': name, 'event': event, 'run_id': run_id, 'ref': 'refs/heads/main'}, 'inputs': inputs}
+        group = self.expression('\nconcurrency:\n  group: >-\n', '\n  cancel-in-progress: false\n')
+        prefix, body = re.fullmatch(r'(\S*)\$\{\{ (.+) \}\}', group).groups()
+        condition = self.expression('\n    if: >-\n', '\n    runs-on:')
+        return prefix + str(evaluate_expression(body, context)), bool(evaluate_expression(condition, context))
+
+    @staticmethod
+    def comment(number=7, body='<!-- claude-review-verdict sha= -->', association='OWNER', on_pr=True, previous=None):
+        issue = {'number': number, **({'pull_request': {'url': 'https://example.com'}} if on_pr else {})}
+        changes = {} if previous is None else {'changes': {'body': {'from': previous}}}
+        return 'issue_comment', {'issue': issue, 'comment': {'body': body, 'author_association': association}, **changes}
+
+    @staticmethod
+    def run_of(*numbers, trigger='pull_request', sha='a' * 40):
+        return 'workflow_run', {'workflow_run': {'event': trigger, 'head_sha': sha, 'pull_requests': [{'number': n} for n in numbers]}}
+
+    def test_other_prs_cannot_displace_a_queued_check(self):
+        """同一并发组里新的运行会取消排队中的那个，所以一个 PR 的事件只能和自己的事件排队。"""
+        own = [self.comment(), self.comment(body='已撤回', previous='<!-- claude-review-verdict sha= -->'), self.run_of(7)]
+        decisions = [self.decide(*event, run_id=n) for n, event in enumerate(own, 1)] + [self.decide('workflow_dispatch', {}, pr='7')]
         self.assertEqual(self.TEXT.count('concurrency:'), 1)
+        self.assertEqual({runs for _, runs in decisions}, {True})
+        self.assertEqual(len({group for group, _ in decisions}), 1)
+        # 来自 fork 的 PR 不带编号，按提交分组；定时检查和不带编号的手动触发会检查全部 PR，单独一组。
+        fork, scan = self.run_of(sha='c' * 40), ('schedule', {})
+        for event in [self.comment(8), self.run_of(8), fork, scan, ('workflow_dispatch', {'inputs': {'pr': ''}})]:
+            with self.subTest(event=event):
+                group, runs = self.decide(*event)
+                self.assertTrue(runs)
+                self.assertNotEqual(group, decisions[0][0])
+                self.assertEqual(self.decide(*event, run_id=2)[0], group)
+
+    def test_irrelevant_events_neither_run_nor_displace_a_queued_check(self):
+        # push 触发的运行也会带上同分支 PR 的编号，不能进这个 PR 的队列。
+        for event in [self.comment(body='普通评论'), self.comment(association='NONE'), self.comment(on_pr=False),
+                      self.run_of(7, trigger='push'), self.run_of(trigger='push')]:
+            with self.subTest(event=event):
+                (first, runs), (second, _) = self.decide(*event, run_id=101), self.decide(*event, run_id=102)
+                self.assertFalse(runs)
+                self.assertNotEqual(first, second)
 
 
 class CodexEvidenceTests(unittest.TestCase):
