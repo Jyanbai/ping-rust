@@ -10,9 +10,9 @@ use base64::{
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
     Engine,
 };
-use percent_encoding::percent_decode_str;
+use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
-use url::Url;
+use url::{Position, Url};
 use uuid::Uuid;
 
 use crate::{client::VMESS_WS_TLS_CIPHER, h2mux::H2MuxOptions, utils};
@@ -26,6 +26,10 @@ pub use state::{
 };
 
 const DEFAULT_PROXY_PROBE_URL: &str = "https://www.gstatic.com/generate_204";
+
+/// 旧式 Shadowsocks 链接的用户信息保留冒号（第一个用来分隔加密方式和密码），其余符号全部转义。
+const SHADOWSOCKS_USER_INFO: &AsciiSet = &NON_ALPHANUMERIC.remove(b':');
+const SHADOWSOCKS_SERVER_MISSING: &str = "Shadowsocks 链接缺少完整的 @主机:端口；如果密码包含 ? 或 #，请先对密码做百分号编码（? 写成 %3F，# 写成 %23），否则会与插件参数、节点名称混淆";
 
 fn validate_mask(mask: &str) -> Result<()> {
     if mask.is_empty() || mask.len() > 255 || mask.chars().any(char::is_control) {
@@ -432,26 +436,43 @@ fn parse_url_proxy(input: &str, kind: ProxyKind) -> Result<ChainNode> {
     build_node(&url, protocol)
 }
 
-fn parse_shadowsocks(input: &str) -> Result<ChainNode> {
-    let without_scheme = input
+/// 转义用户信息，避免密码中的 `/`、`?`、`#` 被 `Url::parse` 当成服务器地址的结尾。
+/// 主机、端口、插件参数和名称原样保留，仍由 URL 解析校验。
+fn escape_shadowsocks_user_info(input: &str) -> Result<String> {
+    let link = input
         .strip_prefix("ss://")
         .context("Shadowsocks 链接格式无效")?;
-    let payload = without_scheme
-        .split('#')
-        .next()
-        .unwrap_or(without_scheme)
-        .split('?')
-        .next()
-        .unwrap_or(without_scheme);
-    if !payload.contains('@') {
-        let decoded = decode_base64_text(payload).context("Shadowsocks Base64 主体无效")?;
-        let suffix = &without_scheme[payload.len()..];
-        return parse_shadowsocks(&format!("ss://{decoded}{suffix}"));
+    let (payload, suffix) = link.split_at(link.find(['?', '#']).unwrap_or(link.len()));
+
+    // 端口之后、`?` 或 `#` 之前只允许一个 `/`，所以这里最后一个 `@` 一定是用户信息的结尾。
+    // `%XX` 按 URL 规则已是转义，只需补上漏掉的 `/`。
+    if let Some((user_info, server)) = payload.rsplit_once('@') {
+        let user_info = user_info.replace('/', "%2F");
+        return Ok(format!("ss://{user_info}@{server}{suffix}"));
+    }
+    // Base64 不含冒号，所以这是明文链接：`@` 缺失，或被密码中的 `?`、`#` 隔到了后面。
+    if payload.contains(':') {
+        bail!(SHADOWSOCKS_SERVER_MISSING);
     }
 
-    let url = Url::parse(input).context("Shadowsocks 分享链接格式无效")?;
+    // 旧式链接：Base64 的内容是未转义的 `加密方式:密码@主机:端口`，其中的 `%` 也是密码原文。
+    let decoded = decode_base64_text(payload).context("Shadowsocks Base64 主体无效")?;
+    let (user_info, server) = decoded
+        .rsplit_once('@')
+        .context("Shadowsocks Base64 主体必须是 加密方式:密码@主机:端口")?;
+    let user_info = utf8_percent_encode(user_info, SHADOWSOCKS_USER_INFO);
+    Ok(format!("ss://{user_info}@{server}{suffix}"))
+}
+
+fn parse_shadowsocks(input: &str) -> Result<ChainNode> {
+    let link = escape_shadowsocks_user_info(input)?;
+    let url = Url::parse(&link).context("Shadowsocks 分享链接格式无效")?;
     if url.query_pairs().any(|(key, _)| key == "plugin") {
         bail!("当前 shoes 内核不支持 Shadowsocks SIP003 插件链式出口");
+    }
+    // 缺少端口而后面还有 `@`：密码同时含 `@` 和 `?` 或 `#` 时，真正的服务器地址会落到后面。
+    if url.port().is_none() && url[Position::AfterPort..].contains('@') {
+        bail!(SHADOWSOCKS_SERVER_MISSING);
     }
     let raw_user = decode_component(url.username())?;
     let (cipher, password) = if let Some(password) = url.password() {
@@ -1109,7 +1130,7 @@ mod tests {
 
     #[test]
     fn legacy_shadowsocks_links_keep_the_password_byte_for_byte() {
-        // `test/!@#:` 是旧式格式说明里的示例密码；`%2F` 在旧式链接里是密码原文，不是转义。
+        // 旧式链接的密码没有转义，`%2F` 也是原文；`test/!@#:` 混合了多种分隔符并以冒号结尾。
         let passwords = [
             "a/b",
             "a+b",
@@ -1223,6 +1244,14 @@ mod tests {
         ] {
             let error = import_shadowsocks(&uri).unwrap_err();
             assert!(error.contains(message), "{uri}: {error}");
+        }
+    }
+
+    #[test]
+    fn rejects_shadowsocks_links_without_a_body() {
+        // 空主体解码后仍为空，不能把结果当成链接再次解析，否则会无限递归。
+        for uri in ["ss://", "ss://#edge", "ss://?plugin=obfs-local"] {
+            assert!(parse_share_uri(uri).is_err(), "accepted {uri}");
         }
     }
 
