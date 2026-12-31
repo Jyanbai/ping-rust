@@ -1085,6 +1085,147 @@ mod tests {
         assert_eq!(results[0].error.as_deref(), Some("Pool 引用了不存在的节点"));
     }
 
+    /// 导入成功返回（名称，客户端配置），失败返回完整错误，便于直接比较。
+    fn import_shadowsocks(uri: &str) -> Result<(String, ShoesClientConfig), String> {
+        parse_share_uri(uri)
+            .map(|node| (node.name, node.client))
+            .map_err(|error| format!("{error:#}"))
+    }
+
+    fn shadowsocks_node(
+        name: &str,
+        cipher: &str,
+        password: &str,
+        address: &str,
+    ) -> Result<(String, ShoesClientConfig), String> {
+        let protocol = ShoesClientProtocol::Shadowsocks {
+            cipher: cipher.to_owned(),
+            password: password.to_owned(),
+            udp_enabled: true,
+        };
+        let address = address.to_owned();
+        Ok((name.to_owned(), ShoesClientConfig { address, protocol }))
+    }
+
+    #[test]
+    fn legacy_shadowsocks_links_keep_the_password_byte_for_byte() {
+        // `test/!@#:` 是旧式格式说明里的示例密码；`%2F` 在旧式链接里是密码原文，不是转义。
+        let passwords = [
+            "a/b",
+            "a+b",
+            "a=b==",
+            "ab?c",
+            "a#b",
+            "test/!@#:",
+            "100%2F",
+            "server/key==:user/key==",
+        ];
+        for engine in [&STANDARD, &URL_SAFE_NO_PAD] {
+            let imported = passwords.map(|password| {
+                let body = format!("aes-256-gcm:{password}@example.com:8389");
+                import_shadowsocks(&format!("ss://{}#legacy", engine.encode(body)))
+            });
+            let expected = passwords.map(|password| {
+                shadowsocks_node("legacy", "aes-256-gcm", password, "example.com:8389")
+            });
+            assert_eq!(imported, expected);
+        }
+    }
+
+    #[test]
+    fn imports_shadowsocks_2022_keys_with_slashes_from_every_link_form() {
+        for (cipher, key_len) in [
+            ("2022-blake3-aes-128-gcm", 16),
+            ("2022-blake3-aes-256-gcm", 32),
+            ("2022-blake3-chacha20-poly1305", 32),
+        ] {
+            // 0xfb 编码后同时含 `+`、`/` 和 `=`。
+            let key = STANDARD.encode(vec![0xfb_u8; key_len]);
+            let escaped = key
+                .replace('+', "%2B")
+                .replace('/', "%2F")
+                .replace('=', "%3D");
+            let user_info = format!("{cipher}:{key}");
+            // 依次为：旧式整段 Base64、未转义明文、已转义明文、Base64 用户信息。
+            for uri in [
+                format!(
+                    "ss://{}#edge",
+                    STANDARD.encode(format!("{user_info}@example.com:8388"))
+                ),
+                format!("ss://{user_info}@example.com:8388#edge"),
+                format!("ss://{cipher}:{escaped}@example.com:8388#edge"),
+                format!(
+                    "ss://{}@example.com:8388#edge",
+                    URL_SAFE_NO_PAD.encode(&user_info)
+                ),
+            ] {
+                let expected = shadowsocks_node("edge", cipher, &key, "example.com:8388");
+                assert_eq!(import_shadowsocks(&uri), expected, "{uri}");
+            }
+        }
+    }
+
+    #[test]
+    fn accepts_unescaped_slashes_in_shadowsocks_user_info() {
+        // 标准 Base64 编码的用户信息也可能含 `/`。
+        let encoded = STANDARD.encode("aes-256-gcm:ab?c");
+        assert!(encoded.contains('/'), "{encoded}");
+        for (user_info, password) in [
+            ("aes-256-gcm:a/b+c==", "a/b+c=="),
+            ("aes-256-gcm:a/b%2Bc%3D", "a/b+c="),
+            ("aes-256-gcm:p@ss/word", "p@ss/word"),
+            (encoded.as_str(), "ab?c"),
+        ] {
+            // 名称里的 `@`、`/`、`?` 不能影响服务器地址的判断。
+            let uri = format!("ss://{user_info}@example.com:8388/#me@home/a?b");
+            let expected =
+                shadowsocks_node("me@home/a?b", "aes-256-gcm", password, "example.com:8388");
+            assert_eq!(import_shadowsocks(&uri), expected, "{uri}");
+        }
+    }
+
+    #[test]
+    fn rejects_unescaped_query_and_fragment_delimiters_in_shadowsocks_passwords() {
+        for password in ["a?b", "a#b", "a/b?c", "p@ss?word", "p@ss#word"] {
+            let uri = format!("ss://aes-256-gcm:{password}@example.com:8388#edge");
+            let error = import_shadowsocks(&uri).unwrap_err();
+            assert!(
+                error.contains("%3F") && error.contains("%23"),
+                "{password}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_shadowsocks_links_still_check_server_and_plugin() {
+        // 用 `echo` 生成的旧式链接，主体末尾带换行。
+        for (body, address) in [
+            ("aes-256-gcm:a/b@example.com:8389\n", "example.com:8389"),
+            ("aes-256-gcm:a/b@[2001:db8::1]:8389", "[2001:db8::1]:8389"),
+        ] {
+            let imported = import_shadowsocks(&format!("ss://{}#edge", STANDARD.encode(body)));
+            let expected = shadowsocks_node("edge", "aes-256-gcm", "a/b", address);
+            assert_eq!(imported, expected, "{body}");
+        }
+
+        let legacy = STANDARD.encode("aes-256-gcm:a/b@example.com:8389");
+        let without_server = STANDARD.encode("aes-256-gcm:a/b");
+        for (uri, message) in [
+            (format!("ss://{legacy}?plugin=obfs-local#edge"), "SIP003"),
+            (
+                "ss://aes-256-gcm:a/b@example.com:8389/?plugin=obfs-local#edge".to_owned(),
+                "SIP003",
+            ),
+            (
+                format!("ss://{without_server}#edge"),
+                "加密方式:密码@主机:端口",
+            ),
+        ] {
+            let error = import_shadowsocks(&uri).unwrap_err();
+            assert!(error.contains(message), "{uri}: {error}");
+        }
+    }
+
     #[test]
     fn parses_both_sip002_shadowsocks_forms() {
         let user = URL_SAFE_NO_PAD.encode("aes-128-gcm:secret");
