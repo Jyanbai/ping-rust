@@ -646,9 +646,9 @@ class GateWorkflowTests(unittest.TestCase):
     def expression(self, start, end):
         return ' '.join(self.section(start, end)[len(start):].split())
 
-    def decide(self, name, event, run_id=1, **inputs):
+    def decide(self, name, event, run_id=1, ref='refs/heads/main', **inputs):
         """事件进入哪个并发组，gate 是否运行。"""
-        context = {'github': {'event_name': name, 'event': event, 'run_id': run_id, 'ref': 'refs/heads/main'}, 'inputs': inputs}
+        context = {'github': {'event_name': name, 'event': event, 'run_id': run_id, 'ref': ref}, 'inputs': inputs}
         group = self.expression('\nconcurrency:\n  group: >-\n', '\n  cancel-in-progress: false\n')
         prefix, body = re.fullmatch(r'(\S*)\$\{\{ (.+) \}\}', group).groups()
         condition = self.expression('\n    if: >-\n', '\n    runs-on:')
@@ -688,6 +688,10 @@ class GateWorkflowTests(unittest.TestCase):
                 (first, runs), (second, _) = self.decide(*event, run_id=101), self.decide(*event, run_id=102)
                 self.assertFalse(runs)
                 self.assertNotEqual(first, second)
+        # 只有 main 上的手动触发才核对。
+        decisions = [self.decide('workflow_dispatch', {}, run_id=n, ref='refs/heads/feature', pr='7') for n in (101, 102)]
+        self.assertEqual({runs for _, runs in decisions}, {False})
+        self.assertEqual(len({group for group, _ in decisions}), 2)
 
 
 class CodexEvidenceTests(unittest.TestCase):

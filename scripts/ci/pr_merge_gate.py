@@ -94,14 +94,15 @@ def claude_verdict(sha, base, comments):
         if not published_by_claude(comment):
             untrusted = True
             continue
+        # 先查编辑再看是哪个提交：把阻塞结论改成别的提交，也不能退回更早的结论。
+        if not comment.get("created_at") or comment["created_at"] != comment.get("updated_at"):
+            return ["最新的独立审查结论发布后被编辑过，请重新发布"]
         markers = CLAUDE_VERDICT.findall(body)
         if len(lines) != 1 or len(markers) != 1:
             return ["最新的独立审查结论标记重复或格式不对，请按 docs/CLAUDE_REVIEW.md 重新发布"]
         head, reviewed_base, findings, blocking = markers[0]
         if head != sha:
             continue
-        if not comment.get("created_at") or comment["created_at"] != comment.get("updated_at"):
-            return ["独立审查结论发布后被编辑过，请重新发布"]
         if reviewed_base != base:
             return ["独立审查结论的 base 与 PR 当前 base 不一致，请重新审查"]
         if int(blocking) > int(findings):

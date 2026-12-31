@@ -3,8 +3,9 @@
 > **2026-12-31 起暂停使用。** Codex 没有可用额度，规划、实现、审查和回修由 Claude 接管，分工见 `AGENTS.md`。
 > 下面的内容写于 Codex 负责期间，保留供额度恢复后参考。
 >
-> 自动审查和定时自检的触发已经去掉，`/codex` 评论和手动运行还能用。`PR Merge Gate` 只认 Claude 会话的审查结论，
-> Codex 的审查不影响它。恢复 Codex 时要做三件事：
+> 自动审查和定时自检的触发已经去掉，`/codex` 评论和手动运行还能用。检查失败后的自动回修（**Codex CI Fix**）没有去掉，
+> 它只处理 `codex/` 开头的分支，不碰 Claude 的分支；要完全关掉，把仓库变量 `CODEX_CI_FIX` 设为 `off`。
+> `PR Merge Gate` 只认 Claude 会话的审查结论，Codex 的审查不影响它。恢复 Codex 时要做三件事：
 >
 > 1. 按 `codex-code-review.yml` 和 `codex-dispatch.yml` 开头的说明加回触发；
 > 2. 让门禁重新核对 Codex 的审查证明（`scripts/ci/pr_merge_gate.py`）；

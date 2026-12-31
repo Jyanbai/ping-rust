@@ -16,6 +16,12 @@
    独立审查 ping-rust 的 PR <编号>，提交 <head>。先读 main 上的 docs/CLAUDE_REVIEW.md，按它执行。
    ```
 
+4. 结论发布后，确认 PR 上的 `PR Merge Gate` 在这之后更新过。没有更新就手动触发一次：
+
+   ```bash
+   gh api -X POST repos/Jyanbai/ping-rust/actions/workflows/pr-merge-gate.yml/dispatches -f ref=main -f 'inputs[pr]=<编号>'
+   ```
+
 PR 的作者不是所有者时（包括 Dependabot），先取得所有者在对话里的同意，再启动审查。
 
 ## 审查会话的边界
