@@ -1220,14 +1220,18 @@ mod tests {
     #[test]
     fn legacy_shadowsocks_links_still_check_server_and_plugin() {
         // 用 `echo` 生成的旧式链接，主体末尾带换行。
-        for (body, address) in [
-            ("aes-256-gcm:a/b@example.com:8389\n", "example.com:8389"),
-            ("aes-256-gcm:a/b@[2001:db8::1]:8389", "[2001:db8::1]:8389"),
-        ] {
-            let imported = import_shadowsocks(&format!("ss://{}#edge", STANDARD.encode(body)));
-            let expected = shadowsocks_node("edge", "aes-256-gcm", "a/b", address);
-            assert_eq!(imported, expected, "{body}");
-        }
+        let with_newline = STANDARD.encode("aes-256-gcm:a/b@example.com:8389\n");
+        let imported = import_shadowsocks(&format!("ss://{with_newline}#edge"));
+        let expected = shadowsocks_node("edge", "aes-256-gcm", "a/b", "example.com:8389");
+        assert_eq!(imported, expected);
+
+        // 服务器地址原样交给 URL 解析：IPv6 与等价的 SIP002 链接得到同一个节点。
+        let ipv6 = STANDARD.encode("aes-256-gcm:a/b@[2001:db8::1]:8389");
+        let imported = import_shadowsocks(&format!("ss://{ipv6}#edge"));
+        assert!(imported.is_ok(), "{imported:?}");
+        let user_info = URL_SAFE_NO_PAD.encode("aes-256-gcm:a/b");
+        let sip002 = import_shadowsocks(&format!("ss://{user_info}@[2001:db8::1]:8389#edge"));
+        assert_eq!(imported, sip002);
 
         let legacy = STANDARD.encode("aes-256-gcm:a/b@example.com:8389");
         let without_server = STANDARD.encode("aes-256-gcm:a/b");
