@@ -1,5 +1,12 @@
 # Codex Dispatch：在 GitHub 上用评论给 Codex 派任务
 
+> **2026-12-31 起暂停使用。** Codex 没有可用额度，规划、实现、审查和回修由 Claude 接管，分工见 `AGENTS.md`。
+> 下面的内容写于 Codex 负责期间，保留供额度恢复后参考。
+>
+> **自动触发目前还没有关闭。** PR 的 CI 结束后仍会启动 **Codex Code Review**，没有额度时会运行失败或超时。
+> 额度恢复后，它报出 P0/P1 时会自动发 `/codex` 回修，可能和负责该 PR 的 Claude 会话同时改一个分支。
+> 要立即停掉，把仓库变量 `CODEX_REVIEW` 设为 `off`。
+
 `.github/workflows/codex-dispatch.yml` 让仓库所有者用一条评论把任务交给 Codex，Codex 直接在 GitHub Actions 的 runner 上写代码：
 
 | 在哪里评论 | 写法 | 结果 |
