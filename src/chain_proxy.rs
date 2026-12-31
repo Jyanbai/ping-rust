@@ -416,7 +416,7 @@ enum ProxyKind {
 fn parse_url_proxy(input: &str, kind: ProxyKind) -> Result<ChainNode> {
     let url = Url::parse(input).context("代理分享链接格式无效")?;
     url_address(&url)?;
-    let default_sni = url_host(&url)?.to_owned();
+    let default_sni = fallback_sni(&url)?;
     let username = optional_decoded(url.username())?;
     let password = url.password().map(decode_component).transpose()?;
     let base = match kind {
@@ -456,7 +456,9 @@ fn escape_shadowsocks_user_info(input: &str) -> Result<String> {
     }
 
     // 旧式链接：Base64 的内容是未转义的 `加密方式:密码@主机:端口`，其中的 `%` 也是密码原文。
-    let decoded = decode_base64_text(payload).context("Shadowsocks Base64 主体无效")?;
+    // 内容以端口数字结尾，编码后不会以 `/` 结尾，所以末尾的 `/` 只能是 URL 路径，不能一起解码。
+    let body = payload.trim_end_matches('/');
+    let decoded = decode_base64_text(body).context("Shadowsocks Base64 主体无效")?;
     let (user_info, server) = decoded
         .rsplit_once('@')
         .context("Shadowsocks Base64 主体必须是 加密方式:密码@主机:端口")?;
@@ -552,10 +554,12 @@ fn parse_vless(input: &str) -> Result<ChainNode> {
             validate_reality_public_key(&public_key)?;
             let short_id = query.get("sid").cloned().unwrap_or_default();
             validate_reality_short_id(&short_id)?;
+            let sni_hostname = required_sni(&url, &query)?;
+            validate_reality_sni(&sni_hostname)?;
             ShoesClientProtocol::Reality {
                 public_key,
                 short_id,
-                sni_hostname: required_sni(&url, &query)?,
+                sni_hostname,
                 vision,
                 protocol: Box::new(protocol),
             }
@@ -655,15 +659,17 @@ fn url_address(url: &Url) -> Result<String> {
     if port == 0 {
         bail!("分享链接端口必须在 1..=65535 范围内");
     }
-    Ok(if host.contains(':') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    })
+    Ok(format!("{host}:{port}"))
 }
 
+/// IPv6 地址带方括号，可以直接和端口拼接。
 fn url_host(url: &Url) -> Result<&str> {
     url.host_str().context("分享链接缺少服务器地址")
+}
+
+/// 链接没写 SNI 时用服务器地址代替。IPv6 要去掉方括号，否则 shoes 会当成无效的 SNI。
+fn fallback_sni(url: &Url) -> Result<String> {
+    Ok(url_host(url)?.trim_matches(['[', ']']).to_owned())
 }
 
 fn query_map(url: &Url) -> BTreeMap<String, String> {
@@ -698,7 +704,7 @@ fn required_sni(url: &Url, query: &BTreeMap<String, String>) -> Result<String> {
     {
         return Ok(server_name.clone());
     }
-    url_host(url).map(ToOwned::to_owned)
+    fallback_sni(url)
 }
 
 fn validate_reality_public_key(public_key: &str) -> Result<()> {
@@ -718,6 +724,15 @@ fn validate_reality_short_id(short_id: &str) -> Result<()> {
             .all(|character| character.is_ascii_hexdigit())
     {
         bail!("Reality sid 必须是 0..=16 个十六进制字符");
+    }
+    Ok(())
+}
+
+/// shoes 的 Reality 只接受域名作 SNI。导入时就报错，避免存下一个用不了的节点。
+fn validate_reality_sni(sni: &str) -> Result<()> {
+    let host = sni.trim_matches(['[', ']']);
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        bail!("Reality 的 SNI 必须是域名，不能是 IP；请在分享链接中用 sni= 写明服务端配置的域名");
     }
     Ok(())
 }
@@ -1269,6 +1284,27 @@ mod tests {
     }
 
     #[test]
+    fn legacy_shadowsocks_links_treat_a_trailing_slash_as_the_url_path() {
+        // `/` 也是 Base64 字符。三种密码长度对应 Base64 的三种余数，
+        // 其中一种和 `/` 一起解码会多出一个 `?`，让后面的插件参数漏检。
+        for password in ["abc", "ab", "a"] {
+            let body = format!("aes-256-gcm:{password}@example.com:8388");
+            for encoded in [URL_SAFE_NO_PAD.encode(&body), STANDARD.encode(&body)] {
+                for path in ["/", ""] {
+                    let uri = format!("ss://{encoded}{path}?plugin=obfs-local#edge");
+                    let error = import_shadowsocks(&uri).unwrap_err();
+                    assert!(error.contains("SIP003"), "{uri}: {error}");
+
+                    let uri = format!("ss://{encoded}{path}#edge");
+                    let expected =
+                        shadowsocks_node("edge", "aes-256-gcm", password, "example.com:8388");
+                    assert_eq!(import_shadowsocks(&uri), expected, "{uri}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn rejects_shadowsocks_links_without_a_body() {
         // 空主体解码后仍为空，不能把结果当成链接再次解析，否则会无限递归。
         for uri in ["ss://", "ss://#edge", "ss://?plugin=obfs-local"] {
@@ -1399,6 +1435,142 @@ mod tests {
         .unwrap();
         assert_eq!(trojan.protocol_name(), "Trojan-WS-TLS");
         assert!(!trojan.supports_udp_over_tcp());
+    }
+
+    /// 每种可导入的协议各一条指向 `[2001:db8::1]:8443` 的链接，附协议名。
+    /// 除 Reality 和 VMess 必须写 SNI 外，TLS 链接都不写，由服务器地址代替。
+    fn ipv6_links() -> [(&'static str, String); 12] {
+        let addr = "[2001:db8::1]:8443";
+        let user = Uuid::new_v4();
+        let shadowsocks = URL_SAFE_NO_PAD.encode("aes-256-gcm:secret");
+        let legacy = STANDARD.encode(format!("aes-256-gcm:secret@{addr}"));
+        let public_key = URL_SAFE_NO_PAD.encode([7_u8; 32]);
+        let reality = format!("security=reality&pbk={public_key}&sid=0123&sni=www.example.com");
+        let vmess = serde_json::json!({
+            "v": 2, "add": "2001:db8::1", "port": 8443, "id": user, "aid": 0,
+            "scy": "auto", "net": "ws", "type": "none", "host": "edge.example.com",
+            "path": "/ws", "tls": "tls", "sni": "edge.example.com", "insecure": "0"
+        });
+        let vmess = STANDARD.encode(vmess.to_string());
+        [
+            ("SOCKS5", format!("socks5://alice:secret@{addr}")),
+            ("HTTP", format!("http://alice:secret@{addr}")),
+            ("HTTPS", format!("https://alice:secret@{addr}")),
+            ("Shadowsocks", format!("ss://{shadowsocks}@{addr}")),
+            ("Shadowsocks", format!("ss://{legacy}")),
+            ("VLESS", format!("vless://{user}@{addr}")),
+            ("VLESS-TLS", format!("vless://{user}@{addr}?security=tls")),
+            (
+                "VLESS-WS-TLS",
+                format!("vless://{user}@{addr}?security=tls&type=ws"),
+            ),
+            ("VLESS-Reality", format!("vless://{user}@{addr}?{reality}")),
+            ("Trojan-TLS", format!("trojan://secret@{addr}")),
+            ("Trojan-WS-TLS", format!("trojan://secret@{addr}?type=ws")),
+            ("VMess-WS-TLS", format!("vmess://{vmess}")),
+        ]
+    }
+
+    #[test]
+    fn ipv6_servers_are_imported_with_a_single_pair_of_brackets() {
+        let imported = ipv6_links().map(|(_, uri)| {
+            let node = parse_share_uri(&uri).unwrap();
+            let protocol = node.protocol_name();
+            (protocol, node.client.address, node.name)
+        });
+        // 链接没有写名称时，默认名称也由服务器地址生成。
+        let expected = ipv6_links().map(|(protocol, _)| {
+            let address = "[2001:db8::1]:8443".to_owned();
+            let name = format!("{}-{address}", protocol.to_ascii_lowercase());
+            (protocol, address, name)
+        });
+        assert_eq!(imported, expected);
+    }
+
+    #[test]
+    fn tls_links_without_sni_use_the_server_host_without_brackets() {
+        let user = Uuid::new_v4();
+        for (host, server_name) in [
+            ("[2001:db8::1]", "2001:db8::1"),
+            ("203.0.113.10", "203.0.113.10"),
+            ("edge.example.com", "edge.example.com"),
+        ] {
+            for uri in [
+                format!("https://{host}:8443"),
+                format!("vless://{user}@{host}:8443?security=tls"),
+                format!("trojan://secret@{host}:8443"),
+            ] {
+                let node = parse_share_uri(&uri).unwrap();
+                let ShoesClientProtocol::Tls { sni_hostname, .. } = node.client.protocol else {
+                    panic!("expected a TLS node: {uri}");
+                };
+                assert_eq!(sni_hostname, server_name, "{uri}");
+            }
+        }
+    }
+
+    #[test]
+    fn reality_links_require_a_domain_sni() {
+        let user = Uuid::new_v4();
+        let public_key = URL_SAFE_NO_PAD.encode([7_u8; 32]);
+        let link = |host: &str, sni: &str| {
+            format!("vless://{user}@{host}:8443?security=reality&pbk={public_key}&sid=0123{sni}")
+        };
+        // 没写 sni 时会用服务器地址代替，所以地址是 IP 的链接也必须写。
+        for uri in [
+            link("[2001:db8::1]", ""),
+            link("203.0.113.10", ""),
+            link("edge.example.com", "&sni=2001:db8::1"),
+            link("edge.example.com", "&sni=203.0.113.10"),
+        ] {
+            let error = parse_share_uri(&uri).unwrap_err().to_string();
+            assert!(error.contains("SNI 必须是域名"), "{uri}: {error}");
+        }
+        for uri in [
+            link("[2001:db8::1]", "&sni=www.example.com"),
+            link("www.example.com", ""),
+        ] {
+            let node = parse_share_uri(&uri).unwrap();
+            let ShoesClientProtocol::Reality { sni_hostname, .. } = node.client.protocol else {
+                panic!("expected a Reality node: {uri}");
+            };
+            assert_eq!(sni_hostname, "www.example.com", "{uri}");
+        }
+    }
+
+    #[test]
+    fn pinned_shoes_accepts_imported_ipv6_nodes() {
+        let Some(binary) = crate::shoes_e2e::shoes_binary(
+            "chain_proxy::tests::pinned_shoes_accepts_imported_ipv6_nodes",
+            &[
+                crate::shoes_e2e::SHOES_E2E_BIN,
+                crate::shoes_e2e::TEST_SHOES,
+            ],
+        ) else {
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("probe.yaml");
+        let dry_run = |node: &ChainNode| {
+            std::fs::write(&path, probe_config(node, 19080).unwrap()).unwrap();
+            std::process::Command::new(&binary)
+                .arg("--dry-run")
+                .arg(&path)
+                .output()
+                .unwrap()
+        };
+        for (protocol, uri) in ipv6_links() {
+            let mut node = parse_share_uri(&uri).unwrap();
+            let output = dry_run(&node);
+            assert!(
+                output.status.success(),
+                "{protocol}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            // 对照：ping-rust v0.3.7 及更早版本存下的双层方括号地址会被 shoes 拒绝。
+            node.client.address = "[[2001:db8::1]]:8443".to_owned();
+            assert!(!dry_run(&node).status.success(), "{protocol}");
+        }
     }
 
     #[test]

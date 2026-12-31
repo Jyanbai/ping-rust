@@ -338,7 +338,9 @@ sudo ping-rust update --method cargo
 
 Pool 与多 Chain 轮询只表示连接分布，不提供健康检查、自动故障切换或延迟选择。可在 `8) 链式代理 → 7) 测试节点 / Chain → 3) 测试 Pool 内全部节点` 手动逐个排查。
 
-当前支持 SOCKS5、HTTP/HTTPS、Shadowsocks、VLESS TCP/TLS/Reality/WebSocket、Trojan TLS/WebSocket，以及由 ping-rust 生成的 VMess WebSocket TLS 分享链接。Shadowsocks 2022 多用户链接（密码为 `服务端密钥:用户密钥`）仅支持 AES 加密方式，需要 shoes v0.3.5 及以上。ping-rust 目前不支持 Hysteria2、TUIC、WireGuard/WARP 作为链式出口，会返回明确错误，不生成近似配置。HTTP、SOCKS5 和 Trojan 出口不支持 UDP-over-TCP，启用或切换时会再次警告；相关 UDP 请求会失败，不会自动回退直连。
+当前支持 SOCKS5、HTTP/HTTPS、Shadowsocks、VLESS TCP/TLS/Reality/WebSocket、Trojan TLS/WebSocket，以及由 ping-rust 生成的 VMess WebSocket TLS 分享链接。Shadowsocks 2022 多用户链接（密码为 `服务端密钥:用户密钥`）仅支持 AES 加密方式，需要 shoes v0.3.5 及以上。VLESS-Reality 的 SNI 必须是域名：服务器地址是 IP 时，链接里要写明 `sni=`，否则会提示补上。ping-rust 目前不支持 Hysteria2、TUIC、WireGuard/WARP 作为链式出口，会返回明确错误，不生成近似配置。HTTP、SOCKS5 和 Trojan 出口不支持 UDP-over-TCP，启用或切换时会再次警告；相关 UDP 请求会失败，不会自动回退直连。
+
+ping-rust v0.3.7 及更早版本导入的 IPv6 节点，地址多了一层方括号（显示为 `[[…]]:端口`），无法使用。升级不会改动已保存的节点，请删除后重新导入。
 
 “测试节点 / Chain”严格复用临时 shoes SOCKS5 入口执行完整代理请求；Chain 测试会验证所有有序 hop，而不是逐节点测试的集合。Pool 手动测试按成员顺序输出每个节点的可用性、失败原因和耗时，不改变在线路由。测试进程和权限为 `0600` 的临时配置随后立即删除。它不会修改当前出口或线上 systemd 服务。
 
