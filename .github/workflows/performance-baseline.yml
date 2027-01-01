@@ -23,9 +23,11 @@ permissions:
 env:
   GITHUB_TOKEN: ${{ github.token }}
 
+# 同一个 PR 连续推送时取消旧的运行，只测最新提交；push、定时和手动触发每次单独成组，互不取消
+# （按 ref 分组时，main 上排队中的运行会被更新的运行顶掉）。
 concurrency:
-  group: performance-baseline-${{ github.ref }}
-  cancel-in-progress: false
+  group: performance-baseline-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: true
 
 jobs:
   ubuntu-24-04:

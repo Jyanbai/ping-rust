@@ -14,6 +14,11 @@ on:
       - scripts/ci/legacy-upgrade.sh
       - scripts/ci/socks5-secure-acceptance.sh
 
+# 同一个 PR 连续推送时取消旧的运行，只测最新提交；push / 手动触发每次单独成组，互不取消。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
