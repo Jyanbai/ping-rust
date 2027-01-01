@@ -66,6 +66,11 @@ fn load() -> Result<ChainProxyState> {
     Ok(config::load_state()?.chain_proxy)
 }
 
+/// 用户管理保存的单用户路由（用户节点 → 出口）。
+fn user_routes() -> Result<std::collections::BTreeMap<Uuid, config::ProfileRoute>> {
+    crate::users::profile_routes(std::path::Path::new(crate::utils::CONFIG_DIR))
+}
+
 /// 三级页面：照原版先 `_header` 清屏重画，再写标题和一条线。
 fn page(title: &str) -> Result<()> {
     ui::header(title)?;
@@ -347,11 +352,13 @@ async fn add_node() -> Result<()> {
     }
     let change = plan::add_node_change(&state, node.clone());
     // 覆盖正在被规则使用的节点会改 shoes 配置：和后面的规则合成一次提交。
+    let routes = user_routes()?;
     let in_use = existing.is_some_and(|existing| {
-        state
-            .chains
-            .iter()
-            .any(|chain| chain.hops.contains(&ChainHop::Node(existing.id)))
+        plan::node_used_by_user_routes(&state, existing.id, &routes)
+            || state
+                .chains
+                .iter()
+                .any(|chain| chain.hops.contains(&ChainHop::Node(existing.id)))
             || state
                 .pools
                 .iter()
@@ -1048,6 +1055,22 @@ fn pick_one_or_all(count: usize) -> Result<Pick> {
 /// 删除前用原版的 ! 样式先列出全部影响（连带删除的分流、负载均衡组少的成员、
 /// 改出口的轮流分流、一并删除的组和多跳），确认后才提交；没有影响时直接删除。
 async fn remove(label: &str, removal: plan::Removal) -> Result<()> {
+    // 单用户路由还用着要删的对象时提交一定失败：先说明，不进入确认。
+    let blocked = plan::blocked_user_routes(&removal, &user_routes()?);
+    if !blocked.is_empty() {
+        let profiles = config::load_state()?.profiles;
+        println!();
+        ui::err(format!("{label} 正在被用户节点的单独路由使用，不能删除:"));
+        for id in blocked {
+            let name = profiles
+                .iter()
+                .find(|profile| profile.id == id)
+                .map_or_else(|| id.to_string(), |profile| profile.name.clone());
+            println!("    {} 用户节点 {name}", "•".cyan());
+        }
+        ui::text("  请先把这些用户节点的路由改回全局规则（prs users route <节点> global），再删除");
+        return Ok(());
+    }
     if !removal.removed_routes.is_empty() || !removal.notes.is_empty() {
         println!();
         ui::warn(format!("删除 {label} 会同时:"));

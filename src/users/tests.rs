@@ -718,3 +718,56 @@ fn byte_formatting_uses_binary_units() {
     assert_eq!(format_bytes(GIB), "1.00 GB");
     assert_eq!(format_bytes(1536), "1.50 KB");
 }
+
+#[test]
+fn routes_parse_by_name_or_id_and_read_back_from_the_users_file() {
+    let mut chain = ChainProxyState::default();
+    let node = crate::chain_proxy::parse_share_uri("socks5://127.0.0.1:18081#exit").unwrap();
+    let node_id = node.id;
+    chain.nodes.push(node);
+    assert_eq!(parse_route("global", &chain).unwrap(), UserRoute::Global);
+    assert_eq!(parse_route("direct", &chain).unwrap(), UserRoute::Direct);
+    assert_eq!(
+        parse_route("node:exit", &chain).unwrap(),
+        UserRoute::Node { id: node_id }
+    );
+    assert_eq!(
+        parse_route(&format!("node:{node_id}"), &chain).unwrap(),
+        UserRoute::Node { id: node_id }
+    );
+    assert!(parse_route("node:missing", &chain).is_err());
+    assert!(parse_route("pool:exit", &chain).is_err());
+    assert!(parse_route("warp", &chain).is_err());
+    assert_eq!(
+        route_label(&UserRoute::Node { id: node_id }, &chain),
+        "链式节点 exit"
+    );
+
+    let directory = tempfile::tempdir().unwrap();
+    assert!(profile_routes(directory.path()).unwrap().is_empty());
+    let mut file = UsersFile::default();
+    let routed = Uuid::new_v4();
+    file.users
+        .insert(Uuid::new_v4(), UserRecord::default_user());
+    file.users.insert(
+        routed,
+        UserRecord {
+            route: UserRoute::Node { id: node_id },
+            ..UserRecord::default_user()
+        },
+    );
+    store::save(&directory.path().join(store::USERS_FILE_NAME), &file).unwrap();
+    let routes = profile_routes(directory.path()).unwrap();
+    assert_eq!(routes.len(), 1);
+    assert_eq!(routes[&routed], config::ProfileRoute::Node(node_id));
+}
+
+#[test]
+fn a_route_change_in_progress_counts_as_using_user_management() {
+    let mut user = UserRecord::default_user();
+    assert!(!user.in_use());
+    user.route_previous = Some(UserRoute::Direct);
+    assert!(user.in_use());
+    let json = serde_json::to_value(UserRecord::default_user()).unwrap();
+    assert!(json.get("route_previous").is_none() && json.get("route_repair_failures").is_none());
+}

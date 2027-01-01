@@ -361,7 +361,11 @@ impl SecureTarget {
         }
         migrate_listen(&mut state, &snapshot.servers)
             .context("聚合配置与管理状态不一致，无法安全加固")?;
-        ensure_chain_proxy_matches_state(&snapshot.servers, &state)?;
+        ensure_chain_proxy_matches_state(
+            &snapshot.servers,
+            &state,
+            &crate::users::allowed_routes(directory)?,
+        )?;
         Ok(Self {
             state,
             snapshot,

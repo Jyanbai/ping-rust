@@ -812,6 +812,7 @@ async fn cloning_a_node_for_a_user_keeps_every_other_node_and_regenerates_creden
         id,
         name: "socks5-alice".to_owned(),
         port: 20000,
+        route: None,
     };
 
     // 端口、UUID 和名称冲突在改动前拒绝。
@@ -820,6 +821,7 @@ async fn cloning_a_node_for_a_user_keeps_every_other_node_and_regenerates_creden
         id,
         name: "socks5-alice".to_owned(),
         port: parent.port,
+        route: None,
     };
     assert!(preflight_clone(&current, &taken).is_err());
     let duplicate_name = CloneRequest {
@@ -827,6 +829,7 @@ async fn cloning_a_node_for_a_user_keeps_every_other_node_and_regenerates_creden
         id,
         name: parent.name.clone(),
         port: 20000,
+        route: None,
     };
     assert!(preflight_clone(&current, &duplicate_name).is_err());
     let duplicate_id = CloneRequest {
@@ -834,6 +837,7 @@ async fn cloning_a_node_for_a_user_keeps_every_other_node_and_regenerates_creden
         id: parent.id,
         name: "socks5-alice".to_owned(),
         port: 20000,
+        route: None,
     };
     assert!(preflight_clone(&current, &duplicate_id).is_err());
     preflight_clone(&current, &request).unwrap();
@@ -881,4 +885,149 @@ async fn cloning_a_node_for_a_user_keeps_every_other_node_and_regenerates_creden
     assert_eq!(deleted.profile.id, id);
     drop(deleted);
     assert!(read_entries(path) == expected);
+}
+
+fn route_json(route: &Option<ProfileRoute>) -> Value {
+    match route {
+        None => json!({"type": "global"}),
+        Some(ProfileRoute::Direct) => json!({"type": "direct"}),
+        Some(ProfileRoute::Node(id)) => json!({"type": "node", "id": id}),
+        Some(ProfileRoute::Chain(id)) => json!({"type": "chain", "id": id}),
+        Some(ProfileRoute::Pool(id)) => json!({"type": "pool", "id": id}),
+    }
+}
+
+fn write_user_route(
+    path: &Path,
+    id: Uuid,
+    route: &Option<ProfileRoute>,
+    previous: Option<&Option<ProfileRoute>>,
+) {
+    let mut user = json!({"name": "default", "route": route_json(route)});
+    if let Some(previous) = previous {
+        user["route_previous"] = route_json(previous);
+    }
+    let file = json!({"version": 1, "users": {id.to_string(): user}});
+    fs::write(path.join("ping-rust-users.json"), file.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn user_routes_survive_global_routing_changes_and_protect_their_target() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let (state, _) = write_fixture(path).await;
+    let first = crate::chain_proxy::parse_share_uri("socks5://127.0.0.1:18081#exit-a").unwrap();
+    let second = crate::chain_proxy::parse_share_uri("socks5://127.0.0.1:18082#exit-b").unwrap();
+    let (a, b) = (first.id, second.id);
+    for change in [
+        ChainProxyChange::Add(first),
+        ChainProxyChange::Add(second),
+        ChainProxyChange::SetEnabled(true),
+    ] {
+        drop(
+            update_chain_proxy_at(path, change, lock(path), false)
+                .await
+                .unwrap(),
+        );
+    }
+    let routed = state.profiles[1].id;
+    // 和 users route 一样的顺序：先写新路由并记下原路由，再改配置，改完清掉原路由。
+    let current_route = std::cell::RefCell::new(None::<ProfileRoute>);
+    let set_route = |route: Option<ProfileRoute>| {
+        let previous = current_route.replace(route.clone());
+        async move {
+            write_user_route(path, routed, &route, Some(&previous));
+            update_profile_at(
+                path,
+                routed,
+                ProfileChange::Route(route.clone()),
+                lock(path),
+                false,
+            )
+            .await
+            .map(drop)?;
+            write_user_route(path, routed, &route, None);
+            anyhow::Ok(())
+        }
+    };
+    let current = || load_state_from(&path.join("ping-rust-state.json")).unwrap();
+    let rendered = |route: &ProfileRoute| {
+        crate::yaml::to_value(render_profile_route(&current().chain_proxy, route).unwrap()).unwrap()
+    };
+    let global = || crate::yaml::to_value(chain_proxy_rules(&current())).unwrap();
+
+    // 链式代理开着时：node A → node B → 全局 → 直连 → node A 都能改。
+    set_route(Some(ProfileRoute::Node(a))).await.unwrap();
+    assert!(read_entries(path)[1]["rules"] == rendered(&ProfileRoute::Node(a)));
+    set_route(Some(ProfileRoute::Node(b))).await.unwrap();
+    assert!(read_entries(path)[1]["rules"] == rendered(&ProfileRoute::Node(b)));
+    set_route(None).await.unwrap();
+    assert!(read_entries(path)[1]["rules"] == global());
+    set_route(Some(ProfileRoute::Direct)).await.unwrap();
+    set_route(Some(ProfileRoute::Node(a))).await.unwrap();
+    let own = rendered(&ProfileRoute::Node(a));
+    assert!(read_entries(path)[1]["rules"] == own);
+    assert!(route_mismatches(path).unwrap().is_empty());
+
+    // 改全局分流：其他节点跟着变，用户节点保持自己的路由。
+    let rule = crate::chain_proxy::RoutingRule {
+        id: Uuid::new_v4(),
+        name: "docs".to_owned(),
+        enabled: true,
+        masks: vec!["203.0.113.0/24".to_owned()],
+        target: crate::chain_proxy::RouteTarget::Direct,
+    };
+    drop(
+        update_chain_proxy_at(path, ChainProxyChange::AddRule(rule), lock(path), false)
+            .await
+            .unwrap(),
+    );
+    let entries = read_entries(path);
+    assert!(entries[0]["rules"] == global() && entries[2]["rules"] == global());
+    assert!(entries[1]["rules"] == own);
+    assert!(read_yaml::<Value>(&profile_file(path, &state.profiles[1]))["rules"] == own);
+
+    // 还有用户路由指向这个链式节点时不能删除它。
+    let error = update_chain_proxy_at(path, ChainProxyChange::Delete(a), lock(path), false)
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        format!("{error:#}").contains("改回使用全局规则"),
+        "{error:#}"
+    );
+
+    // 写完用户数据、还没改配置时中断：配置里还是原路由 A，其他操作照常，
+    // 同步能发现不一致；下次改全局分流时按用户数据写入 B。
+    write_user_route(
+        path,
+        routed,
+        &Some(ProfileRoute::Node(b)),
+        Some(&Some(ProfileRoute::Node(a))),
+    );
+    assert_eq!(
+        route_mismatches(path).unwrap(),
+        vec![(routed, Some(ProfileRoute::Node(b)))]
+    );
+    let name = ProfileChange::Name("renamed".to_owned());
+    drop(
+        update_profile_at(path, state.profiles[0].id, name, lock(path), false)
+            .await
+            .unwrap(),
+    );
+    drop(
+        update_chain_proxy_at(path, ChainProxyChange::Delete(a), lock(path), false)
+            .await
+            .unwrap(),
+    );
+    assert!(read_entries(path)[1]["rules"] == rendered(&ProfileRoute::Node(b)));
+    assert!(route_mismatches(path).unwrap().is_empty());
+
+    // 只接受自己的当前或原路由：路由为全局规则的用户节点照常按全局规则比对。
+    write_user_route(path, routed, &None, None);
+    let error = update_chain_proxy_at(path, ChainProxyChange::SetEnabled(false), lock(path), false)
+        .await
+        .err()
+        .unwrap();
+    assert!(format!("{error:#}").contains("不一致"), "{error:#}");
 }
