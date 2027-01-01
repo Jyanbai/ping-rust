@@ -964,14 +964,19 @@ mod tests {
     #[test]
     fn known_release_downgrade_is_blocked_unless_explicitly_allowed() {
         assert!(!downgrade_allowed(
-            Some("0.3.9"),
+            Some("0.4.1"),
             Some(SHOES_RELEASE_TAG),
             false
         ));
         assert!(downgrade_allowed(
-            Some("0.3.9"),
+            Some("0.4.1"),
             Some(SHOES_RELEASE_TAG),
             true
+        ));
+        assert!(downgrade_allowed(
+            Some("0.3.8"),
+            Some(SHOES_RELEASE_TAG),
+            false
         ));
         assert!(downgrade_allowed(
             Some("0.3.7"),
