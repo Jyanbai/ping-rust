@@ -1347,13 +1347,27 @@ async fn chain_proxy_menu() -> Result<()> {
 }
 
 async fn add_chain_node() -> Result<()> {
-    let parsed = input::validated_text("粘贴分享链接", None, false, chain_proxy::parse_share_uri)?;
+    let (parsed, notices) = input::validated_text(
+        "粘贴分享链接",
+        None,
+        false,
+        chain_proxy::parse_share_uri_with_notices,
+    )?;
     println!(
         "识别结果：{} | {} | {}",
         parsed.name,
         parsed.protocol_name(),
         parsed.address()
     );
+    for notice in &notices {
+        println!("{} {notice}", "注意：".yellow());
+    }
+    if parsed.first_hop_only() {
+        println!(
+            "{} 只能作为 Chain 的第一跳，不能放在其他节点之后。",
+            parsed.protocol_name()
+        );
+    }
     let name = input::checked_text(
         "节点名称",
         Some(&parsed.name),

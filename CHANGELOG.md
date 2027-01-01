@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- 链式代理可以导入 Hysteria2 分享链接（`hysteria2://`、`hy2://`）作为出口，支持 Salamander 混淆、端口跳跃和证书指纹；Hysteria2 只能作为 Chain 的第一跳，需要 shoes v0.3.8 及以上稳定版（#215）。有 Hysteria2 节点时链式代理状态写进新字段 `chain_proxy_extended`，v0.2.1 仍能读取；降级前请先删除这些节点。
 - 默认 shoes 升级到 v0.4.0（commit `9ca63e80`）。ping-rust 生成的配置不含 v0.4.0 删除的字段，受管协议和 state 格式不变，已有节点无需迁移，也不需要重新导出客户端配置。请先升级 ping-rust，再升级 shoes。
 - 仍装着 v0.3.8 源码构建的节点保留热重载。
 - 行为变化：v0.4.0 的 VLESS/VMess 入站对 XUDP 先按主机名匹配规则，链式代理的域名规则也作用于经 XUDP 的 UDP；命中规则而出口不支持 UDP 时请求失败。

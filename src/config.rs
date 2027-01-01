@@ -1000,6 +1000,34 @@ async fn ensure_installed_chain_quic_udp_routing(state: &ManagedState) -> Result
 #[cfg(test)]
 const QUIC_UDP_ROUTING_BLOCKER: Option<&str> = Some("无法确认版本");
 
+/// Hysteria2 出口要求已安装的 shoes 是 v0.3.8 及以上稳定版（与 QUIC 入站同一个门槛）。
+async fn ensure_installed_native_quic_outbounds(state: &ManagedState) -> Result<()> {
+    let Some(node) = state
+        .chain_proxy
+        .nodes
+        .iter()
+        .find(|node| node.needs_native_quic_client())
+    else {
+        return Ok(());
+    };
+    let blocker = crate::installer::installed_quic_udp_routing_blocker().await;
+    native_quic_outbound_blocker(node, blocker.as_deref())
+}
+
+fn native_quic_outbound_blocker(
+    node: &crate::chain_proxy::ChainNode,
+    blocker: Option<&str>,
+) -> Result<()> {
+    if let Some(reason) = blocker {
+        bail!(
+            "无法保存 {} 链式节点 {}：{reason}。请先升级 shoes 至 v0.3.8 或更高的稳定版",
+            node.protocol_name(),
+            node.name
+        );
+    }
+    Ok(())
+}
+
 fn ensure_chain_proxy_has_no_direct_udp_path(
     state: &ManagedState,
     quic_udp_routing_blocker: Option<&str>,
@@ -2910,6 +2938,9 @@ async fn update_chain_proxy_at(
     ensure_chain_proxy_matches_state(&snapshot.servers, &state)?;
     state.chain_proxy.apply(change)?;
     ensure_installed_chain_quic_udp_routing(&state).await?;
+    if validate_with_shoes {
+        ensure_installed_native_quic_outbounds(&state).await?;
+    }
     let configuration_changed = snapshot.replace_rules(&chain_proxy_rules(&state))?;
     let has_servers = !snapshot.servers.is_empty();
     let (yaml, rollback) = snapshot.prepare(&state.profiles)?;
@@ -4027,6 +4058,23 @@ mod tests {
         let legacy = current.replace("client_chains:", "client_chain:");
         let parsed: Vec<ServerConfig> = crate::yaml::from_str(&legacy).unwrap();
         assert!(parsed[0].rules == server.rules);
+    }
+
+    #[test]
+    fn hysteria2_chain_nodes_require_a_stable_shoes_0_3_8_or_newer() {
+        let node = crate::chain_proxy::parse_share_uri("hysteria2://secret@203.0.113.10:8443#hy2")
+            .unwrap();
+        native_quic_outbound_blocker(&node, None).unwrap();
+        let error = native_quic_outbound_blocker(
+            &node,
+            Some("当前 shoes 低于 v0.3.8、为预发布版或无法确认版本"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("Hysteria2 链式节点 hy2") && error.contains("升级 shoes 至 v0.3.8"),
+            "{error}"
+        );
     }
 
     #[test]
