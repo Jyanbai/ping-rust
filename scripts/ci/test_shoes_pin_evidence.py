@@ -29,9 +29,9 @@ class ShoesPinEvidenceTests(unittest.TestCase):
     @patch.object(evidence, "collect", side_effect=lambda tag, commit: {"tag": tag, "commit": commit})
     def test_collects_new_baseline_and_only_an_explicit_candidate(self, collect, run, _machine, _system):
         run.return_value.stdout = COMMIT
-        baseline = ("v0.3.8", "7680938b96a245a21d9e481ad009205b956e4436")
+        baseline = ("v0.4.0", "9ca63e8082c74b902dd521f8b4307ede962ceac1")
         self.assertEqual(evidence.BASELINE_MUSL_SHA256,
-                         "83a31e39a622b0a28d74b8c73488bb8aa42b1758251b355685f65c80f484e5a6")
+                         "357423050bd798caf7d1c1fc0411011f27cf8fbed6c2943372a03fc423b8bbcb")
         for args, expected in (
             ([], [baseline]),
             (["--candidate-tag", TAG], [baseline, (TAG, None)]),
@@ -53,7 +53,7 @@ class ShoesPinEvidenceTests(unittest.TestCase):
         for args in (
             ["--expected-candidate-commit", COMMIT],
             ["--candidate-tag", "latest"],
-            ["--candidate-tag", "v0.3.8"],
+            ["--candidate-tag", "v0.4.0"],
             ["--candidate-tag", TAG, "--expected-candidate-commit", "invalid"],
         ):
             with self.subTest(args=args), patch("sys.argv", ["shoes_pin_evidence.py", *args]), redirect_stderr(io.StringIO()):
@@ -160,12 +160,12 @@ class ShoesPinEvidenceTests(unittest.TestCase):
     def test_rejects_new_baseline_digest_mismatch_before_download(self, download):
         asset = {
             "name": ASSET,
-            "browser_download_url": f"{evidence.REPOSITORY}/releases/download/v0.3.8/{ASSET}",
+            "browser_download_url": f"{evidence.REPOSITORY}/releases/download/v0.4.0/{ASSET}",
             "digest": "sha256:" + "0" * 64,
             "size": 1,
         }
         with self.assertRaisesRegex(ValueError, "API SHA-256 与基线 pin 不符"):
-            evidence.verify_asset("v0.3.8", asset, Path("."))
+            evidence.verify_asset("v0.4.0", asset, Path("."))
         download.assert_not_called()
 
 

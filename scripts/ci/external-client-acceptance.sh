@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# External client acceptance for shoes v0.3.8. Every downloaded binary is
+# External client acceptance for shoes v0.4.0. Every downloaded binary is
 # pinned to a release and checked before execution. Snell results are recorded
 # per cipher because Mihomo's schema only exposes the AES-128-GCM variant.
 set -euo pipefail
 
 PING_RUST="${PING_RUST:-target/release/ping-rust}"
-SHOES_SHA256=83a31e39a622b0a28d74b8c73488bb8aa42b1758251b355685f65c80f484e5a6
+SHOES_SHA256=357423050bd798caf7d1c1fc0411011f27cf8fbed6c2943372a03fc423b8bbcb
+SHOES_38_SHA256=83a31e39a622b0a28d74b8c73488bb8aa42b1758251b355685f65c80f484e5a6
 SHOES_37_SHA256=c594d7b30b474b6b3ab4cd30cc0996ba39aac2e66ffaadd725894037866a2705
 XRAY_26_TAG=v26.6.27
 XRAY_26_SHA256=b3e5902d06d6282fe53cfa2fc426058b9aeaa429b2c812e20887cd47f26d08bf
@@ -27,6 +28,7 @@ prepare_pinned() {
   local directory="$1" version="$2" digest="$SHOES_SHA256"
   local -a bounds=()
   if [[ "$version" == v0.3.7 ]]; then digest="$SHOES_37_SHA256"; fi
+  if [[ "$version" == v0.3.8 ]]; then digest="$SHOES_38_SHA256"; fi
   [[ "${5:-}" != bounded ]] || bounds=(-q --proto-redir '=https' --connect-timeout 8 --max-time 35 --retry-max-time 45)
   pinned_archive "${3:-}" "$directory/shoes.tar.gz" "$digest" \
     "https://github.com/cfal/shoes/releases/download/${version}/shoes-x86_64-unknown-linux-musl.tar.gz" "${bounds[@]}"
@@ -54,7 +56,7 @@ case "${1:-}" in
     exec python3 -B "$(dirname -- "$0")/xhttp_stress.py" "$@"
     ;;
   --prepare-xhttp-stress)
-    [[ "$#" == 5 && "$2" == /* && -d "$2" && ( "$3" == v0.3.8 || "$3" == v0.3.7 ) ]]
+    [[ "$#" == 5 && "$2" == /* && -d "$2" && ( "$3" == v0.4.0 || "$3" == v0.3.8 || "$3" == v0.3.7 ) ]]
     prepare_pinned "$2" "$3" "$4" "$5" bounded
     exit 0
     ;;
@@ -80,7 +82,7 @@ WORK="${WORK:-$RUNNER_TEMP/ping-rust-external-clients}"
 mkdir -p "$WORK/bin" "$WORK/logs" "$WORK/http"
 printf 'external client acceptance\n' >"$WORK/http/marker"
 
-prepare_pinned "$WORK/bin" v0.3.8
+prepare_pinned "$WORK/bin" v0.4.0
 SHOES="$WORK/bin/shoes"
 XRAY_26="$WORK/bin/xray-26/xray"
 
