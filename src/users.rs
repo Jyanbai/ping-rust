@@ -28,6 +28,7 @@ use time::Date;
 use uuid::Uuid;
 
 use crate::{
+    chain_proxy::ChainProxyState,
     config::{self, ManagedProfile, ManagedState, Protocol},
     utils,
 };
@@ -44,6 +45,97 @@ pub(crate) const IP_LIMIT_NOTE: &str =
 
 fn users_path() -> PathBuf {
     PathBuf::from(store::USERS_FILE)
+}
+
+/// 配置目录里用户数据保存的单用户路由（不含使用全局规则的用户）。
+/// 生成 shoes 配置时这些节点用自己的路由，不套用全局分流规则。
+pub(crate) fn profile_routes(directory: &Path) -> Result<BTreeMap<Uuid, config::ProfileRoute>> {
+    let Some(file) = store::load(&directory.join(store::USERS_FILE_NAME))? else {
+        return Ok(BTreeMap::new());
+    };
+    Ok(file
+        .users
+        .iter()
+        .filter_map(|(id, user)| user.route.to_profile_route().map(|route| (*id, route)))
+        .collect())
+}
+
+/// 解析路由：global、direct、node:名称、chain:名称、pool:名称（名称也可以写 UUID）。
+pub(crate) fn parse_route(text: &str, chain: &ChainProxyState) -> Result<UserRoute> {
+    let text = text.trim();
+    match text {
+        "global" => return Ok(UserRoute::Global),
+        "direct" => return Ok(UserRoute::Direct),
+        _ => {}
+    }
+    let (kind, name) = text
+        .split_once(':')
+        .context("路由写法：global、direct、node:名称、chain:名称或 pool:名称")?;
+    let pick = |items: Vec<(Uuid, &str)>, label: &str| -> Result<Uuid> {
+        items
+            .iter()
+            .find(|(id, item)| *item == name || id.to_string() == name)
+            .map(|(id, _)| *id)
+            .with_context(|| format!("未找到{label} {name}"))
+    };
+    Ok(match kind {
+        "node" => UserRoute::Node {
+            id: pick(
+                chain
+                    .nodes
+                    .iter()
+                    .map(|n| (n.id, n.name.as_str()))
+                    .collect(),
+                "链式代理节点",
+            )?,
+        },
+        "chain" => UserRoute::Chain {
+            id: pick(
+                chain
+                    .chains
+                    .iter()
+                    .map(|c| (c.id, c.name.as_str()))
+                    .collect(),
+                "Chain",
+            )?,
+        },
+        "pool" => UserRoute::Pool {
+            id: pick(
+                chain
+                    .pools
+                    .iter()
+                    .map(|p| (p.id, p.name.as_str()))
+                    .collect(),
+                "负载均衡组",
+            )?,
+        },
+        _ => bail!("路由写法：global、direct、node:名称、chain:名称或 pool:名称"),
+    })
+}
+
+/// 路由的显示文字。
+pub(crate) fn route_label(route: &UserRoute, chain: &ChainProxyState) -> String {
+    let name = |items: &mut dyn Iterator<Item = (Uuid, String)>, id: &Uuid| {
+        items
+            .find(|(item, _)| item == id)
+            .map_or_else(|| "（已不存在）".to_owned(), |(_, name)| name)
+    };
+    match route {
+        UserRoute::Global => "全局规则".to_owned(),
+        UserRoute::Direct => "直连".to_owned(),
+        UserRoute::Node { id } => format!(
+            "链式节点 {}",
+            name(&mut chain.nodes.iter().map(|n| (n.id, n.name.clone())), id)
+        ),
+        UserRoute::Chain { id } => format!(
+            "Chain {}",
+            name(&mut chain.chains.iter().map(|c| (c.id, c.name.clone())), id)
+        ),
+        UserRoute::Pool { id } => format!(
+            "负载均衡组 {}",
+            name(&mut chain.pools.iter().map(|p| (p.id, p.name.clone())), id)
+        ),
+    }
 }
 
 // ---- 纯逻辑：记录整理、到期、配额、按月重置 ----
@@ -183,6 +275,12 @@ struct Session {
 impl Session {
     /// 调用方必须已持有配置锁。
     fn open(create: bool) -> Result<Option<Self>> {
+        Self::open_with(create, true)
+    }
+
+    /// `attribute` 为 false 时只清零计数器，不把读到的流量记到用户头上（恢复备份时用：
+    /// 这些流量属于恢复前的用户数据，不属于恢复出来的用户）。
+    fn open_with(create: bool, attribute: bool) -> Result<Option<Self>> {
         let path = users_path();
         let (mut file, first_use) = match store::load(&path)? {
             Some(file) => (file, false),
@@ -217,7 +315,7 @@ impl Session {
             .filter(|name| traffic_objects.counters.contains_key(name))
             .collect();
         let deltas = nft::reset_counters(&binary, &names)?;
-        for (key, id) in &keys {
+        for (key, id) in keys.iter().filter(|_| attribute) {
             let (upload, download) = nft::counter_bytes(&deltas, key);
             if let Some(user) = file.users.get_mut(id) {
                 user.upload_bytes = user.upload_bytes.saturating_add(upload);
@@ -435,6 +533,7 @@ pub(crate) async fn add_user(request: AddUserRequest) -> Result<AddedUser> {
         id,
         name: profile_name_for(&session.state, protocol, &request.name, id),
         port,
+        route: request.route.to_profile_route(),
     };
     config::preflight_clone(&session.state, &clone)?;
     session.file.users.insert(
@@ -480,6 +579,35 @@ fn remove_pending(id: Uuid) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// 设置单用户路由并立刻写进 shoes 配置；优先于全局分流规则。
+pub(crate) async fn set_route(id: Uuid, route: UserRoute) -> Result<()> {
+    utils::require_linux_root()?;
+    {
+        let _lock = lock()?;
+        let file = store::load(&users_path())?.context("还没有添加过用户")?;
+        if !file.users.contains_key(&id) {
+            bail!("未找到用户节点 {id}");
+        }
+    }
+    let result = crate::deployment::update_and_activate(
+        id,
+        config::ProfileChange::Route(route.to_profile_route()),
+    )
+    .await?;
+    // 配置锁仍由 result 持有。
+    let saved = save_route(id, route);
+    drop(result);
+    saved.context(
+        "路由已写进 shoes 配置，但保存用户数据失败；以后改全局分流规则时这个用户会回到全局规则",
+    )
+}
+
+fn save_route(id: Uuid, route: UserRoute) -> Result<()> {
+    let mut file = store::load(&users_path())?.context("用户数据文件不见了")?;
+    file.users.get_mut(&id).context("用户记录不见了")?.route = route;
+    store::save(&users_path(), &file)
 }
 
 /// 删除用户节点；default 用户（原有节点）不能在这里删除。
@@ -666,7 +794,7 @@ pub(crate) fn resync_after_restore() {
 }
 
 fn rebuild_after_restore() -> Result<()> {
-    let Some(mut session) = Session::open(false)? else {
+    let Some(mut session) = Session::open_with(false, false)? else {
         return Ok(());
     };
     // 备份里的指纹描述的是备份时的规则，和内核里现在的规则无关：两张表都按恢复的数据重建。
@@ -807,6 +935,7 @@ pub(crate) struct UserView {
     pub ip_limit: Option<u32>,
     pub online_ips: Vec<String>,
     pub route: UserRoute,
+    pub route_label: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -823,7 +952,7 @@ pub(crate) struct Overview {
     pub timer_installed: bool,
     pub timer_active: bool,
     pub nftables: bool,
-    /// 单用户路由这一版只保存，生成 shoes 配置时还不生效。
+    /// 单用户路由已写进 shoes 配置（旧版本为 false，只保存不生效）。
     pub routes_applied: bool,
 }
 
@@ -889,6 +1018,7 @@ pub(crate) fn overview() -> Result<Overview> {
             ip_limit: user.ip_limit,
             online_ips: nft::online_addresses(&online, &key),
             route: user.route.clone(),
+            route_label: route_label(&user.route, &state.chain_proxy),
         };
         let protocol = profile.protocol();
         match groups
@@ -921,7 +1051,7 @@ pub(crate) fn overview() -> Result<Overview> {
         timer_installed: timer::installed(),
         timer_active: timer::timer_active(),
         nftables: binary.is_some(),
-        routes_applied: false,
+        routes_applied: true,
     })
 }
 
@@ -991,9 +1121,12 @@ pub enum Command {
         /// 到期：天数（如 30）或日期（如 2026-03-01）
         #[arg(long)]
         expire: Option<String>,
-        /// 最多几个 IP 同时使用
+        /// IPv4 和 IPv6 /64 各最多 N 个同时使用（按 IP 计，不是设备数；空闲 2 分钟释放）
         #[arg(long)]
         ip_limit: Option<u32>,
+        /// 路由：global（默认）、direct、node:名称、chain:名称、pool:名称
+        #[arg(long)]
+        route: Option<String>,
         /// 指定端口；默认在 20000-20999 自动选择
         #[arg(long)]
         port: Option<u16>,
@@ -1025,8 +1158,10 @@ pub enum Command {
     Disable { node: String },
     /// 设置到期：天数、日期（YYYY-MM-DD），0 表示永不过期
     Expire { node: String, value: String },
-    /// 设置同时使用的 IP 数上限，0 表示不限（按 IP 计，不是设备数）
+    /// 设置 IP 数上限：IPv4 和 IPv6 /64 各最多 N 个，0 表示不限（按 IP 计，不是设备数）
     IpLimit { node: String, limit: u32 },
+    /// 设置用户路由：global、direct、node:名称、chain:名称、pool:名称
+    Route { node: String, route: String },
     /// 流量统计设置
     Settings {
         /// 启用或停用自动同步
@@ -1089,7 +1224,7 @@ fn print_overview(overview: &Overview) {
                 .map_or_else(|| "不限".to_owned(), |limit| limit.to_string());
             let ips = format!("IPv4 {ipv4}/{limit}，IPv6 /64 {ipv6}/{limit}");
             println!(
-                "  {} 端口 {} 已用 {} / {} 状态 {} 到期 {} IP {} [{}]",
+                "  {} 端口 {} 已用 {} / {} 状态 {} 到期 {} IP {} 路由 {} [{}]",
                 user.name,
                 user.port,
                 format_bytes(user.used_bytes),
@@ -1097,6 +1232,7 @@ fn print_overview(overview: &Overview) {
                 status,
                 expire,
                 ips,
+                user.route_label,
                 user.id
             );
         }
@@ -1150,9 +1286,14 @@ pub async fn run(command: Command) -> Result<()> {
             quota_gb,
             expire,
             ip_limit,
+            route,
             port,
             allow_insecure,
         } => {
+            let route = match route.as_deref() {
+                None => UserRoute::Global,
+                Some(text) => parse_route(text, &config::load_state()?.chain_proxy)?,
+            };
             let today = store::beijing_now().date();
             let expire_date = match expire.as_deref() {
                 None => None,
@@ -1164,7 +1305,7 @@ pub async fn run(command: Command) -> Result<()> {
                 quota_gb,
                 expire_date,
                 ip_limit: ip_limit.filter(|limit| *limit > 0),
-                route: UserRoute::Global,
+                route,
                 port,
             })
             .await?;
@@ -1245,6 +1386,14 @@ pub async fn run(command: Command) -> Result<()> {
                 Some(limit) => println!("IPv4 和 IPv6 /64 各最多 {limit} 个同时使用"),
             }
             println!("{IP_LIMIT_NOTE}");
+            Ok(())
+        }
+        Command::Route { node, route } => {
+            let state = config::load_state()?;
+            let route = parse_route(&route, &state.chain_proxy)?;
+            let label = route_label(&route, &state.chain_proxy);
+            set_route(resolve(&node)?, route).await?;
+            println!("路由已改为：{label}");
             Ok(())
         }
         Command::Settings {

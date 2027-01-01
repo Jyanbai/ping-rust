@@ -1,5 +1,5 @@
 #[cfg(test)]
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::{
     fs,
     io::Write,
@@ -67,8 +67,10 @@ use commit::{
 };
 use commit::{commit_prepared, commit_prepared_with_state_writer};
 use managed_yaml::ManagedYaml;
-pub(crate) use routing::chain_value;
-use routing::{render_legacy_rules, render_rules};
+pub(crate) use routing::{chain_value, ProfileRoute};
+use routing::{
+    is_profile_route_rendering, render_legacy_rules, render_profile_route, render_rules,
+};
 use schema::{
     default_h3_alpn, ChainRule, InnerProtocol, NaiveUser, QuicSettings, RealityTarget,
     ServerConfig, ServerProtocol, ServerRule, ShadowTlsHandshake, ShadowTlsTarget,
@@ -486,15 +488,23 @@ pub enum ProfileChange {
     Socks5Username(String),
     Socks5Authentication(bool),
     UdpEnabled(bool),
-    AnyTlsUserPassword { index: usize, password: String },
+    AnyTlsUserPassword {
+        index: usize,
+        password: String,
+    },
     NaiveUsername(String),
     NaivePassword(String),
     NaiveServerName(String),
-    NaiveCertificate { certificate: PathBuf, key: PathBuf },
+    NaiveCertificate {
+        certificate: PathBuf,
+        key: PathBuf,
+    },
     RegenerateNaiveCertificate,
     NaivePadding(bool),
     NaiveUdpEnabled(bool),
     NaiveFallback(Option<String>),
+    /// 单用户路由；`None` 表示改回使用全局分流规则。
+    Route(Option<ProfileRoute>),
 }
 
 pub struct GenerationResult {
@@ -867,6 +877,51 @@ fn apply_chain_proxy_rules(servers: &mut [ServerConfig], state: &ManagedState) {
     }
 }
 
+/// 单用户路由的规则；指向的链式代理对象已不存在时报错。
+fn profile_route_rules(state: &ManagedState, route: &ProfileRoute) -> Result<Vec<ServerRule>> {
+    render_profile_route(&state.chain_proxy, route).context(
+        "用户路由指向的链式代理节点、Chain 或负载均衡组已不存在；请先把这个用户的路由改回使用全局规则",
+    )
+}
+
+/// 每个节点应有的规则：有单用户路由的节点用自己的路由，其余节点用全局分流规则。
+fn per_server_rules(
+    state: &ManagedState,
+    routes: &BTreeMap<Uuid, ProfileRoute>,
+) -> Result<Vec<Vec<ServerRule>>> {
+    let global = chain_proxy_rules(state);
+    state
+        .profiles
+        .iter()
+        .map(|profile| match routes.get(&profile.id) {
+            Some(route) => {
+                profile_route_rules(state, route).with_context(|| format!("节点 {}", profile.name))
+            }
+            None => Ok(global.clone()),
+        })
+        .collect()
+}
+
+/// 把 QUIC 入站改成走链式出口前，确认已安装的 shoes 不会让 UDP 绕过 client chain。
+async fn ensure_profile_route_supported(
+    state: &ManagedState,
+    profile: &ManagedProfile,
+    route: Option<&ProfileRoute>,
+) -> Result<()> {
+    if matches!(route, None | Some(ProfileRoute::Direct)) {
+        return Ok(());
+    }
+    if matches!(profile.protocol(), Protocol::Hysteria2 | Protocol::Tuic) {
+        if let Some(reason) = crate::installer::installed_quic_udp_routing_blocker().await {
+            bail!(
+                "无法让 {} 走链式出口：{reason}，不能排除 UDP 绕过 client chain 并直连。请先升级 shoes 至 v0.3.8 或更高的稳定版",
+                profile.name
+            );
+        }
+    }
+    ensure_installed_native_quic_outbounds(state).await
+}
+
 /// 把旧版 ping-rust 写出的 H2MUX 最大 streams 模式统一成当前写法。
 fn normalize_h2mux(rules: &mut [ServerRule]) {
     for rule in rules {
@@ -886,6 +941,8 @@ fn ensure_chain_proxy_matches_state(servers: &[ServerConfig], state: &ManagedSta
     for server in &mut servers {
         normalize_h2mux(&mut server.rules);
     }
+    // 有单用户路由的节点按自己的路由渲染，不参与全局规则的比对。
+    servers.retain(|server| !is_profile_route_rendering(&server.rules, &state.chain_proxy));
     if state.chain_proxy.legacy_layout {
         let expected = state
             .chain_proxy
@@ -1231,7 +1288,15 @@ async fn generate_inner_with_lock(
         apply_chain_proxy_rules(std::slice::from_mut(&mut server), &state);
     }
     let rollback = if let Some(mut snapshot) = snapshot {
-        snapshot.append(server, state.chain_proxy.enabled)?;
+        let routes = crate::users::profile_routes(managed_directory)?;
+        let preserved: BTreeSet<usize> = state
+            .profiles
+            .iter()
+            .enumerate()
+            .filter(|(_, profile)| routes.contains_key(&profile.id))
+            .map(|(index, _)| index)
+            .collect();
+        snapshot.append(server, state.chain_proxy.enabled, &preserved)?;
         let (yaml, mut rollback) = snapshot.prepare(&state.profiles)?;
         if validate_with_shoes {
             validate_candidate_with_shoes(&yaml.aggregate, parent).await?;
@@ -1363,8 +1428,21 @@ pub(crate) fn preflight_profile_change(id: Uuid, change: &ProfileChange) -> Resu
         .context("配置文件与管理状态不一致；请先备份并修复，ping-rust 不会覆盖现有配置")?;
     ensure_chain_proxy_matches_state(&servers, &state)?;
     validate_profile_change(&state, index, id, change)?;
+    if let ProfileChange::Route(route) = change {
+        route_change_rules(&state, route.as_ref())?;
+    }
     let mut profile = state.profiles[index].clone();
     apply_profile_change(&mut servers[index], &mut profile, change.clone())
+}
+
+fn route_change_rules(
+    state: &ManagedState,
+    route: Option<&ProfileRoute>,
+) -> Result<Vec<ServerRule>> {
+    match route {
+        Some(route) => profile_route_rules(state, route),
+        None => Ok(chain_proxy_rules(state)),
+    }
 }
 
 pub(crate) async fn update_profile_locked(
@@ -1396,6 +1474,16 @@ async fn update_profile_at(
     ensure_chain_proxy_matches_state(&snapshot.servers, &state)?;
 
     validate_profile_change(&state, index, id, &change)?;
+    let route_rules = match &change {
+        ProfileChange::Route(route) => {
+            if validate_with_shoes {
+                ensure_profile_route_supported(&state, &state.profiles[index], route.as_ref())
+                    .await?;
+            }
+            Some(route_change_rules(&state, route.as_ref())?)
+        }
+        _ => None,
+    };
 
     // 用户节点和原节点共用同一份证书文件：还有别的节点在用时不删除旧证书。
     let certificate_shared = state.profiles[index]
@@ -1429,6 +1517,9 @@ async fn update_profile_at(
         );
     let mut server = snapshot.servers[index].clone();
     apply_profile_change(&mut server, &mut state.profiles[index], change)?;
+    if let Some(rules) = route_rules {
+        server.rules = rules;
+    }
     let mut generated_cleanup = None;
     if regenerate_naive_certificate {
         generated_cleanup = Some(regenerate_naive_test_certificate(
@@ -1474,6 +1565,8 @@ pub(crate) struct CloneRequest {
     pub id: Uuid,
     pub name: String,
     pub port: u16,
+    /// 新节点的单用户路由；`None` 沿用全局分流规则。
+    pub route: Option<ProfileRoute>,
 }
 
 pub(crate) async fn clone_profile_locked(
@@ -1509,6 +1602,7 @@ pub(crate) fn preflight_clone(state: &ManagedState, request: &CloneRequest) -> R
         bail!("端口 {} 已由节点 {} 使用", request.port, existing.name);
     }
     validate_profile_name(&request.name, &state.profiles, None)?;
+    route_change_rules(state, request.route.as_ref())?;
     let mut candidate = parent.clone();
     candidate.port = request.port;
     candidate.listen_address()?;
@@ -1540,8 +1634,13 @@ async fn clone_profile_at(
     profile.port = request.port;
     server.address = profile.listen_address()?;
     regenerate_profile_credentials(&mut server, &mut profile)?;
+    // 原节点可能自己也有单用户路由：新节点从全局规则或自己的路由开始。
+    server.rules = route_change_rules(&state, request.route.as_ref())?;
+    if validate_with_shoes {
+        ensure_profile_route_supported(&state, &profile, request.route.as_ref()).await?;
+    }
     state.profiles.push(profile.clone());
-    snapshot.append(server, false)?;
+    snapshot.append(server, false, &BTreeSet::new())?;
     let (yaml, rollback) = snapshot.prepare(&state.profiles)?;
     if validate_with_shoes {
         validate_candidate_with_shoes(&yaml.aggregate, directory).await?;
@@ -2035,6 +2134,8 @@ fn apply_profile_change(
             *server_fallback = fallback.clone();
             *state = fallback;
         }
+        // 规则由调用方按链式代理状态渲染。
+        ProfileChange::Route(_) => {}
         ProfileChange::SnellCipher(cipher) => {
             match (&mut server.protocol, &mut profile.credentials) {
                 (
@@ -3088,7 +3189,10 @@ async fn update_chain_proxy_at(
     if validate_with_shoes {
         ensure_installed_native_quic_outbounds(&state).await?;
     }
-    let configuration_changed = snapshot.replace_rules(&chain_proxy_rules(&state))?;
+    // 有单用户路由的节点按新的链式代理状态重新渲染自己的路由，其余节点用全局规则。
+    let routes = crate::users::profile_routes(directory)?;
+    let rules = per_server_rules(&state, &routes)?;
+    let configuration_changed = snapshot.replace_rules(&rules)?;
     let has_servers = !snapshot.servers.is_empty();
     let (yaml, rollback) = snapshot.prepare(&state.profiles)?;
     if has_servers {

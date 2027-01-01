@@ -776,6 +776,7 @@ async fn cloning_a_node_for_a_user_keeps_every_other_node_and_regenerates_creden
         id,
         name: "socks5-alice".to_owned(),
         port: 20000,
+        route: None,
     };
 
     // 端口、UUID 和名称冲突在改动前拒绝。
@@ -784,6 +785,7 @@ async fn cloning_a_node_for_a_user_keeps_every_other_node_and_regenerates_creden
         id,
         name: "socks5-alice".to_owned(),
         port: parent.port,
+        route: None,
     };
     assert!(preflight_clone(&current, &taken).is_err());
     let duplicate_name = CloneRequest {
@@ -791,6 +793,7 @@ async fn cloning_a_node_for_a_user_keeps_every_other_node_and_regenerates_creden
         id,
         name: parent.name.clone(),
         port: 20000,
+        route: None,
     };
     assert!(preflight_clone(&current, &duplicate_name).is_err());
     let duplicate_id = CloneRequest {
@@ -798,6 +801,7 @@ async fn cloning_a_node_for_a_user_keeps_every_other_node_and_regenerates_creden
         id: parent.id,
         name: "socks5-alice".to_owned(),
         port: 20000,
+        route: None,
     };
     assert!(preflight_clone(&current, &duplicate_id).is_err());
     preflight_clone(&current, &request).unwrap();
@@ -845,4 +849,75 @@ async fn cloning_a_node_for_a_user_keeps_every_other_node_and_regenerates_creden
     assert_eq!(deleted.profile.id, id);
     drop(deleted);
     assert!(read_entries(path) == expected);
+}
+
+#[tokio::test]
+async fn user_routes_survive_global_routing_changes_and_protect_their_target() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let (state, _) = write_fixture(path).await;
+    let node = crate::chain_proxy::parse_share_uri("socks5://127.0.0.1:18081#exit").unwrap();
+    let node_id = node.id;
+    drop(
+        update_chain_proxy_at(path, ChainProxyChange::Add(node), lock(path), false)
+            .await
+            .unwrap(),
+    );
+    let routed = state.profiles[1].id;
+    let users = |route: Value| {
+        let file = json!({"version": 1, "users": {routed.to_string(): {"name": "default", "route": route}}});
+        fs::write(path.join("ping-rust-users.json"), file.to_string()).unwrap();
+    };
+    users(json!({"type": "node", "id": node_id}));
+    let route = ProfileRoute::Node(node_id);
+    drop(
+        update_profile_at(
+            path,
+            routed,
+            ProfileChange::Route(Some(route.clone())),
+            lock(path),
+            false,
+        )
+        .await
+        .unwrap(),
+    );
+    let current = load_state_from(&path.join("ping-rust-state.json")).unwrap();
+    let own =
+        crate::yaml::to_value(render_profile_route(&current.chain_proxy, &route).unwrap()).unwrap();
+    assert!(read_entries(path)[1]["rules"] == own);
+
+    // 改全局分流：其他节点跟着变，用户节点保持自己的路由。
+    let result = update_chain_proxy_at(path, ChainProxyChange::SetEnabled(true), lock(path), false)
+        .await
+        .unwrap();
+    let global = crate::yaml::to_value(chain_proxy_rules(&result.state)).unwrap();
+    drop(result);
+    let entries = read_entries(path);
+    assert!(entries[0]["rules"] == global && entries[2]["rules"] == global);
+    assert!(entries[1]["rules"] == own);
+    assert!(read_yaml::<Value>(&profile_file(path, &state.profiles[1]))["rules"] == own);
+
+    // 还有用户路由指向这个链式节点时不能删除它。
+    let error = update_chain_proxy_at(path, ChainProxyChange::Delete(node_id), lock(path), false)
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        format!("{error:#}").contains("改回使用全局规则"),
+        "{error:#}"
+    );
+
+    // 改回全局规则后用户节点和其他节点一样，链式节点也可以删除了。
+    drop(
+        update_profile_at(path, routed, ProfileChange::Route(None), lock(path), false)
+            .await
+            .unwrap(),
+    );
+    assert!(read_entries(path)[1]["rules"] == global);
+    users(json!({"type": "global"}));
+    drop(
+        update_chain_proxy_at(path, ChainProxyChange::Delete(node_id), lock(path), false)
+            .await
+            .unwrap(),
+    );
 }

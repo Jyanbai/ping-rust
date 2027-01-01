@@ -168,14 +168,21 @@ impl ManagedYaml {
         Ok(changed)
     }
 
-    pub(super) fn replace_rules(&mut self, rules: &[ServerRule]) -> Result<bool> {
+    /// 按节点替换规则：`rules[i]` 是第 i 个节点的新规则。
+    pub(super) fn replace_rules(&mut self, rules: &[Vec<ServerRule>]) -> Result<bool> {
         let mut changed = false;
-        let replacement = yaml::to_value(rules)?;
-        let replacement = replacement.as_array().expect("规则序列");
-        for (index, (entry, server)) in self.entries.iter_mut().zip(&mut self.servers).enumerate() {
-            if server.rules == rules {
+        for (index, ((entry, server), rules)) in self
+            .entries
+            .iter_mut()
+            .zip(&mut self.servers)
+            .zip(rules)
+            .enumerate()
+        {
+            if server.rules == *rules {
                 continue;
             }
+            let replacement = yaml::to_value(rules)?;
+            let replacement = replacement.as_array().expect("规则序列");
             let mut previous = yaml::to_value(&server.rules)?;
             let mut normalized = entry
                 .get("rules")
@@ -224,10 +231,22 @@ impl ManagedYaml {
         Ok(changed)
     }
 
-    pub(super) fn append(&mut self, server: ServerConfig, rerender_rules: bool) -> Result<()> {
+    /// 追加节点；`rerender_rules` 时把新节点的规则写给已有节点，`preserved` 里的节点
+    /// （有单用户路由）除外。
+    pub(super) fn append(
+        &mut self,
+        server: ServerConfig,
+        rerender_rules: bool,
+        preserved: &BTreeSet<usize>,
+    ) -> Result<()> {
         let entry = yaml::to_value(&server)?;
         if rerender_rules {
-            for (existing, previous) in self.entries.iter_mut().zip(&mut self.servers) {
+            for (index, (existing, previous)) in
+                self.entries.iter_mut().zip(&mut self.servers).enumerate()
+            {
+                if preserved.contains(&index) {
+                    continue;
+                }
                 let before = yaml::to_value(&previous.rules)?;
                 let rules = &mut existing["rules"];
                 normalize_rule_aliases(rules);
