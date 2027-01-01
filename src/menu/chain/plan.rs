@@ -81,6 +81,12 @@ pub(super) fn chain_path(state: &ChainProxyState, chain: &ChainDefinition) -> St
         .join(" → ")
 }
 
+/// 测试分流效果时给这条出口用的名字：节点名、组名或多跳路径，不用内部链路名
+/// （旧版迁移来的链路叫 Legacy Default）。
+pub(super) fn probe_label(state: &ChainProxyState, id: Uuid) -> String {
+    chain_name(state, id)
+}
+
 /// 出口本身的名字：节点名、负载均衡组名或多跳路径。
 fn chain_name(state: &ChainProxyState, id: Uuid) -> String {
     match chain_shape(state, id) {
@@ -863,6 +869,23 @@ mod tests {
         };
         assert_eq!(chain.name, "hk");
         assert_eq!(chain.hops, vec![ChainHop::Node(state.nodes[0].id)]);
+    }
+
+    #[test]
+    fn route_tests_name_the_node_not_the_legacy_default_chain() {
+        let mut state = three_nodes();
+        state.active_node = Some(state.nodes[1].id);
+        state.migrate_legacy().unwrap();
+        assert_eq!(state.chains[0].name, "Legacy Default");
+        let label = probe_label(&state, state.chains[0].id);
+        assert_eq!(label, "jp");
+        // 测试失败时菜单只显示这句短原因，不会把内部链路名带出来。
+        let error =
+            anyhow::anyhow!("error connecting to socks proxy: SOCKS error: connection refused")
+                .context(format!("完整代理请求失败，{label} 未通过协议握手"));
+        let failure = crate::chain_proxy::probe_failure(&error);
+        assert_eq!(failure.tag(), "[失败]");
+        assert_eq!(failure.reason(), Some("连接被拒绝"));
     }
 
     #[test]

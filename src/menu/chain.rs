@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::*;
 use crate::chain_proxy::{
     self, routing_presets::routing_presets, ChainDefinition, ChainHop, ChainNode, ChainPool,
-    ChainProxyChange, ChainProxyState,
+    ChainProxyChange, ChainProxyState, ProbeFailure,
 };
 
 mod plan;
@@ -536,17 +536,29 @@ async fn clear_rules() -> Result<()> {
 
 async fn probe_lines(state: &ChainProxyState, probe: Probe) -> Vec<String> {
     match probe {
-        Probe::Chain(id) => match chain_proxy::test_chain(state, id, TEST_TIMEOUT).await {
-            Ok(elapsed) => vec![format!("{} 可用 ({} ms)", "✓".green(), elapsed.as_millis())],
-            Err(error) => vec![format!("{} 不可用：{error:#}", "✗".red())],
-        },
+        Probe::Chain(id) => {
+            let label = plan::probe_label(state, id);
+            match chain_proxy::test_chain_as(state, id, &label, TEST_TIMEOUT).await {
+                Ok(elapsed) => vec![format!("{} 可用 ({} ms)", "✓".green(), elapsed.as_millis())],
+                Err(error) => vec![failure_line(&chain_proxy::probe_failure(&error))],
+            }
+        }
         Probe::Group(pool) => match chain_proxy::test_pool(state, pool, TEST_TIMEOUT).await {
             Ok(results) => chain_proxy::pool_probe_summary(&results)
                 .lines()
                 .map(ToOwned::to_owned)
                 .collect(),
-            Err(error) => vec![format!("{} 不可用：{error:#}", "✗".red())],
+            Err(error) => vec![failure_line(&chain_proxy::probe_failure(&error))],
         },
+    }
+}
+
+/// 照原版只在延迟的位置显示红色 `[超时]` / `[失败]`，失败时再加一句简短原因。
+fn failure_line(failure: &ProbeFailure) -> String {
+    let tag = failure.tag().red().to_string();
+    match failure.reason() {
+        Some(reason) => format!("{tag} {reason}"),
+        None => tag,
     }
 }
 
@@ -632,14 +644,9 @@ async fn show_config() -> Result<()> {
                 }
             }
         }
-        println!(
-            "     UDP-over-TCP: {}",
-            if state.supports_udp_target(&route.target) {
-                "可用"
-            } else {
-                "不支持"
-            }
-        );
+        if !state.supports_udp_target(&route.target) {
+            println!("     这个出口不支持 UDP，走这条规则的 UDP 请求会失败");
+        }
     }
     if !routes
         .iter()
@@ -650,11 +657,15 @@ async fn show_config() -> Result<()> {
     println!("\n节点 ({} 个):", state.nodes.len());
     for node in &state.nodes {
         println!(
-            "  {} | {} | {} | H2MUX: {}",
+            "  {} | {} | {}{}",
             node.name,
             node.protocol_name(),
             node.address(),
-            h2mux_status(&node.h2mux)
+            if node.h2mux.enabled {
+                " | 已开启 H2MUX 多路复用"
+            } else {
+                ""
+            }
         );
     }
     if !state.pools.is_empty() {
@@ -863,13 +874,18 @@ async fn test_latency() -> Result<()> {
     if !failed.is_empty() {
         println!("\n超时或失败:");
         for (node, error) in failed {
+            let failure = chain_proxy::probe_failure(error);
             println!(
-                "{} {} ({}) {}{}：{error:#}",
-                "✗".red(),
+                "{} {} ({}) {}{}{}",
+                failure.tag().red(),
                 node.name,
                 node.protocol_name(),
                 node.address(),
-                mark(node)
+                mark(node),
+                failure
+                    .reason()
+                    .map(|reason| format!("：{reason}"))
+                    .unwrap_or_default()
             );
         }
     }
