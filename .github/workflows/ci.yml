@@ -2,7 +2,14 @@ name: CI
 
 on:
   push:
+    branches: [main]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   pull_request:
+
+# 同一个 PR 连续推送时取消旧的运行，只测最新提交；push / 手动触发每次单独成组，互不取消。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -644,6 +651,59 @@ jobs:
           # 只上传公开结果，私有目录（配置、证书、凭据）不上传。
           path: ${{ runner.temp }}/tls-results/results.jsonl
           if-no-files-found: warn
+
+  chain-outbounds:
+    # #215：链式代理的 Hysteria2 出口对固定 sing-box v1.14.2 服务端真跑 TCP、UDP、Salamander 混淆、
+    # 证书指纹、错误凭据、默认证书校验和 Hysteria2 → SOCKS5 两跳 Chain。只走 127.0.0.1，不联网测速。
+    name: Chain outbounds with sing-box
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install pinned shoes and sing-box
+        shell: bash
+        env:
+          SHOES_ARCHIVE_SHA256: 357423050bd798caf7d1c1fc0411011f27cf8fbed6c2943372a03fc423b8bbcb
+          SING_BOX_ARCHIVE_SHA256: a684484d7477d1437282ee411f4d131d0340aaad60a7868841ebd5d87dd8a0c6
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/shoes-v0.4.0.tar.gz"
+          directory="$RUNNER_TEMP/shoes-v0.4.0"
+          curl --fail --location --retry 3 --proto '=https' --tlsv1.2 \
+            --output "$archive" \
+            https://github.com/cfal/shoes/releases/download/v0.4.0/shoes-x86_64-unknown-linux-musl.tar.gz
+          echo "$SHOES_ARCHIVE_SHA256  $archive" | sha256sum --check --strict
+          mkdir -p "$directory"
+          tar -xzf "$archive" -C "$directory"
+          test -x "$directory/shoes"
+          "$directory/shoes" --version
+
+          archive="$RUNNER_TEMP/sing-box-1.14.2-linux-amd64.tar.gz"
+          curl --fail --location --retry 3 --proto '=https' --tlsv1.2 \
+            --output "$archive" \
+            https://github.com/SagerNet/sing-box/releases/download/v1.14.2/sing-box-1.14.2-linux-amd64.tar.gz
+          echo "$SING_BOX_ARCHIVE_SHA256  $archive" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          sing_box="$RUNNER_TEMP/sing-box-1.14.2-linux-amd64/sing-box"
+          test -x "$sing_box"
+          "$sing_box" version
+          {
+            echo "PING_RUST_SHOES_E2E_BIN=$directory/shoes"
+            echo "PING_RUST_SING_BOX_BIN=$sing_box"
+          } >> "$GITHUB_ENV"
+      - name: Run Hysteria2 chain outbound tests against sing-box
+        shell: bash
+        env:
+          PING_RUST_REQUIRE_E2E: "1"
+        run: |
+          set -euo pipefail
+          cargo test --locked --bin ping-rust chain_proxy::hysteria2_e2e_tests \
+            -- --ignored --test-threads=1 2>&1 | tee "$RUNNER_TEMP/hysteria2-e2e.log"
+          # 过滤条件写错时 cargo test 会以 0 个测试通过；这里要求三个测试都真的跑了。
+          grep -E '^test result: ok\. 3 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/hysteria2-e2e.log"
 
   mihomo-tls-pin-evidence:
     # #187 阶段 2：只做 Mihomo v1.19.33 自签 TLS 证书固定取证，不改变产品导出行为。

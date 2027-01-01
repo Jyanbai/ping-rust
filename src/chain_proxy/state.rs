@@ -176,6 +176,7 @@ impl ChainProxyState {
                 }
             }
         }
+        self.validate_first_hop_only()?;
         if let Some(id) = self.active_node {
             if !node_ids.contains(&id) {
                 bail!("未找到链式代理节点 {id}");
@@ -443,6 +444,48 @@ impl ChainProxyState {
         self.validate()
     }
 
+    /// shoes 拒绝把原生 QUIC（Hysteria2）放在 client chain 第一跳之后；直接引用和经 Pool 引用都算。
+    fn validate_first_hop_only(&self) -> Result<()> {
+        let restricted = self
+            .nodes
+            .iter()
+            .filter(|node| node.first_hop_only())
+            .map(|node| (node.id, node))
+            .collect::<std::collections::HashMap<_, _>>();
+        if restricted.is_empty() {
+            return Ok(());
+        }
+        for chain in &self.chains {
+            for (index, hop) in chain.hops.iter().enumerate().skip(1) {
+                let member = match hop {
+                    ChainHop::Node(id) => restricted.get(id),
+                    ChainHop::Pool(id) => self
+                        .pools
+                        .iter()
+                        .filter(|pool| pool.id == *id)
+                        .flat_map(|pool| &pool.members)
+                        .find_map(|member| restricted.get(member)),
+                };
+                if let Some(node) = member {
+                    bail!(
+                        "Chain {} 的第 {} 跳包含 {} 节点 {}；{} 只能作为 Chain 的第一跳",
+                        chain.name,
+                        index + 1,
+                        node.protocol_name(),
+                        node.name,
+                        node.protocol_name()
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 有 v0.2.1 不认识的节点时，整份状态写进 `chain_proxy_extended`，见 `config/state.rs`。
+    pub(crate) fn needs_extended_layout(&self) -> bool {
+        self.nodes.iter().any(ChainNode::unknown_to_v0_2_1)
+    }
+
     fn require_node(&self, id: Uuid) -> Result<()> {
         if self.nodes.iter().any(|node| node.id == id) {
             Ok(())
@@ -535,6 +578,67 @@ pub enum ChainProxyChange {
 mod tests {
     use super::*;
     use crate::chain_proxy::parse_share_uri;
+
+    #[test]
+    fn hysteria2_nodes_are_only_allowed_at_the_first_hop() {
+        let hy2 = parse_share_uri("hysteria2://secret@203.0.113.10:8443#hy2").unwrap();
+        let socks = parse_share_uri("socks5://203.0.113.11:1080#socks").unwrap();
+        let pool = ChainPool {
+            id: Uuid::new_v4(),
+            name: "quic-pool".to_owned(),
+            members: vec![hy2.id],
+        };
+        let state = |hops: Vec<ChainHop>| ChainProxyState {
+            nodes: vec![hy2.clone(), socks.clone()],
+            pools: vec![pool.clone()],
+            chains: vec![ChainDefinition {
+                id: Uuid::new_v4(),
+                name: "edge".to_owned(),
+                hops,
+            }],
+            ..ChainProxyState::default()
+        };
+
+        state(vec![ChainHop::Node(hy2.id), ChainHop::Node(socks.id)])
+            .validate()
+            .unwrap();
+        state(vec![ChainHop::Pool(pool.id), ChainHop::Node(socks.id)])
+            .validate()
+            .unwrap();
+        for hops in [
+            vec![ChainHop::Node(socks.id), ChainHop::Node(hy2.id)],
+            vec![ChainHop::Node(socks.id), ChainHop::Pool(pool.id)],
+        ] {
+            let error = state(hops).validate().unwrap_err().to_string();
+            assert!(
+                error.contains("第 2 跳") && error.contains("只能作为 Chain 的第一跳"),
+                "{error}"
+            );
+        }
+
+        // 在菜单里把 Hysteria2 加进第二跳用到的 Pool 同样被拒绝。
+        let mut current = state(vec![ChainHop::Node(socks.id), ChainHop::Pool(pool.id)]);
+        current.pools[0].members = vec![socks.id];
+        current.validate().unwrap();
+        let mut updated = current.pools[0].clone();
+        updated.members.push(hy2.id);
+        let error = current
+            .apply(ChainProxyChange::UpdatePool(updated))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("只能作为 Chain 的第一跳"), "{error}");
+    }
+
+    #[test]
+    fn only_states_with_hysteria2_nodes_need_the_extended_layout() {
+        let socks = parse_share_uri("socks5://203.0.113.11:1080#socks").unwrap();
+        let mut state = ChainProxyState::default();
+        state.apply(ChainProxyChange::Add(socks)).unwrap();
+        assert!(!state.needs_extended_layout());
+        let hy2 = parse_share_uri("hysteria2://secret@203.0.113.10:8443#hy2").unwrap();
+        state.apply(ChainProxyChange::Add(hy2)).unwrap();
+        assert!(state.needs_extended_layout());
+    }
 
     #[test]
     fn routing_preset_overwrite_preserves_latest_fields_and_rejects_deleted_rule() {

@@ -481,11 +481,27 @@ async fn renew_domains(
     Ok(outcome)
 }
 
+/// 使用自动申请证书的节点名称；没有受管状态时为空。
+pub(crate) fn nodes_using_automatic_certificates() -> Result<Vec<String>> {
+    Ok(Store::system()
+        .domains_in_use(&load_profiles()?)
+        .into_values()
+        .flatten()
+        .collect())
+}
+
 fn load_profiles() -> Result<Vec<config::ManagedProfile>> {
-    if !Path::new(utils::STATE_FILE).exists() {
+    if !state_file_present(Path::new(utils::STATE_FILE))? {
         return Ok(Vec::new());
     }
     Ok(config::load_state()?.profiles)
+}
+
+/// 区分“没有受管状态”和“读不到”：不用 sudo 时 /etc/shoes 是 0700，
+/// `exists()` 会把权限错误当成文件不存在。
+fn state_file_present(path: &Path) -> Result<bool> {
+    path.try_exists()
+        .with_context(|| format!("无法确认 {} 是否存在，可能需要 root 权限", path.display()))
 }
 
 fn print_outcome(outcome: &RenewalOutcome) {

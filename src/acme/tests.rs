@@ -628,3 +628,39 @@ fn missing_timer_is_rebuilt_only_while_nodes_use_automatic_certificates() {
     assert!(!timer_missing(&in_use, true), "已有定时器保留原来的时刻");
     assert!(TIMER_MISSING_HINT.contains("sudo prs acme renew"));
 }
+
+#[test]
+fn state_check_tells_missing_from_unreadable() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("ping-rust-state.json");
+    assert!(!state_file_present(&state).unwrap());
+    fs::write(&state, b"{}").unwrap();
+    assert!(state_file_present(&state).unwrap());
+    // 上级不是目录时读不到状态，不能当成“没有节点”。root 也会碰到这个错误。
+    let error = state_file_present(&state.join("ping-rust-state.json")).unwrap_err();
+    assert!(format!("{error:#}").contains("root 权限"), "{error:#}");
+}
+
+#[cfg(unix)]
+#[test]
+fn state_check_reports_permission_denied_instead_of_missing() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("shoes");
+    fs::create_dir(&config).unwrap();
+    let state = config.join("ping-rust-state.json");
+    fs::write(&state, b"{}").unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o000)).unwrap();
+    let privileged = fs::read_dir(&config).is_ok();
+    let result = state_file_present(&state);
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o700)).unwrap();
+    if privileged {
+        // root 不受目录权限限制；这种情况由上一个测试覆盖。
+        eprintln!("SKIPPED(root): state_check_reports_permission_denied_instead_of_missing：root 可以读取 0000 目录");
+        return;
+    }
+    assert!(
+        result.is_err(),
+        "权限不足时不能当成没有受管状态：{result:?}"
+    );
+}

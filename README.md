@@ -11,7 +11,7 @@
 
 核心逻辑全部位于 Rust 源码中；`scripts/install.sh` 只负责执行 Rust 前的架构检测、下载、SHA-256 校验与严格解包，原子安装、快捷命令所有权判断和首次部署均由已校验的 Rust 二进制完成。
 
-> 当前版本：[`v0.3.7`](https://github.com/Jyanbai/ping-rust/releases/tag/v0.3.7)，升级要求和降级限制见[发版说明](docs/RELEASE_NOTES_v0.3.7.md)。v0.3.7 支持 Hysteria2/TUIC 入站与全局链式代理同时启用（需要 shoes v0.3.8 及以上稳定版），新增六组路由预设，改善终端菜单返回，并修复 serde_json 安全公告。v0.3.6 让终端二维码适配窄屏（放不下时先紧凑排版，仍放不下则只给链接并提示横屏），并修复 RUSTSEC-2026-0620。v0.3.5 将默认 shoes 升级到 v0.3.8（已有节点无需迁移），Clash Meta 导出对自签 TLS 节点改为固定叶证书，七种自签 TLS 协议（Hysteria2、TUIC、Trojan-TLS、VLESS-Vision、VLESS-WS、VMess-WS、AnyTLS）的分享链接、二维码和 NekoBox 导出默认拒绝（`--allow-insecure` 可恢复旧行为；自签 NaiveProxy 始终拒绝，请用 sing-box 导出）；新建公网 XHTTP 节点默认启用资源限制；并修复 VPS 扫描 SNI 的 CSV 解析和添加协议失败后退回主菜单的问题。v0.3.4 让 sing-box 导出对自签 TLS 节点改为固定证书公钥，修复 VMess-WS-TLS 在 sing-box 中无法连通，增删改节点时保留手工添加的 shoes 字段，菜单内自更新后自动切换到新版本。v0.3.3 让新建的无认证 SOCKS5 默认只监听回环地址，新增 `prs socks5 secure` 一键加固旧版公网无认证节点，并修复 RUSTSEC-2026-0592。v0.3.2 在需要 Sudoku 时自动检测并升级不兼容的 shoes 内核，统一终端菜单与结果页返回行为，并修复 RUSTSEC-2026-0538。v0.3.1 汇总 shoes v0.3.7、VLESS-XHTTP-REALITY、VLESS-Sudoku、VLESS-ENC Sudoku 外观、统一协议菜单和严格 Release 门禁。v0.3.0 新增 VLESS-ENC，自动迁移通配符路由规则，并将新建 Snell v3 节点默认 cipher 改为 aes-128-gcm。v0.2.0 引入 Update Center、Verified Hot Reload、Chain Proxy 2.0、规则路由和受验证范围内的 H2MUX；v0.2.1 增加 Pool 节点批量测试、热重载不可用原因提示和 NaiveProxy 测试证书有效期管理；v0.2.2 将默认安装的 shoes 固定为经过验证的 v0.2.7（已装更新的未验证版本时提示回退命令），YAML 库换成 serde-saphyr（修复 RUSTSEC-2024-0449），`--version` 额外输出构建 commit。**热重载需要固定 pin 构建；默认一键安装使用 GitHub Release 来源，监听变更使用受控重启。**支持 VLESS-REALITY、Hysteria2、Shadowsocks、[VLESS-XHTTP-REALITY](docs/wiki/VLESS-XHTTP-REALITY.md)、VLESS-ENC、NaiveProxy、AnyTLS、TUIC、VLESS-TLS-Vision、Trojan-TLS、VLESS-WS-TLS、Trojan-REALITY、Snell v3、VMess-WS-TLS、SOCKS5 和 [VLESS-Sudoku](docs/wiki/VLESS-Sudoku.md) 十六种受管协议。用户只选择完整协议，不需要理解或手动组合传输层、安全层与内层协议。
+> 当前版本：[`v0.3.8`](https://github.com/Jyanbai/ping-rust/releases/tag/v0.3.8)，升级要求和降级限制见[发版说明](docs/RELEASE_NOTES_v0.3.8.md)。v0.3.8 可以为 TLS 节点自动申请并续期 Let's Encrypt 证书，链式代理可以导入 Hysteria2 出口，默认 shoes 升级到 v0.4.0（请先升级 ping-rust，再升级 shoes），并修复多种分享链接的导入问题。v0.3.7 支持 Hysteria2/TUIC 入站与全局链式代理同时启用（需要 shoes v0.3.8 及以上稳定版），新增六组路由预设，改善终端菜单返回，并修复 serde_json 安全公告。v0.3.6 让终端二维码适配窄屏（放不下时先紧凑排版，仍放不下则只给链接并提示横屏），并修复 RUSTSEC-2026-0620。v0.3.5 将默认 shoes 升级到 v0.3.8（已有节点无需迁移），Clash Meta 导出对自签 TLS 节点改为固定叶证书，七种自签 TLS 协议（Hysteria2、TUIC、Trojan-TLS、VLESS-Vision、VLESS-WS、VMess-WS、AnyTLS）的分享链接、二维码和 NekoBox 导出默认拒绝（`--allow-insecure` 可恢复旧行为；自签 NaiveProxy 始终拒绝，请用 sing-box 导出）；新建公网 XHTTP 节点默认启用资源限制；并修复 VPS 扫描 SNI 的 CSV 解析和添加协议失败后退回主菜单的问题。v0.3.4 让 sing-box 导出对自签 TLS 节点改为固定证书公钥，修复 VMess-WS-TLS 在 sing-box 中无法连通，增删改节点时保留手工添加的 shoes 字段，菜单内自更新后自动切换到新版本。v0.3.3 让新建的无认证 SOCKS5 默认只监听回环地址，新增 `prs socks5 secure` 一键加固旧版公网无认证节点，并修复 RUSTSEC-2026-0592。v0.3.2 在需要 Sudoku 时自动检测并升级不兼容的 shoes 内核，统一终端菜单与结果页返回行为，并修复 RUSTSEC-2026-0538。v0.3.1 汇总 shoes v0.3.7、VLESS-XHTTP-REALITY、VLESS-Sudoku、VLESS-ENC Sudoku 外观、统一协议菜单和严格 Release 门禁。v0.3.0 新增 VLESS-ENC，自动迁移通配符路由规则，并将新建 Snell v3 节点默认 cipher 改为 aes-128-gcm。v0.2.0 引入 Update Center、Verified Hot Reload、Chain Proxy 2.0、规则路由和受验证范围内的 H2MUX；v0.2.1 增加 Pool 节点批量测试、热重载不可用原因提示和 NaiveProxy 测试证书有效期管理；v0.2.2 将默认安装的 shoes 固定为经过验证的 v0.2.7（已装更新的未验证版本时提示回退命令），YAML 库换成 serde-saphyr（修复 RUSTSEC-2024-0449），`--version` 额外输出构建 commit。**热重载需要固定 pin 构建；默认一键安装使用 GitHub Release 来源，监听变更使用受控重启。**支持 VLESS-REALITY、Hysteria2、Shadowsocks、[VLESS-XHTTP-REALITY](docs/wiki/VLESS-XHTTP-REALITY.md)、VLESS-ENC、NaiveProxy、AnyTLS、TUIC、VLESS-TLS-Vision、Trojan-TLS、VLESS-WS-TLS、Trojan-REALITY、Snell v3、VMess-WS-TLS、SOCKS5 和 [VLESS-Sudoku](docs/wiki/VLESS-Sudoku.md) 十六种受管协议。用户只选择完整协议，不需要理解或手动组合传输层、安全层与内层协议。
 
 完整文档：[Wiki](https://github.com/Jyanbai/ping-rust/wiki) · [快速开始](https://github.com/Jyanbai/ping-rust/wiki/Quick-Start) · [链式代理](https://github.com/Jyanbai/ping-rust/wiki/Chain-Proxy) · [故障排查](https://github.com/Jyanbai/ping-rust/wiki/Troubleshooting)
 
@@ -31,7 +31,7 @@ bash <(curl --proto '=https' --tlsv1.2 -fsSL \
 ```bash
 bash <(curl --proto '=https' --tlsv1.2 -fsSL \
   https://raw.githubusercontent.com/Jyanbai/ping-rust/main/scripts/install.sh) \
-  --version v0.3.7
+  --version v0.3.8
 
 bash <(curl --proto '=https' --tlsv1.2 -fsSL \
   https://raw.githubusercontent.com/Jyanbai/ping-rust/main/scripts/install.sh) \
@@ -215,7 +215,7 @@ vless://...security=reality...pbk=...&sid=...#VLESS-REALITY-30060
 ```text
 $ sudo prs
 
-------------- ping-rust v0.3.7 -------------
+------------- ping-rust v0.3.8 -------------
 https://github.com/Jyanbai/ping-rust
 
 shoes: • running
@@ -338,7 +338,7 @@ sudo ping-rust update --method cargo
 
 Pool 与多 Chain 轮询只表示连接分布，不提供健康检查、自动故障切换或延迟选择。可在 `8) 链式代理 → 7) 测试节点 / Chain → 3) 测试 Pool 内全部节点` 手动逐个排查。
 
-当前支持 SOCKS5、HTTP/HTTPS、Shadowsocks、VLESS TCP/TLS/Reality/WebSocket、Trojan TLS/WebSocket，以及由 ping-rust 生成的 VMess WebSocket TLS 分享链接。Shadowsocks 2022 多用户链接（密码为 `服务端密钥:用户密钥`）仅支持 AES 加密方式，需要 shoes v0.3.5 及以上。VLESS-Reality 的 SNI 必须是域名：服务器地址是 IP 时，链接里要写明 `sni=`，否则会提示补上。ping-rust 目前不支持 Hysteria2、TUIC、WireGuard/WARP 作为链式出口，会返回明确错误，不生成近似配置。HTTP、SOCKS5 和 Trojan 出口不支持 UDP-over-TCP，启用或切换时会再次警告；相关 UDP 请求会失败，不会自动回退直连。
+当前支持 SOCKS5、HTTP/HTTPS、Shadowsocks、VLESS TCP/TLS/Reality/WebSocket、Trojan TLS/WebSocket，以及由 ping-rust 生成的 VMess WebSocket TLS 分享链接。Shadowsocks 2022 多用户链接（密码为 `服务端密钥:用户密钥`）仅支持 AES 加密方式，需要 shoes v0.3.5 及以上。VLESS-Reality 的 SNI 必须是域名：服务器地址是 IP 时，链接里要写明 `sni=`，否则会提示补上。Hysteria2 链接（`hysteria2://`、`hy2://`）也可以导入，需要 shoes v0.3.8 及以上稳定版；支持 Salamander 混淆（`obfs`、`obfs-password`）、端口跳跃（`mport` 或写在地址里的 `443,20000-30000`）、`sni`、`alpn`、`insecure` 和 `pinSHA256` 证书指纹。Hysteria2 节点只能作为 Chain 的第一跳（直接或在 Pool 里都一样），放在后面会被拒绝。带宽参数（`upmbps`、`downmbps`）会被忽略并提示，shoes 自动选择拥塞控制；其他不认识的参数直接拒绝。ping-rust 目前不支持 TUIC、WireGuard/WARP 作为链式出口，会返回明确错误，不生成近似配置。HTTP、SOCKS5 和 Trojan 出口不支持 UDP-over-TCP，启用或切换时会再次警告；相关 UDP 请求会失败，不会自动回退直连。
 
 ping-rust v0.3.7 及更早版本导入的 IPv6 节点，地址多了一层方括号（显示为 `[[…]]:端口`），无法使用。升级不会改动已保存的节点，请删除后重新导入。IPv6 链式节点需要 shoes v0.3.4 及以上。
 
@@ -346,7 +346,9 @@ ping-rust v0.3.7 及更早版本导入的 IPv6 节点，地址多了一层方括
 
 新建 v2 状态的默认路由是 DIRECT；在节点管理中“选择出口”会创建或更新单跳默认 Chain，兼容旧版操作习惯。旧版 `active_node` 状态在内存中迁移为单跳 Chain，保留原启用状态与出口；仅读取状态不会改写文件。仍被 Pool、Chain、规则或默认路由引用的对象不能删除。shoes v0.3.8 及以上的稳定版允许 Hysteria2/TUIC 入站与全局链式代理同时启用：UDP 遵循路由规则；选中的出口不支持 UDP 时，请求失败，不会回退直连。shoes 低于 v0.3.8、为预发布版或无法确认服务使用的版本时，拒绝同时启用。节点凭据保存在权限为 `0600` 的管理状态和配置文件中，备份同样包含这些敏感信息。
 
-**降级警告：**同时启用了链式代理和 Hysteria2/TUIC 节点时，将 shoes 降到 v0.3.8 以下，或回退到使用旧版 shoes 的 ping-rust 之前，必须先停用链式代理或删除所有 Hysteria2/TUIC 节点，否则这些节点的 UDP 流量可能绕过链式代理而直连。备份顺序和避免直连的步骤见[降级限制](docs/RELEASE_NOTES_v0.3.7.md#降级限制)。
+**链式节点降级限制：**有 Hysteria2 链式节点时，整份链式代理状态保存在 `ping-rust-state.json` 的 `chain_proxy_extended` 字段，原来的 `chain_proxy` 字段只留停用的空状态，v0.2.1 仍能读取，`info` 和导出不受影响，但看到的链式代理是停用的。回退到不认识这个字段的 ping-rust（v0.3.7 及更早）后，已运行的节点照常工作，但旧版看不到链式代理：链式代理启用时，旧版会拒绝所有修改（包括增删普通节点）；链式代理停用时，旧版任何一次写入（例如添加或删除普通节点）都会丢掉 `chain_proxy_extended`，也就是全部链式节点、Pool、Chain 和路由规则，不只是 Hysteria2 节点。降级前请先删除所有 Hysteria2 链式节点：删除最后一个后，状态自动写回原字段。有 Hysteria2 链式节点时，`self-update` 换到 v0.3.7 及更早版本会被拒绝，加 `--allow-downgrade` 才放行；直接替换二进制或用旧版一键安装脚本不经过这个检查。
+
+**降级警告：**同时启用了链式代理和 Hysteria2/TUIC 节点时，将 shoes 降到 v0.3.8 以下，或回退到使用旧版 shoes 的 ping-rust 之前，必须先停用链式代理或删除所有 Hysteria2/TUIC 节点，否则这些节点的 UDP 流量可能绕过链式代理而直连。备份顺序和避免直连的步骤见[降级限制](docs/RELEASE_NOTES_v0.3.8.md#降级限制)。
 
 示例：`JP Pool = jp-1, jp-2`；`HK-JP Chain = HK → JP Pool`；规则 `10.0.0.0/8 → DIRECT`、`*.finance.example → TW Chain`、`*.ads.example → BLOCK`；默认路由 `HK-JP Chain`。规则顺序与菜单顺序相同，先匹配的规则优先；可上移和下移。Chain/路由修改继续走候选 `shoes --dry-run`、原子提交、systemd 重启与失败回滚；普通 profile 的已验证 Hot Reload 行为不变。
 
@@ -598,7 +600,7 @@ sudo ping-rust self-update
 
 主菜单 `6) 更新` 打开统一更新中心：可以更新 ping-rust、安装 ping-rust 已验证的 shoes 固定版本，或检查 ping-rust、shoes 与 upstream 状态。推荐使用验证过的固定提交；GitHub Release 是高级选项。
 
-`update` 只更新 shoes 内核；`self-update` 更新 ping-rust 本身。`--allow-downgrade` 只用于 `update`，即 shoes 内核降级；安装已知较低的 shoes GitHub Release 时需要显式使用该参数：
+`update` 只更新 shoes 内核；`self-update` 更新 ping-rust 本身。两者的 `--allow-downgrade` 都表示明确允许降级：`update` 安装已知较低的 shoes GitHub Release 时需要它；`self-update` 在有节点使用自动申请的证书（`--acme`）时，换到没有证书续期功能的 v0.3.7 及更早版本需要它，否则会拒绝，因为降级后续期定时器会一直失败，证书到期后这些节点在客户端会校验失败。有 Hysteria2 链式节点时，换到 v0.3.7 及更早版本同样需要它，原因见[链式节点降级限制](#链式代理-20)。`--force` 只表示重新安装同一版本，不会放行这类降级。
 
 ```bash
 sudo ping-rust self-update --version v0.2.2
@@ -607,7 +609,7 @@ sudo ping-rust update --method release --allow-downgrade
 
 已添加 VLESS-ENC 节点时不能降级到 v0.2.x，详见[发版说明的降级限制](docs/RELEASE_NOTES_v0.3.0.md#降级限制)。
 
-同时启用了链式代理和 Hysteria2/TUIC 节点时，将 shoes 降到 v0.3.8 以下，或回退到使用旧版 shoes 的 ping-rust 之前，必须先停用链式代理或删除所有 Hysteria2/TUIC 节点，否则这些节点的 UDP 流量可能绕过链式代理而直连。备份顺序和避免直连的步骤见[降级限制](docs/RELEASE_NOTES_v0.3.7.md#降级限制)。
+同时启用了链式代理和 Hysteria2/TUIC 节点时，将 shoes 降到 v0.3.8 以下，或回退到使用旧版 shoes 的 ping-rust 之前，必须先停用链式代理或删除所有 Hysteria2/TUIC 节点，否则这些节点的 UDP 流量可能绕过链式代理而直连。备份顺序和避免直连的步骤见[降级限制](docs/RELEASE_NOTES_v0.3.8.md#降级限制)。
 
 菜单内自更新完成后按回车返回主菜单，重新运行 ping-rust 可使用新版本。shoes 安装来源记录在 `/var/lib/ping-rust/shoes-install.json`；legacy 安装没有来源记录时显示为 unknown。定期运行的 `shoes-upstream-drift` workflow 会构建并验证 cfal/shoes master，但不会自动修改生产 pin。
 
@@ -659,7 +661,7 @@ sudo ping-rust backup ./shoes-backup.tar.gz
 sudo ping-rust restore ./shoes-backup.tar.gz
 ```
 
-备份包含 VLESS-ENC 服务端 decryption 密钥，请按私钥标准保管。备份还包含其他私钥、UUID 和密码，文件权限为 `0600`，请加密保存。恢复过程拒绝绝对路径、`..`、符号链接和特殊文件；新配置未通过 shoes 校验时会自动恢复旧目录。成功恢复后，旧目录仍保留为 `/etc/shoes.pre-restore-<时间戳>`，确认无误后再手动清理。
+备份包含 VLESS-ENC 服务端 decryption 密钥，请按私钥标准保管。备份还包含其他私钥、UUID 和密码，文件权限为 `0600`，请加密保存。恢复过程拒绝绝对路径、`..`、符号链接和特殊文件；新配置未通过 shoes 校验时会自动恢复旧目录。恢复后会重启 shoes 并确认服务保持运行；启动失败（例如备份里的端口已被其他程序占用）时自动恢复旧目录并重启原服务，命令返回失败。成功恢复后，旧目录仍保留为 `/etc/shoes.pre-restore-<时间戳>`，确认无误后再手动清理；`uninstall --purge` 也会删除这些目录。
 
 ## 文件位置与权限
 
@@ -679,7 +681,7 @@ sudo ping-rust restore ./shoes-backup.tar.gz
 | `/run/lock/ping-rust.lock` | 配置操作进程间互斥 | `0600` |
 | `/etc/systemd/system/shoes.service` | systemd unit | `0644` |
 
-卸载默认保留 `/etc/shoes`。只有 `uninstall --purge` 或菜单二次确认才会删除配置。
+卸载默认保留 `/etc/shoes`。只有 `uninstall --purge` 或菜单二次确认才会删除配置，同时删除恢复备份时自动保留的 `/etc/shoes.pre-restore-<时间戳>` 目录（菜单会先逐个列出）；名称不符合这个格式的目录、符号链接和你自己做的备份文件不会动。
 
 ## 故障排查
 
