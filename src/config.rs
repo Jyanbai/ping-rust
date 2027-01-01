@@ -514,6 +514,8 @@ pub struct GenerationResult {
 pub(crate) struct DeletionResult {
     pub profile: ManagedProfile,
     pub remaining_profiles: usize,
+    /// 还有其他节点（例如用户节点和原节点）共用这份自签名证书时不删除证书文件。
+    credentials_shared: bool,
     rollback: Option<ManagedRollback>,
     _lock: Option<utils::ExclusiveLock>,
 }
@@ -1395,7 +1397,18 @@ async fn update_profile_at(
 
     validate_profile_change(&state, index, id, &change)?;
 
+    // 用户节点和原节点共用同一份证书文件：还有别的节点在用时不删除旧证书。
+    let certificate_shared = state.profiles[index]
+        .certificate_path
+        .as_ref()
+        .is_some_and(|path| {
+            state
+                .profiles
+                .iter()
+                .any(|profile| profile.id != id && profile.certificate_path.as_ref() == Some(path))
+        });
     let retire_owned_certificate = state.profiles[index].self_signed_certificate
+        && !certificate_shared
         && matches!(
             &change,
             ProfileChange::NaiveCertificate { .. }
@@ -1448,6 +1461,104 @@ async fn update_profile_at(
         rollback: Some(rollback),
         retired_certificate,
         retired_certificate_key,
+        _lock: Some(lock),
+    })
+}
+
+/// 用户管理：把一个现有节点复制成独立的用户节点。
+///
+/// 新节点使用调用方给的 UUID、名称和端口，协议、SNI、证书、加密方式、path 和客户端地址
+/// 都跟随原节点，凭据重新生成。原节点不变。
+pub(crate) struct CloneRequest {
+    pub parent: Uuid,
+    pub id: Uuid,
+    pub name: String,
+    pub port: u16,
+}
+
+pub(crate) async fn clone_profile_locked(
+    request: CloneRequest,
+    lock: utils::ExclusiveLock,
+) -> Result<GenerationResult> {
+    utils::require_linux_root()?;
+    clone_profile_at(Path::new(utils::CONFIG_DIR), request, lock, true).await
+}
+
+/// 在任何改动之前检查复制请求：原节点存在、端口和名称可用、凭据能在内存中重新生成。
+pub(crate) fn preflight_clone(state: &ManagedState, request: &CloneRequest) -> Result<()> {
+    let parent = state
+        .profiles
+        .iter()
+        .find(|profile| profile.id == request.parent)
+        .with_context(|| format!("未找到节点 {}", request.parent))?;
+    if state
+        .profiles
+        .iter()
+        .any(|profile| profile.id == request.id)
+    {
+        bail!("节点 UUID {} 已存在", request.id);
+    }
+    if request.port == 0 {
+        bail!("端口必须在 1..=65535 范围内");
+    }
+    if let Some(existing) = state
+        .profiles
+        .iter()
+        .find(|profile| profile.port == request.port)
+    {
+        bail!("端口 {} 已由节点 {} 使用", request.port, existing.name);
+    }
+    validate_profile_name(&request.name, &state.profiles, None)?;
+    let mut candidate = parent.clone();
+    candidate.port = request.port;
+    candidate.listen_address()?;
+    Ok(())
+}
+
+async fn clone_profile_at(
+    directory: &Path,
+    request: CloneRequest,
+    lock: utils::ExclusiveLock,
+    validate_with_shoes: bool,
+) -> Result<GenerationResult> {
+    let mut snapshot = ManagedYaml::load(directory)?;
+    let mut state = snapshot.state(true)?;
+    snapshot.check_copies(&state.profiles)?;
+    ensure_servers_match_state(&snapshot.servers, &state.profiles)
+        .context("配置文件与管理状态不一致；请先备份并修复，ping-rust 不会覆盖现有配置")?;
+    ensure_chain_proxy_matches_state(&snapshot.servers, &state)?;
+    preflight_clone(&state, &request)?;
+    let index = state
+        .profiles
+        .iter()
+        .position(|profile| profile.id == request.parent)
+        .with_context(|| format!("未找到节点 {}", request.parent))?;
+    let mut server = snapshot.servers[index].clone();
+    let mut profile = state.profiles[index].clone();
+    profile.id = request.id;
+    profile.name = request.name.trim().to_owned();
+    profile.port = request.port;
+    server.address = profile.listen_address()?;
+    regenerate_profile_credentials(&mut server, &mut profile)?;
+    state.profiles.push(profile.clone());
+    snapshot.append(server, false)?;
+    let (yaml, rollback) = snapshot.prepare(&state.profiles)?;
+    if validate_with_shoes {
+        validate_candidate_with_shoes(&yaml.aggregate, directory).await?;
+    }
+    commit_prepared(directory, &yaml, &state, &rollback)?;
+
+    Ok(GenerationResult {
+        profile_id: profile.id,
+        config_path: directory.join("config.yaml"),
+        certificate_path: profile.certificate_path.clone(),
+        certificate_key_path: profile.certificate_key_path.clone(),
+        credentials: profile.credentials.clone(),
+        profile,
+        runtime_config_changed: true,
+        rollback: Some(rollback),
+        retired_certificate: None,
+        retired_certificate_key: None,
         _lock: Some(lock),
     })
 }
@@ -3025,6 +3136,11 @@ async fn delete_profile_at(
     ensure_chain_proxy_matches_state(&snapshot.servers, &state)?;
     snapshot.remove(index);
     let profile = state.profiles.remove(index);
+    let credentials_shared = state.profiles.iter().any(|other| {
+        (profile.certificate_path.is_some() && other.certificate_path == profile.certificate_path)
+            || (profile.certificate_key_path.is_some()
+                && other.certificate_key_path == profile.certificate_key_path)
+    });
     let (yaml, rollback) = snapshot.prepare(&state.profiles)?;
     if !state.profiles.is_empty() && validate_with_shoes {
         validate_candidate_with_shoes(&yaml.aggregate, directory).await?;
@@ -3034,6 +3150,7 @@ async fn delete_profile_at(
     Ok(DeletionResult {
         profile,
         remaining_profiles: state.profiles.len(),
+        credentials_shared,
         rollback: Some(rollback),
         _lock: Some(lock),
     })
@@ -5053,6 +5170,7 @@ mod tests {
         let result = DeletionResult {
             profile,
             remaining_profiles: 0,
+            credentials_shared: false,
             rollback: None,
             _lock: None,
         };
@@ -5068,6 +5186,35 @@ mod tests {
         assert!(deleted.self_signed_certificate);
         assert!(!certificate.exists());
         assert!(!certificate_key.exists());
+    }
+
+    #[test]
+    fn deletion_keeps_self_signed_credentials_still_used_by_another_node() {
+        let dir = tempfile::tempdir().unwrap();
+        let certificate = dir.path().join("cert.pem");
+        let certificate_key = dir.path().join("key.pem");
+        fs::write(&certificate, b"certificate").unwrap();
+        fs::write(&certificate_key, b"private-key").unwrap();
+        let (_, mut profile) = reality_server_and_profile(53454);
+        profile.self_signed_certificate = true;
+        profile.certificate_path = Some(certificate.clone());
+        profile.certificate_key_path = Some(certificate_key.clone());
+        let result = DeletionResult {
+            profile,
+            remaining_profiles: 1,
+            credentials_shared: true,
+            rollback: None,
+            _lock: None,
+        };
+        let deleted = result.finish_with(|path| {
+            if let Some(path) = path {
+                fs::remove_file(path).unwrap();
+            }
+            Ok(())
+        });
+        assert!(deleted.self_signed_certificate);
+        assert!(certificate.is_file());
+        assert!(certificate_key.is_file());
     }
 
     #[test]

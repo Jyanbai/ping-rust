@@ -18,6 +18,7 @@ mod shoes_compat;
 mod sni;
 mod sni_probe;
 mod sudoku;
+mod users;
 mod utils;
 mod vless_encryption;
 mod yaml;
