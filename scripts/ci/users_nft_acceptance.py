@@ -449,6 +449,8 @@ def reboot_prepare():
     carol = user_named("carol")
     users("disable", carol["id"])
     expect(tables() >= {"ping_rust_traffic", "ping_rust_control"}, "重启前规则已写入")
+    # 标记表不会被任何单元恢复：重启后它不在，说明 nftables 规则确实被清空过。
+    run("nft", "add", "table", "inet", "prs_reboot_marker")
     with open("/root/prs-reboot.json", "w") as file:
         json.dump({"carol": carol["id"], "port": carol["port"]}, file)
 
@@ -457,6 +459,7 @@ def reboot_verify():
     with open("/root/prs-reboot.json") as file:
         saved = json.load(file)
     wait_for("shoes 启动", lambda: run("systemctl", "is-active", "shoes.service", check=False, quiet=True).returncode == 0, 120)
+    expect("prs_reboot_marker" not in tables(), "重启清空了 nftables 规则")
     expect(tables() >= {"ping_rust_traffic", "ping_rust_control"}, "重启后规则已恢复")
     restore = run("systemctl", "show", "-p", "ExecMainExitTimestampMonotonic", "--value", "ping-rust-users-restore.service", quiet=True).stdout.strip()
     shoes = run("systemctl", "show", "-p", "ExecMainStartTimestampMonotonic", "--value", "shoes.service", quiet=True).stdout.strip()
