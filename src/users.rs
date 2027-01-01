@@ -115,25 +115,26 @@ pub(crate) fn parse_route(text: &str, chain: &ChainProxyState) -> Result<UserRou
 
 /// 路由的显示文字。
 pub(crate) fn route_label(route: &UserRoute, chain: &ChainProxyState) -> String {
-    let name = |items: &mut dyn Iterator<Item = (Uuid, String)>, id: &Uuid| {
+    fn named<'a>(items: impl IntoIterator<Item = (Uuid, &'a str)>, id: &Uuid) -> String {
         items
+            .into_iter()
             .find(|(item, _)| item == id)
-            .map_or_else(|| "（已不存在）".to_owned(), |(_, name)| name)
-    };
+            .map_or_else(|| "（已不存在）".to_owned(), |(_, name)| name.to_owned())
+    }
     match route {
         UserRoute::Global => "全局规则".to_owned(),
         UserRoute::Direct => "直连".to_owned(),
         UserRoute::Node { id } => format!(
             "链式节点 {}",
-            name(&mut chain.nodes.iter().map(|n| (n.id, n.name.clone())), id)
+            named(chain.nodes.iter().map(|n| (n.id, n.name.as_str())), id)
         ),
         UserRoute::Chain { id } => format!(
             "Chain {}",
-            name(&mut chain.chains.iter().map(|c| (c.id, c.name.clone())), id)
+            named(chain.chains.iter().map(|c| (c.id, c.name.as_str())), id)
         ),
         UserRoute::Pool { id } => format!(
             "负载均衡组 {}",
-            name(&mut chain.pools.iter().map(|p| (p.id, p.name.clone())), id)
+            named(chain.pools.iter().map(|p| (p.id, p.name.as_str())), id)
         ),
     }
 }
