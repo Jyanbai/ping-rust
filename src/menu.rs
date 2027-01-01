@@ -1134,7 +1134,7 @@ async fn change_profile_menu(profile: &config::ManagedProfile) -> Result<()> {
     Ok(())
 }
 
-/// 5) 查看协议配置的列表页，照原版 `show_all_protocols_info`：序号看详情，
+/// 主菜单 5) 查看协议配置的列表页，照原版 `show_all_protocols_info`：序号看详情，
 /// a 一键展示所有分享链接，b 导出客户端配置（原 9) 工具 → 1)）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ViewChoice {
