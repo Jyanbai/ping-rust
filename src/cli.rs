@@ -437,6 +437,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::Bootstrap => {
             if !bootstrap_default_reality().await? {
                 println!("检测到已有 shoes 配置，跳过默认 VLESS-REALITY 部署。");
+                restore_acme_timer_for_current_binary();
             }
             Ok(())
         }
@@ -447,6 +448,8 @@ pub async fn run(cli: Cli) -> Result<()> {
         } => {
             let report = install_self::install(&install_dir, quiet)?;
             println!("安装成功：ping-rust {}", env!("CARGO_PKG_VERSION"));
+            // 卸载时保留了配置、之后重新安装：还有节点使用自动证书就重建续期定时器。
+            crate::acme::restore_timer_after_install(&report.destination);
             if !no_bootstrap {
                 if !quiet {
                     println!("正在零输入部署默认 VLESS-REALITY（随机端口）...");
@@ -463,6 +466,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::Install { method } => {
             let report = installer::install(method, false).await?;
             service::install_unit(false)?;
+            restore_acme_timer_for_current_binary();
             println!("{} {}", "shoes 安装成功：".green(), report.version);
             println!("来源：{}", report.source);
             println!("路径：{}", report.destination.display());
@@ -944,6 +948,7 @@ async fn run_add_inner(mut args: AddArgs) -> Result<()> {
                     &[
                         (1, "使用已有受信任证书"),
                         (2, "自签名证书（仅供测试）"),
+                        (3, "自动申请 Let's Encrypt 证书（域名需已解析到本机）"),
                         (0, "返回"),
                     ],
                 )?;
@@ -957,6 +962,10 @@ async fn run_add_inner(mut args: AddArgs) -> Result<()> {
                     2 => {
                         args.self_signed = true;
                         println!("警告：自签名证书仅供测试，不推荐用于生产环境。");
+                    }
+                    3 => {
+                        args.acme = true;
+                        validate_acme_args(&args)?;
                     }
                     0 => return Ok(()),
                     _ => unreachable!("菜单编号已验证"),
@@ -1050,6 +1059,13 @@ fn write_plain_add_uri(
 }
 
 /// 自动证书只用于需要 TLS 证书的协议，并且要有指向本机的域名。
+fn restore_acme_timer_for_current_binary() {
+    match std::env::current_exe() {
+        Ok(binary) => crate::acme::restore_timer_after_install(&binary),
+        Err(error) => eprintln!("警告：无法确定 ping-rust 的路径，没有检查证书续期定时器：{error}"),
+    }
+}
+
 fn validate_acme_args(args: &AddArgs) -> Result<()> {
     if !args.acme {
         return Ok(());

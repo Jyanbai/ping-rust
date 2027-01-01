@@ -781,7 +781,7 @@ jobs:
 
   acme-pebble:
     # 自动证书：用 Let's Encrypt 的测试 CA Pebble 在真实 shoes 和 systemd 下签发、续期，
-    # 覆盖占位证书、失败回滚、定时器、恢复备份、卸载和 v0.2.1 读取。不联系真实的 Let's Encrypt。
+    # 覆盖菜单添加、占位证书、失败回滚、定时器、恢复备份、卸载后重装和 v0.2.1 读取。不联系真实的 Let's Encrypt。
     name: ACME certificates with Pebble
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -806,6 +806,8 @@ jobs:
           tar -xzf "$archive" -C "$directory"
           sudo install -m 0755 "$directory/shoes" /usr/local/bin/shoes
           /usr/local/bin/shoes --version
+      - name: Install pexpect for the menu checks
+        run: sudo apt-get update && sudo apt-get install -y python3-pexpect
       - name: Install pinned Pebble
         shell: bash
         env:
