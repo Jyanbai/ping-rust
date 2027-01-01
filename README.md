@@ -356,11 +356,11 @@ VMess WebSocket TLS、非 Vision VLESS WebSocket TLS 和 Trojan TLS 可在“更
 
 sing-box 导出会携带 `multiplex.protocol=h2mux`；固定 shoes 上的 VMess/VLESS WebSocket TLS 和 Trojan TLS 已通过本地 TCP、并发流、half-close 与大 payload 验证，sing-box 1.14.2 已通过导出配置检查及 Trojan H2MUX 数据面测试。Mihomo H2MUX 存在已知兼容问题，开启偏好时拒绝 Mihomo 导出；NekoBox、普通分享 URI 与 QR 仍可用于普通连接，但不携带 H2MUX 设置。VLESS Vision、Shadowsocks、SS2022 + ShadowTLS、Snell v3 及其它协议不提供 H2MUX 开关。H2MUX UDP 尚未验证或启用；Pool、Chain 和路由语义不受该偏好影响。
 
-链式节点使用最大 streams 模式时，配置只写 `max_streams` 和 `padding`。shoes v0.2.7 会把省略的字段当成默认的连接数模式（4/4）；要让最大 streams 模式按设置工作，请先升级 shoes。
+链式节点使用最大 streams 模式时，配置只写 `max_streams` 和 `padding`。shoes v0.4.0 之前，H2MUX 的连接数和 streams 限制都不生效，只有 padding 生效；默认安装的 v0.3.8 也是如此。
 
 **降级限制：**链式节点使用最大 streams 模式后，如果降回 v0.3.7 或更早的 ping-rust，旧版会提示“链式代理状态与 shoes 配置不一致”：节点照常运行，但不能修改。降级前先把该节点的 H2MUX 关闭，或改成连接数模式。
 
-首次安装流程是：`install.sh → 自动安装 ping-rust/shoes → 自动随机端口部署 VLESS-REALITY → 复制 URL`，中间零输入。Reality 未指定 SNI 时会自动检测内置名单并选择可用目标（规则见下文）；客户端指纹固定为 `chrome`。后续日常流程是：`prs → 1 → 选择协议 → 输入端口/直接回车随机`；Shadowsocks 会额外选择加密方式和密码，SS 2022 密码不符合所选 cipher 的 Base64 密钥长度时会警告并自动替换。其余协议自动生成 UUID、密码、Reality 密钥、WebSocket 路径或证书。SOCKS5 快速添加默认生成安全随机用户名和密码并启用 UDP ASSOCIATE；Snell v3 快速添加默认使用 `aes-128-gcm`，生成随机密码并启用 UDP-over-TCP。NaiveProxy 要求明确选择受信任证书或自签名测试模式，不会静默生成生产自签名配置。常规操作成功后按回车返回主菜单；主菜单输入 `0` 退出，子菜单输入 `0` 返回上一级。数字菜单空输入停留，无效编号仅提示“无效序号！”，参数默认值明确标注。自动端口从 `20000..=65535` 的高位范围选择；菜单协议选择固定使用连续编号 `1..=16`。信息只会在配置通过 `shoes --dry-run`、原子写入、systemd 启动且确认为 active 后输出；失败会恢复原配置和服务状态。
+首次安装流程是：`install.sh → 自动安装 ping-rust/shoes → 自动随机端口部署 VLESS-REALITY → 复制 URL`，中间零输入。Reality 未指定 SNI 时会自动检测内置名单并选择可用目标（规则见下文）；客户端指纹固定为 `chrome`。后续日常流程是：`prs → 1 → 选择协议 → 输入端口/直接回车随机`；Shadowsocks 会额外选择加密方式和密码，SS 2022 密码不符合所选 cipher 的 Base64 密钥长度时会警告并自动替换。其余协议自动生成 UUID、密码、Reality 密钥、WebSocket 路径或证书；需要 TLS 证书的协议在端口之后多选一步证书来源：`1) 自签名证书` 或 `2) 自动申请 Let's Encrypt 证书`（见[自动申请证书](#自动申请证书lets-encrypt)）。SOCKS5 快速添加默认生成安全随机用户名和密码并启用 UDP ASSOCIATE；Snell v3 快速添加默认使用 `aes-128-gcm`，生成随机密码并启用 UDP-over-TCP。NaiveProxy 要求明确选择受信任证书、自签名测试模式或自动申请证书，不会静默生成生产自签名配置。常规操作成功后按回车返回主菜单；主菜单输入 `0` 退出，子菜单输入 `0` 返回上一级。数字菜单空输入停留，无效编号仅提示“无效序号！”，参数默认值明确标注。自动端口从 `20000..=65535` 的高位范围选择；菜单协议选择固定使用连续编号 `1..=16`。信息只会在配置通过 `shoes --dry-run`、原子写入、systemd 启动且确认为 active 后输出；失败会恢复原配置和服务状态。
 
 非交互方式：
 
@@ -457,6 +457,50 @@ sudo ping-rust generate hysteria2 \
 
 `--cert` 与 `--key` 必须同时提供。
 
+## 自动申请证书（Let's Encrypt）
+
+Hysteria2、TUIC、VLESS-TLS-Vision、VLESS-WS-TLS、Trojan-TLS、VMess-WS-TLS、AnyTLS（TLS 模式）和 NaiveProxy 可以让 ping-rust 向 Let's Encrypt 申请受信任证书并自动续期。分享链接、二维码和客户端导出都按正常证书校验，不需要跳过校验。
+
+使用前提：
+
+- 一个已经解析到本机的域名（不能是 IP）。
+- 80 端口从外网能连上，且本机没有程序占用。ping-rust 只在申请和续期时临时监听 80 端口，完成后立即关闭；节点本身不能用 TCP 80 端口。云服务器要在安全组里放行 TCP 80。
+- 80 端口已被网站占用的机器暂时用不了自动申请，可以继续用 `--cert/--key` 指定已有证书。
+
+菜单里选好协议和端口后，在“证书来源”里选 `2) 自动申请 Let's Encrypt 证书`，再填域名。高级添加的证书来源是三选一：`1) 自签名证书`、`2) 使用已有 PEM 证书和私钥`、`3) 自动申请 Let's Encrypt 证书`。NaiveProxy 的“TLS 证书模式”保留原来的 `1) 已有受信任证书` 和 `2) 自签名测试模式`，`3)` 是自动申请。命令行写法：
+
+```bash
+sudo prs add hysteria2 --acme --server-name proxy.example.com
+sudo prs add naiveproxy --acme --server-name naive.example.com
+
+# 非交互运行（脚本、--yes）要明确同意 Let's Encrypt 用户协议，否则直接报错，不等待输入
+sudo prs add trojan-tls --acme --acme-agree-tos --server-name proxy.example.com --yes
+```
+
+流程：
+
+1. 第一次使用时显示 Let's Encrypt 用户协议的网址，同意后才创建账户；菜单里拒绝会回到主菜单，配置不变。
+2. 域名没有解析到本机时先警告，由你决定是否继续。验证失败会计入 Let's Encrypt 每小时 5 次的限额，失败后不会自动重试。
+3. 80 端口被占用时停下；占用者是 ping-rust 的节点时会指出是哪一个。
+4. 签发成功后才进入正常的添加流程（dry-run、原子提交、热重载、失败回滚）。签发失败时什么都不改；激活失败时配置回滚，已签好的证书留下，下次添加直接复用。
+
+续期：
+
+- 第一次申请时安装 `ping-rust-acme.timer`，每天在两个随机时刻运行 `ping-rust acme renew`，证书剩余有效期不到三分之一时续期。关机错过的运行会在开机后补上。
+- 新证书写好后，shoes v0.3.5 及以上自动换上，不重载配置，也不断开现有连接；更旧的 shoes 会受控重启。
+- 续期失败时，`prs info`、菜单“查看配置”和 `prs acme status` 显示到期时间和失败原因，下一次定时运行再试。Let's Encrypt 已经不发到期提醒邮件，所以不需要邮箱。
+- 距到期不足 24 小时还没续上，会换成自签名的占位证书：使用这个域名的节点在客户端会校验失败，其他节点不受影响，续期恢复后自动换回。
+
+```bash
+sudo prs acme status          # 每个域名的到期时间、使用的节点、上次续期结果和定时器状态
+sudo prs acme renew           # 立即检查一次；只续期快到期的证书
+sudo prs acme renew --force   # 强制续期（注意 Let's Encrypt 同一组域名 7 天最多 5 张）
+```
+
+同一域名的多个节点共用一张证书。删掉最后一个使用它的节点后停止续期，证书文件留到过期再清理，删掉又重新添加时直接复用。卸载会删除续期定时器、保留证书；卸载时保留了配置、之后重新安装 ping-rust（一键安装、`install-self`、`ping-rust install` 或 `bootstrap`）时，只要还有节点使用自动证书，就会重建定时器。恢复备份后同样会重建定时器。
+
+降级限制：降回没有续期功能的旧版 ping-rust 后，证书不会再续期；证书过期后 shoes 一旦重启，所有节点都起不来。降级前请先删除使用自动证书的节点。
+
 ## Shadowsocks 与 AnyTLS
 
 Shadowsocks 默认使用 shoes 推荐列表中的 2022 AES-256-GCM，并生成标准 Base64 编码的 32 字节密钥：
@@ -487,12 +531,15 @@ ShadowTLS v3 由当前固定 shoes 内核原生承载，服务端仍只有一个
 
 ## NaiveProxy
 
-NaiveProxy 使用 shoes 内置的 TLS + HTTP/2 CONNECT 服务端，ALPN 固定为 `h2`，padding 默认开启，不需要额外代理进程。生产环境应使用真实域名与受信任 TLS 证书；自签名仅供测试，不推荐生产使用。当前没有自动 ACME 签发。
+NaiveProxy 使用 shoes 内置的 TLS + HTTP/2 CONNECT 服务端，ALPN 固定为 `h2`，padding 默认开启，不需要额外代理进程。生产环境应使用真实域名与受信任 TLS 证书；自签名仅供测试，不推荐生产使用。可以用 `--acme` 自动申请 Let's Encrypt 证书，见[自动申请证书](#自动申请证书lets-encrypt)。
 
 ```bash
 # 生产：提供与域名匹配的受信任证书和私钥
 sudo prs add naiveproxy --server-name naive.example.com \
   --cert /etc/ssl/naive/fullchain.pem --key /etc/ssl/naive/privkey.pem
+
+# 生产：自动申请并续期 Let's Encrypt 证书
+sudo prs add naiveproxy --server-name naive.example.com --acme
 
 # 测试：明确选择自签名模式
 sudo prs add naiveproxy --server-name naive.example.com --self-signed
@@ -625,6 +672,10 @@ sudo ping-rust restore ./shoes-backup.tar.gz
 | `/etc/shoes/ping-rust-state.json` | 多配置元数据与客户端导出凭据 | `0600` |
 | `/etc/shoes/cert-*.pem` | 自动生成证书 | `0644` |
 | `/etc/shoes/key-*.pem` | 自动生成证书私钥 | `0600` |
+| `/etc/shoes/acme/account.json` | Let's Encrypt 账户凭据 | `0600` |
+| `/etc/shoes/acme/<域名>/bundle.pem` | 自动申请的证书链和私钥（同一个文件） | `0600` |
+| `/etc/shoes/acme/<域名>/meta.json` | 到期时间、上次续期结果 | `0600` |
+| `/etc/systemd/system/ping-rust-acme.timer`、`ping-rust-acme.service` | 证书续期定时器 | `0644` |
 | `/run/lock/ping-rust.lock` | 配置操作进程间互斥 | `0600` |
 | `/etc/systemd/system/shoes.service` | systemd unit | `0644` |
 
@@ -643,6 +694,7 @@ sudo /usr/local/bin/shoes --dry-run /etc/shoes/config.yaml
 - `Address already in use`：运行 `ping-rust check-port <端口>`，换用未占用端口。
 - Reality 连接失败：检查 VPS 防火墙、安全组、UUID、公钥、short ID、SNI 和 fallback 是否一致，并用 `timedatectl status` 确认客户端与服务端时钟已同步。
 - Hysteria2/TUIC 失败：确认 UDP 端口已放行，并检查证书域名。
+- 自动申请证书失败：多半是外网连不上 80 端口，检查云服务器安全组是否放行 TCP 80、域名是否解析到本机；报错里有中文原因和下一步。新证书被判为尚未生效时检查服务器时间（`timedatectl status`）。
 - Shadowsocks 2022 导入失败：确认客户端 cipher 使用标准名称，且 Base64 密钥解码长度与 AES-128（16 字节）或 AES-256/ChaCha20（32 字节）一致。多用户链接的 `服务端密钥:用户密钥` 每段都要符合该长度；如果启用时提示 shoes 拒绝配置，先执行 `sudo ping-rust update --method release` 升级内核。
 - AnyTLS 失败：确认选择的 TLS/Reality 模式、SNI、密码与证书校验设置一致；AnyTLS+Reality 请使用 sing-box 导出。
 - 链式节点显示端口可达但不能使用：进入 `8) 链式代理 → 7) 测试节点 / Chain → 1) 测试节点`；新版测试会验证密码/UUID、TLS/Reality 握手和真实 HTTP 出口，不再只测 TCP 端口。

@@ -1599,42 +1599,67 @@ async fn fast_add_config_menu_once() -> Result<MenuControl> {
         } else {
             AnyTlsMode::default()
         };
-        let port = match input::validated_text("请输入端口", Some("随机"), true, |value| {
-            match if value == "随机" {
-                PortChoice::Random
-            } else {
-                parse_port_choice(value).context("请输入 1 到 65535 的端口")?
-            } {
-                PortChoice::Back => Err(input::back()),
-                PortChoice::Random => fast_add::select_port(protocol, None),
-                PortChoice::Fixed(port) => fast_add::select_port(protocol, Some(port)),
+        let (port, acme_domain) = 'port: loop {
+            let port =
+                match input::validated_text("请输入端口", Some("随机"), true, |value| {
+                    match if value == "随机" {
+                        PortChoice::Random
+                    } else {
+                        parse_port_choice(value).context("请输入 1 到 65535 的端口")?
+                    } {
+                        PortChoice::Back => Err(input::back()),
+                        PortChoice::Random => fast_add::select_port(protocol, None),
+                        PortChoice::Fixed(port) => fast_add::select_port(protocol, Some(port)),
+                    }
+                }) {
+                    Err(error)
+                        if input::is_back(&error)
+                            && matches!(protocol, Protocol::Shadowsocks | Protocol::AnyTls) =>
+                    {
+                        continue 'options
+                    }
+                    result => result?,
+                };
+            if protocol == Protocol::NaiveProxy || !protocol.requires_certificate(anytls_mode) {
+                break (port, None);
             }
-        }) {
-            Err(error)
-                if input::is_back(&error)
-                    && matches!(protocol, Protocol::Shadowsocks | Protocol::AnyTls) =>
-            {
-                continue 'options
+            // 需要 TLS 证书的协议多问一步证书来源；返回回到端口。
+            loop {
+                let Some(source) =
+                    select_certificate_source("证书来源", &FAST_CERTIFICATE_SOURCES)?
+                else {
+                    continue 'port;
+                };
+                if source != CertificateSource::Automatic {
+                    break 'port (port, None);
+                }
+                match prompt_certificate_domain() {
+                    Err(error) if input::is_back(&error) => continue,
+                    domain => break 'port (port, Some(domain?)),
+                }
             }
-            result => result?,
         };
         let port = Some(port);
         if protocol == Protocol::NaiveProxy {
             let server_name =
                 input::checked_text("请输入域名/SNI", None, false, config::validate_server_name)?;
-            let Some(mode) = select_numbered(
-                "TLS 证书模式",
-                &["已有受信任证书", "自签名测试模式（仅供测试）"],
-            )?
+            let Some(source) =
+                select_certificate_source("TLS 证书模式", &NAIVE_CERTIFICATE_SOURCES)?
             else {
                 return Ok(MenuControl::Continue);
             };
-            let (certificate, certificate_key) = if mode == 0 {
+            let (certificate, certificate_key) = if source == CertificateSource::Existing {
                 let cert = input::file_path("PEM 证书路径")?;
                 let key = input::file_path("PEM 私钥路径")?;
                 (Some(cert.into()), Some(key.into()))
             } else {
                 (None, None)
+            };
+            let automatic = source == CertificateSource::Automatic;
+            let server_name = if automatic {
+                crate::acme::normalize_domain(&server_name)?
+            } else {
+                server_name
             };
             ensure_menu_shoes().await?;
             let server_address = resolve_menu_server_address().await?;
@@ -1655,12 +1680,12 @@ async fn fast_add_config_menu_once() -> Result<MenuControl> {
                 shadowtls_handshake: None,
                 certificate,
                 certificate_key,
-                naive_self_signed: mode == 1,
+                naive_self_signed: source == CertificateSource::SelfSigned,
                 naive_username: None,
                 naive_password: None,
                 naive_padding: true,
                 naive_fallback: None,
-                acme: None,
+                acme: automatic.then_some(MENU_ACME_OPTIONS),
             })
             .await?;
             input::clear_screen()?;
@@ -1696,9 +1721,75 @@ async fn fast_add_config_menu_once() -> Result<MenuControl> {
             shadowsocks_password,
             shadowsocks_mode,
             anytls_mode,
+            acme_domain,
         )
         .await;
     }
+}
+
+/// 节点证书从哪里来。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CertificateSource {
+    SelfSigned,
+    Existing,
+    Automatic,
+}
+
+const SELF_SIGNED_CERTIFICATE_LABEL: &str = "自签名证书（客户端需跳过证书校验）";
+const AUTOMATIC_CERTIFICATE_LABEL: &str =
+    "自动申请 Let's Encrypt 证书（域名需已解析到本机，申请时临时使用 80 端口）";
+
+/// 快速添加新增的一步：原来的自签名排第一。
+const FAST_CERTIFICATE_SOURCES: [(CertificateSource, &str); 2] = [
+    (CertificateSource::SelfSigned, SELF_SIGNED_CERTIFICATE_LABEL),
+    (CertificateSource::Automatic, AUTOMATIC_CERTIFICATE_LABEL),
+];
+
+/// 高级添加：原来的“使用已有 PEM 证书和私钥？”改成三选一，新选项排最后。
+const ADVANCED_CERTIFICATE_SOURCES: [(CertificateSource, &str); 3] = [
+    (CertificateSource::SelfSigned, SELF_SIGNED_CERTIFICATE_LABEL),
+    (CertificateSource::Existing, "使用已有 PEM 证书和私钥"),
+    (CertificateSource::Automatic, AUTOMATIC_CERTIFICATE_LABEL),
+];
+
+/// NaiveProxy：保留原来两项的编号，自动申请排第三。
+const NAIVE_CERTIFICATE_SOURCES: [(CertificateSource, &str); 3] = [
+    (CertificateSource::Existing, "已有受信任证书"),
+    (CertificateSource::SelfSigned, "自签名测试模式（仅供测试）"),
+    (CertificateSource::Automatic, AUTOMATIC_CERTIFICATE_LABEL),
+];
+
+/// 菜单在终端里运行：第一次申请时显示用户协议并询问；非终端时直接报错，不读输入。
+const MENU_ACME_OPTIONS: crate::acme::AddOptions = crate::acme::AddOptions {
+    agree_tos: false,
+    interactive: true,
+};
+
+fn certificate_source_at(
+    sources: &[(CertificateSource, &str)],
+    index: Option<usize>,
+) -> Option<CertificateSource> {
+    index.map(|index| sources[index].0)
+}
+
+fn select_certificate_source(
+    prompt: &str,
+    sources: &[(CertificateSource, &str)],
+) -> Result<Option<CertificateSource>> {
+    let labels = sources.iter().map(|(_, label)| *label).collect::<Vec<_>>();
+    Ok(certificate_source_at(
+        sources,
+        select_numbered(prompt, &labels)?,
+    ))
+}
+
+fn prompt_certificate_domain() -> Result<String> {
+    input::validated_text(
+        "已解析到本机的证书域名",
+        None,
+        false,
+        crate::acme::normalize_domain,
+    )
 }
 
 const ANYTLS_MODE_LABELS: [&str; 2] = ["TLS", "REALITY"];
@@ -1927,6 +2018,7 @@ async fn deploy_fast_config(
     shadowsocks_password: Option<String>,
     shadowsocks_mode: config::ShadowsocksMode,
     anytls_mode: AnyTlsMode,
+    acme_domain: Option<String>,
 ) -> Result<MenuControl> {
     let vless_enc = if protocol == Protocol::VlessEnc {
         let Some(options) = prompt_vless_enc_options()? else {
@@ -1954,7 +2046,8 @@ async fn deploy_fast_config(
         anytls_mode,
         port,
         server_address: Some(server_address),
-        server_name: None,
+        acme: acme_domain.is_some().then_some(MENU_ACME_OPTIONS),
+        server_name: acme_domain,
         shadowsocks_cipher,
         shadowsocks_password,
         shadowsocks_mode,
@@ -1967,7 +2060,6 @@ async fn deploy_fast_config(
         naive_password: None,
         naive_padding: true,
         naive_fallback: None,
-        acme: None,
     };
     let result = if let Some(server_name) = server_name {
         fast_add::execute_with_sni(request, server_name).await?
@@ -2257,6 +2349,21 @@ async fn advanced_add_protocol(protocol: Protocol) -> Result<()> {
         }
     }
     let reality_outer = protocol.uses_reality(options.anytls_mode);
+    let needs_certificate = protocol.requires_certificate(options.anytls_mode);
+    let certificate_source = if needs_certificate {
+        let (prompt, sources): (_, &[_]) = if protocol == Protocol::NaiveProxy {
+            ("TLS 证书模式", &NAIVE_CERTIFICATE_SOURCES)
+        } else {
+            ("证书来源", &ADVANCED_CERTIFICATE_SOURCES)
+        };
+        let Some(source) = select_certificate_source(prompt, sources)? else {
+            return Ok(());
+        };
+        Some(source)
+    } else {
+        None
+    };
+    let automatic = certificate_source == Some(CertificateSource::Automatic);
     let server_name = if matches!(protocol, Protocol::Shadowsocks)
         && options.shadowsocks_mode == config::ShadowsocksMode::ShadowTlsV3
     {
@@ -2272,6 +2379,8 @@ async fn advanced_add_protocol(protocol: Protocol) -> Result<()> {
         config::DEFAULT_SNI.to_owned()
     } else if reality_outer {
         prompt_probed_sni("Reality SNI", crate::sni::Mode::Reality).await?
+    } else if automatic {
+        prompt_certificate_domain()?
     } else {
         let default_server_name = config::resolve_server_name(None, protocol, options.anytls_mode);
         input::checked_text(
@@ -2291,24 +2400,17 @@ async fn advanced_add_protocol(protocol: Protocol) -> Result<()> {
     } else {
         None
     };
-    let needs_certificate = protocol.requires_certificate(options.anytls_mode);
-    let (certificate, certificate_key) = if needs_certificate
-        && input::confirm(
-            if protocol == Protocol::NaiveProxy {
-                "使用已有受信任 PEM 证书和私钥？"
-            } else {
-                "使用已有 PEM 证书和私钥？（否则自动生成自签名证书）"
-            },
-            protocol == Protocol::NaiveProxy,
-        )? {
-        let cert = input::file_path("PEM 证书路径")?;
-        let key = input::file_path("PEM 私钥路径")?;
-        (Some(cert.into()), Some(key.into()))
-    } else {
-        if protocol == Protocol::NaiveProxy {
-            options.naive_self_signed = true;
+    let (mut certificate, mut certificate_key) = match certificate_source {
+        Some(CertificateSource::Existing) => {
+            let cert = input::file_path("PEM 证书路径")?;
+            let key = input::file_path("PEM 私钥路径")?;
+            (Some(cert.into()), Some(key.into()))
         }
-        (None, None)
+        Some(CertificateSource::SelfSigned) if protocol == Protocol::NaiveProxy => {
+            options.naive_self_signed = true;
+            (None, None)
+        }
+        _ => (None, None),
     };
 
     let server_address = match server_address {
@@ -2316,6 +2418,19 @@ async fn advanced_add_protocol(protocol: Protocol) -> Result<()> {
         None => resolve_menu_server_address().await?,
     };
     ensure_menu_shoes().await?;
+    if automatic {
+        let bundle = fast_add::obtain_acme_bundle(
+            protocol,
+            options.anytls_mode,
+            port,
+            &server_name,
+            &server_address,
+            MENU_ACME_OPTIONS,
+        )
+        .await?;
+        certificate = Some(bundle.clone());
+        certificate_key = Some(bundle);
+    }
     let result = deployment::generate_and_activate(GenerationRequest {
         name: Some(name),
         protocol,
@@ -2475,6 +2590,47 @@ fn uninstall_menu() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn certificate_sources_keep_old_numbers_and_add_automatic_last() {
+        let labels = |sources: &[(CertificateSource, &str)]| {
+            sources
+                .iter()
+                .map(|(source, _)| *source)
+                .collect::<Vec<_>>()
+        };
+        use CertificateSource::{Automatic, Existing, SelfSigned};
+        assert_eq!(labels(&FAST_CERTIFICATE_SOURCES), [SelfSigned, Automatic]);
+        assert_eq!(
+            labels(&ADVANCED_CERTIFICATE_SOURCES),
+            [SelfSigned, Existing, Automatic]
+        );
+        // NaiveProxy 原来的 1/2 编号不变，已有脚本选 2 仍是自签名测试模式。
+        assert_eq!(
+            labels(&NAIVE_CERTIFICATE_SOURCES),
+            [Existing, SelfSigned, Automatic]
+        );
+        assert_eq!(NAIVE_CERTIFICATE_SOURCES[0].1, "已有受信任证书");
+        assert_eq!(NAIVE_CERTIFICATE_SOURCES[1].1, "自签名测试模式（仅供测试）");
+        for sources in [
+            &FAST_CERTIFICATE_SOURCES[..],
+            &ADVANCED_CERTIFICATE_SOURCES[..],
+            &NAIVE_CERTIFICATE_SOURCES[..],
+        ] {
+            assert_eq!(certificate_source_at(sources, None), None, "0 返回");
+            assert_eq!(
+                certificate_source_at(sources, Some(sources.len() - 1)),
+                Some(Automatic)
+            );
+            assert!(sources.last().unwrap().1.contains("Let's Encrypt"));
+        }
+    }
+
+    #[test]
+    fn menu_never_agrees_to_the_ca_terms_on_its_own() {
+        const { assert!(!MENU_ACME_OPTIONS.agree_tos) };
+        const { assert!(MENU_ACME_OPTIONS.interactive) };
+    }
 
     #[tokio::test]
     async fn failed_sni_source_allows_default_source_to_complete() {
