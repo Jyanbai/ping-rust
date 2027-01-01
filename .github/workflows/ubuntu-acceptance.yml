@@ -374,7 +374,7 @@ jobs:
           expect -re {服务端管理.*?  请选择: }
           send "1\r"
           # 高级安装在 1) 安装新协议 列表末尾的 a。
-          expect -re {请选择 \[0-16/a\]}
+          expect -re {选择协议 \[0-15/a\]}
           send "a\r"
           expect -re {选择协议}
           send "7\r"
@@ -394,7 +394,7 @@ jobs:
           send "y\r"
           expect -re {配置认证失败 fallback}
           send "n\r"
-          expect -re {选择 SNI 方式}
+          expect -re {SNI 配置}
           send "1\r"
           expect -re {Reality fallback}
           send "\r"
@@ -403,7 +403,7 @@ jobs:
               send "203.0.113.10\r"
               exp_continue
             }
-            -re {配置添加成功。} {}
+            -re {服务端安装完成} {}
             timeout {
               puts stderr "advanced AnyTLS Reality deployment did not finish"
               exit 53
@@ -767,26 +767,37 @@ jobs:
           spawn $env(PRS_COMMAND)
           wait_for {服务端管理.*?  请选择: } main-menu
           send "1\r"
-          wait_for {请选择 \[0-16(?:/a)?\]} protocol-menu
-          send "$env(PROTOCOL_NUMBER)\r"
-          if {$env(PROTOCOL_NUMBER) == "3"} {
-            wait_for {Shadowsocks 模式} shadowsocks-mode-menu
+          # PROTOCOL_NUMBER 仍用高级安装（协议注册表）的编号；1) 安装新协议 照原版分组另有编号，
+          # VLESS-REALITY 和 VLESS-ENC 在 1 的 VLESS 模式选择里，Shadowsocks 先选版本。
+          array set fast_number {1 1 2 8 3 9 4 2 5 1 6 14 7 12 8 13 9 5 10 6 11 3 12 7 13 11 14 4 15 10 16 15}
+          set old $env(PROTOCOL_NUMBER)
+          wait_for {选择协议 \[0-15/a\]} protocol-menu
+          send "$fast_number($old)\r"
+          if {$old in {1 5}} {
+            wait_for {VLESS 模式选择} vless-mode
+            if {$old == 5} { send "2\r" } else { send "1\r" }
+          }
+          if {$old == 3} {
+            wait_for {选择 Shadowsocks 版本} shadowsocks-version
             send "1\r"
+            wait_for {是否启用 ShadowTLS} shadowtls-plugin
+            send "n\r"
           }
           wait_for {输入端口} port-prompt
           send "$env(MENU_PORT)\r"
-          if {$env(PROTOCOL_NUMBER) in {2 8 9 10 11 14}} {
-            # 需要 TLS 证书的协议多问一步证书来源；选 1 自签名，结果和以前一样。
-            wait_for {证书来源} certificate-source
-            send "1\r"
+          if {$old in {2 8 9 10 11 14}} {
+            # 需要 TLS 证书的协议接着问证书配置模式；选 2 自签证书，结果和以前一样。
+            wait_for {证书配置模式} certificate-mode
+            send "2\r"
           }
-          if {$env(PROTOCOL_NUMBER) in {1 12}} {
-            # 菜单添加 Reality（1 VLESS-REALITY、12 Trojan-REALITY）会先选择 SNI 方式；
-            # 显式选择 1；数字菜单回车不再默认选择。
-            wait_for {选择 SNI 方式} reality-sni-choice
-            send "1\r"
+          if {$old == 3} {
+            # 原来选的 2022-blake3-aes-256-gcm 在 SS2022 加密方式里是 2。
+            wait_for {选择加密} shadowsocks-cipher-menu
+            send "2\r"
+            wait_for {请设置密码} shadowsocks-password-prompt
+            send "\r"
           }
-          if {$env(PROTOCOL_NUMBER) == "5"} {
+          if {$old == 5} {
             wait_for {VLESS Encryption 外观} encryption-mode
             send "1\r"
             wait_for {VLESS Encryption 认证} encryption-auth
@@ -797,13 +808,14 @@ jobs:
             wait_for {启用 Sudoku 外观} encryption-sudoku
             send "n\r"
           }
-          if {$env(PROTOCOL_NUMBER) == "3"} {
-            wait_for {请选择加密方式} shadowsocks-cipher-menu
-            send "5\r"
-            wait_for {请设置密码} shadowsocks-password-prompt
-            send "\r"
+          if {$old in {1 12}} {
+            # 菜单添加 Reality（VLESS-REALITY、Trojan-REALITY）会先到 SNI 配置；选 1 随机 SNI。
+            wait_for {SNI 配置} reality-sni-choice
+            send "1\r"
           }
-          wait_for {配置添加成功。} add-success
+          wait_for {确认安装} install-summary
+          send "\r"
+          wait_for {服务端安装完成} add-success
           wait_for {按回车继续} add-result-page
           send "\r"
           wait_for {服务端管理.*?  请选择: } add-main-menu
@@ -895,20 +907,25 @@ jobs:
           spawn $env(PRS_COMMAND)
           expect -re {服务端管理.*?  请选择: }
           send "1\r"
-          expect -re {请选择 \[0-16(?:/a)?\]}
-          send "3\r"
-          expect {Shadowsocks 模式}
-          send "2\r"
+          expect -re {选择协议 \[0-15/a\]}
+          send "9\r"
+          expect {选择 Shadowsocks 版本}
+          send "1\r"
+          expect {是否启用 ShadowTLS}
+          send "y\r"
           expect {输入端口}
           send "25462\r"
-          expect {请选择加密方式}
+          # SS2022 加密方式里 2 是 2022-blake3-aes-256-gcm，和以前一样。
+          expect {选择加密}
           send "2\r"
           expect {请设置密码}
           send "\r"
-          # 菜单添加 ShadowTLS 显式选择 SNI 方式 1。
-          expect {选择 SNI 方式}
+          # 菜单添加 ShadowTLS 到 SNI 配置，选 1 随机 SNI。
+          expect {SNI 配置}
           send "1\r"
-          expect {配置添加成功。}
+          expect {确认安装}
+          send "\r"
+          expect {服务端安装完成}
           expect {按回车继续}
           send "\r"
           expect -re {服务端管理.*?  请选择: }
@@ -954,15 +971,17 @@ jobs:
           spawn $env(PRS_COMMAND)
           expect -re {服务端管理.*?  请选择: }
           send "1\r"
-          expect -re {请选择 \[0-16(?:/a)?\]}
-          send "6\r"
+          expect -re {选择协议 \[0-15/a\]}
+          send "14\r"
           expect {输入端口}
           send "25464\r"
           expect {请输入域名/SNI}
           send "naive.example.com\r"
           expect {TLS 证书模式}
           send "2\r"
-          expect {配置添加成功。}
+          expect {确认安装}
+          send "\r"
+          expect {服务端安装完成}
           expect {按回车继续}
           send "\r"
           expect -re {服务端管理.*?  请选择: }

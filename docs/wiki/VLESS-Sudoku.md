@@ -4,7 +4,7 @@
 
 shoes v0.3.7 的 `sudoku_mask` 是 Xray FinalMask Sudoku TCP 外层混淆，不是独立隧道，也不是 Mihomo 的 `sudoku` 协议。最外层是掩码，最内层是普通 VLESS；没有 encryption/decryption、Vision、TLS 或 REALITY。
 
-快速和高级协议列表均为 **16) VLESS-Sudoku**，末尾为 `0) 返回`，主菜单编号不变。选择后直接进入参数输入，不再打印安全/代价说明或追加确认；CLI 不读取 stdin，也不输出这些说明。
+`1) 安装新协议` 的列表里是 **15) VLESS + Encryption + FinalMask (Sudoku 外观)**，高级安装的协议列表里是 **16) VLESS-Sudoku**。选择后直接进入参数输入，不再打印安全/代价说明或追加确认；CLI 不读取 stdin，也不输出这些说明。
 
 ```sh
 sudo prs add vless-sudoku --server-address 203.0.113.10

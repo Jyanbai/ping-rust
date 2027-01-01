@@ -38,6 +38,11 @@ proc choose {value} { send -- "$value\r" }
 # 主菜单和分流管理照原版提示“  请选择: ”，不带范围；其余菜单暂时仍带范围。
 proc prompt {max} {
     if {$max eq "" || $max eq "main"} { return [read_until {  请选择: }] }
+    # 1) 安装新协议 照原版：协议列表、模式页、版本页、SNI 配置各有自己的提示符。
+    if {$max eq "install"} { return [read_until {  选择协议 \[0-15/a\]: }] }
+    if {$max eq "one"} { return [read_until {  请选择 \[1\]: }] }
+    if {$max eq "version"} { return [read_until {  选择版本 \[0-2\]: }] }
+    if {$max eq "sni"} { return [read_until {  请选择 \[1-3，默认 1\]: }] }
     read_until [format {请选择 \[0-%s\]: } $max]
 }
 
@@ -197,29 +202,33 @@ foreach {name selected_port} [lrange $argv 2 end] {
 }
 
 choose 1
-read_until {选择协议:}
-prompt 16/a
-choose 7
-read_until {AnyTLS 外层安全模式:}
-prompt 2
+redrawn {选择代理协议} install
+choose 12
+read_until {AnyTLS 外层安全模式}
+prompt one
 choose 1
 read_until {请输入端口}
 choose 0
-redrawn {AnyTLS 外层安全模式:} 2
+redrawn {AnyTLS 外层安全模式} one
 choose 0
-redrawn {选择协议:} 16/a
-choose 3
-read_until {Shadowsocks 模式:}
-prompt 2
-choose 2
+redrawn {选择代理协议} install
+choose 9
+read_until {选择 Shadowsocks 版本}
+prompt version
+choose 1
+read_until {是否启用 ShadowTLS}
+choose y
 read_until {请输入端口}
 choose $port
-prompt 3
+read_until {选择加密 \[1-3\]: }
 choose 0
-redrawn {Shadowsocks 模式:} 2
+redrawn {选择 Shadowsocks 版本} version
 choose 0
-redrawn {选择协议:} 16/a
-choose 5
+redrawn {选择代理协议} install
+choose 1
+read_until {VLESS 模式选择}
+prompt one
+choose 2
 read_until {请输入端口}
 choose $port
 read_until {VLESS Encryption 外观:}
@@ -238,14 +247,14 @@ redrawn {VLESS Encryption 认证:} 2
 choose 0
 redrawn {VLESS Encryption 外观:} 3
 choose 0
-redrawn {选择协议:} 16/a
+redrawn {选择代理协议} install
 choose 0
 redrawn $main main
 
 # 高级安装在 1) 安装新协议 列表末尾的 a。
 choose 1
-read_until {选择协议:}
-prompt 16/a
+read_until {选择代理协议}
+prompt install
 choose a
 read_until {选择协议:}
 prompt 16
@@ -268,9 +277,9 @@ read_until {配置名称}
 choose menu-redraw
 read_until {监听端口}
 choose $port
-read_until {选择 SNI 方式:}
-prompt 3
-choose 2
+read_until {SNI 配置}
+prompt sni
+choose 3
 redrawn $sources 5
 choose 3
 read_until {输入 SNI 域名}
@@ -294,11 +303,11 @@ without_clear {按回车继续\.\.\.}
 wait_for_enter
 redrawn $sources 5
 choose 0
-redrawn {选择 SNI 方式:} 3
+redrawn {SNI 配置} sni
 choose 0
 redrawn {选择协议:} 16
 choose 0
-redrawn {选择协议:} 16/a
+redrawn {选择代理协议} install
 choose 0
 redrawn $main main
 

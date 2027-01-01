@@ -271,6 +271,44 @@ fn check_main_screens(directory: &Path, original: &BTreeMap<std::path::PathBuf, 
     assert!(snapshot(directory) == *original, "主界面截屏改动了配置");
 }
 
+/// 1) 安装新协议 各屏的真实文字打进 CI 日志（协议列表、VLESS 模式、Shadowsocks 版本和加密方式、
+/// ShadowTLS 插件、端口配置、证书配置模式、SNI 配置、AnyTLS 模式、配置摘要）。摘要处回答 n，不改动配置。
+fn check_install_screens(directory: &Path, original: &BTreeMap<std::path::PathBuf, Vec<u8>>) {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/install_screens.exp");
+    let output = Command::new("expect")
+        .arg(&script)
+        .arg(env!("CARGO_BIN_EXE_ping-rust"))
+        .arg("25464")
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("运行 install_screens.exp");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    println!("{stdout}");
+    assert!(
+        output.status.success(),
+        "install_screens.exp 失败：{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for expected in [
+        "服务端安装向导",
+        "15) VLESS + Encryption + FinalMask",
+        "VLESS 模式选择",
+        "端口配置",
+        "SNI 配置",
+        "选择 SS2022 加密方式",
+        "证书配置模式",
+        "Hysteria2 配置",
+        "确认安装? [Y/n]",
+    ] {
+        assert!(
+            stdout.contains(expected),
+            "安装画面缺少 {expected}\n{stdout}"
+        );
+    }
+    assert!(snapshot(directory) == *original, "安装画面截屏改动了配置");
+}
+
 #[test]
 fn menu_input_returns_retries_defaults_to_no_and_handles_eof() {
     if std::env::var("PING_RUST_MENU_E2E").as_deref() != Ok("1") {
@@ -304,6 +342,7 @@ fn menu_input_returns_retries_defaults_to_no_and_handles_eof() {
     check_menu_redraw(directory, &before);
     assert!(snapshot(directory) == before, "清屏测试文件未完整恢复");
     check_main_screens(directory, &before);
+    check_install_screens(directory, &before);
     let output = Command::new("expect")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/menu_input.exp"))
         .arg(env!("CARGO_BIN_EXE_ping-rust"))

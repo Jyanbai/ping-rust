@@ -75,7 +75,7 @@ bash <(curl --proto '=https' --tlsv1.2 -fsSL \
 
 ### VLESS-ENC（v0.3.0）
 
-快速和高级添加菜单第 **5) VLESS-ENC** 项，或运行 `sudo prs add vless-enc`。默认使用 x25519、native、0rtt、600s，Vision 默认关闭。密钥由已安装的 shoes 生成。
+`1) 安装新协议` 里选 **1) VLESS + Reality → 2) VLESS + Encryption**（高级安装第 **5) VLESS-ENC** 项），或运行 `sudo prs add vless-enc`。默认使用 x25519、native、0rtt、600s，Vision 默认关闭。密钥由已安装的 shoes 生成。
 
 **此预设不套 TLS 或 Reality；安全性完全依赖 VLESS Encryption。** 服务端为原生 TCP，客户端为 `security=none&type=tcp`。decryption 只写入权限 0600 的节点 profile 和聚合运行配置；state、分享链接及客户端导出仅保存客户端 encryption。
 
@@ -274,7 +274,29 @@ $ sudo prs
 
 `5) 查看协议配置` 先列出全部节点：输入序号看详细配置、链接和二维码，`a) 一键展示所有分享链接`，`b) 导出客户端配置 (Clash Meta/sing-box/NekoBox)`。`7) 管理协议服务` 在启动、停止、重启、状态、开机自启两项之后是 `7) 备份配置`、`8) 恢复配置`。
 
-`1) 安装新协议` 的协议列表末尾多一项 `a) 高级安装 (自定义参数)`，进入后是同样顺序的协议列表，可自定义名称、监听地址、端口等参数。`3) Shadowsocks` 内选择 SS2022 / ShadowTLS v3，保留原有 cipher、密码校验与默认值；`5) VLESS-ENC` 内可选 Sudoku（默认 N），不占额外顶层编号；`7) AnyTLS` 内选择 TLS / REALITY。`16) VLESS-Sudoku` 直接进入参数输入，不追加协议说明和确认。
+`1) 安装新协议` 照 vless-all-in-one 的安装向导：先显示“服务端安装向导”和系统，协议列表照原版顺序和分组（ping-rust 没有的删掉，编号连续）：
+
+```text
+  1) VLESS + Reality (推荐, 抗封锁)        → VLESS 模式选择：1) Reality（回车默认） 2) Encryption
+  2) VLESS + Reality + XHTTP (多路复用)
+  3) VLESS + WS + TLS (CDN友好)
+  4) VMess + WS + TLS
+  5) VLESS-XTLS-Vision
+  6) Trojan
+  7) Trojan + Reality
+  8) Hysteria2 (UDP高速)
+  9) Shadowsocks                          → 选择版本：1) SS2022 2) SS 传统版
+  10) SOCKS5
+  Surge 专属：11) Snell v3
+  其他协议：12) AnyTLS 13) TUIC v5 14) NaïveProxy 15) VLESS + Encryption + FinalMask (Sudoku 外观)
+  a) 高级安装 (自定义参数)
+  0) 返回
+  选择协议 [0-15/a]:
+```
+
+选好协议后依次是：SS2022 问“是否启用 ShadowTLS (v3) 插件? [y/N]”→“端口配置”（显示建议端口，`请输入端口 [回车使用 N]`，0 或 q 返回）→ 需要证书的协议到“证书配置模式”（`1) 使用真实域名`自动申请 Let's Encrypt 证书，`2) 无域名`用自签证书，回车用 2）→ Reality 和 ShadowTLS 到“SNI 配置”（`1) 使用随机SNI`回车默认，`2) 自定义SNI`，`3) 检测与推荐`）→ 配置摘要和“确认安装? [Y/n]”→“✓ 服务端安装完成! 快捷命令: prs”和配置详情。UUID、密码、密钥在部署时生成，摘要里不显示，装好后在配置详情里看。
+
+`a) 高级安装 (自定义参数)` 进入原来的 16 项协议列表（编号不变），可自定义名称、监听地址、端口等参数。`3) Shadowsocks` 内选择 SS2022 / ShadowTLS v3，保留原有 cipher、密码校验与默认值；`5) VLESS-ENC` 内可选 Sudoku（默认 N），不占额外顶层编号；`7) AnyTLS` 内选择 TLS / REALITY。`16) VLESS-Sudoku` 直接进入参数输入，不追加协议说明和确认。
 
 主界面逐个以“• 协议 - 端口: 数字”显示节点，不显示节点名称。读取 state 失败时“状态”一行写明原因，菜单仍可使用。
 
@@ -368,7 +390,7 @@ sing-box 导出会携带 `multiplex.protocol=h2mux`；固定 shoes 上的 VMess/
 
 **降级限制：**链式节点使用最大 streams 模式后，如果降回 v0.3.7 或更早的 ping-rust，旧版会提示“链式代理状态与 shoes 配置不一致”：节点照常运行，但不能修改。降级前先把该节点的 H2MUX 关闭，或改成连接数模式。
 
-首次安装流程是：`install.sh → 自动安装 ping-rust/shoes → 自动随机端口部署 VLESS-REALITY → 复制 URL`，中间零输入。Reality 未指定 SNI 时会自动检测内置名单并选择可用目标（规则见下文）；客户端指纹固定为 `chrome`。后续日常流程是：`prs → 1 → 选择协议 → 输入端口/直接回车随机`；Shadowsocks 会额外选择加密方式和密码，SS 2022 密码不符合所选 cipher 的 Base64 密钥长度时会警告并自动替换。其余协议自动生成 UUID、密码、Reality 密钥、WebSocket 路径或证书；需要 TLS 证书的协议在端口之后多选一步证书来源：`1) 自签名证书` 或 `2) 自动申请 Let's Encrypt 证书`（见[自动申请证书](#自动申请证书lets-encrypt)）。SOCKS5 快速添加默认生成安全随机用户名和密码并启用 UDP ASSOCIATE；Snell v3 快速添加默认使用 `aes-128-gcm`，生成随机密码并启用 UDP-over-TCP。NaiveProxy 要求明确选择受信任证书、自签名测试模式或自动申请证书，不会静默生成生产自签名配置。常规操作成功后在“按回车继续...”处回车返回；主菜单输入 `0` 退出，子菜单输入 `0` 返回上一级。数字菜单空输入停留，无效编号仅提示“✗ 无效选择”；输入提示照 vless-all-in-one 原版写法，默认值写成 `[默认值]`，不再显示“（输入 0 返回）”，输入 0 仍返回上一级。自动端口从 `20000..=65535` 的高位范围选择；菜单协议选择固定使用连续编号 `1..=16`。信息只会在配置通过 `shoes --dry-run`、原子写入、systemd 启动且确认为 active 后输出；失败会恢复原配置和服务状态。
+首次安装流程是：`install.sh → 自动安装 ping-rust/shoes → 自动随机端口部署 VLESS-REALITY → 复制 URL`，中间零输入。Reality 未指定 SNI 时会自动检测内置名单并选择可用目标（规则见下文）；客户端指纹固定为 `chrome`。后续日常流程是：`prs → 1 → 选择协议 → 输入端口/直接回车用建议端口 → 确认安装`；Shadowsocks 会额外选择版本、加密方式和密码，SS 2022 密码不符合所选 cipher 的 Base64 密钥长度时会警告并自动替换。其余协议自动生成 UUID、密码、Reality 密钥、WebSocket 路径或证书；需要 TLS 证书的协议在端口之后多选一步证书配置模式：`1) 使用真实域名`（自动申请 Let's Encrypt 证书）或 `2) 无域名`（自签证书，回车默认）（见[自动申请证书](#自动申请证书lets-encrypt)）。SOCKS5 快速添加默认生成安全随机用户名和密码并启用 UDP ASSOCIATE；Snell v3 快速添加默认使用 `aes-128-gcm`，生成随机密码并启用 UDP-over-TCP。NaiveProxy 要求明确选择受信任证书、自签名测试模式或自动申请证书，不会静默生成生产自签名配置。常规操作成功后在“按回车继续...”处回车返回；主菜单输入 `0` 退出，子菜单输入 `0` 返回上一级。数字菜单空输入停留，无效编号仅提示“✗ 无效选择”；输入提示照 vless-all-in-one 原版写法，默认值写成 `[默认值]`，不再显示“（输入 0 返回）”，输入 0 仍返回上一级。自动端口从 `20000..=65535` 的高位范围选择；安装新协议的列表编号是连续的 `1..=15`，高级安装的协议列表是 `1..=16`。信息只会在配置通过 `shoes --dry-run`、原子写入、systemd 启动且确认为 active 后输出；失败会恢复原配置和服务状态。
 
 非交互方式：
 
@@ -386,7 +408,7 @@ sudo prs add reality --random-port --server-address 203.0.113.10
 
 新建 VLESS Reality、Trojan Reality、AnyTLS Reality 和 Shadowsocks + ShadowTLS v3 时，未指定 SNI 会并行检测编译时内置的 [`data/reality-sni-candidates.txt`](data/reality-sni-candidates.txt)。每个候选从系统 DNS 解析到 TLS 握手整体限时 3 秒；只提供 TLS 1.3 和 `h2`，要求协商 `h2`，并用内置公共根证书校验证书链和域名。检测不发送 HTTP 请求。通过后，从握手最快的 3 个候选中随机选 1 个；不足 3 个时从全部通过者中随机选。ShadowTLS 默认握手目标为 `<选中域名>:443`。
 
-菜单 SNI 一步可选“自动选择（默认）”“检测与推荐”“手动输入”。可选检测会额外验证 HTTPS 跳转、Cloudflare 和真实 shoes 本机数据面；`prs sni check [域名...]`、`prs sni scan` 只输出结果，不改配置。支持导入自己电脑上的 RealiTLScanner CSV；VPS 扫描需明确接受风险。操作及风险见 wiki [SNI 选择](docs/wiki/SNI-选择.md)。
+菜单的“SNI 配置”可选 `1) 使用随机SNI`（回车默认，即自动选择）、`2) 自定义SNI`（回车改用随机）、`3) 检测与推荐`。可选检测会额外验证 HTTPS 跳转、Cloudflare 和真实 shoes 本机数据面；`prs sni check [域名...]`、`prs sni scan` 只输出结果，不改配置。支持导入自己电脑上的 RealiTLScanner CSV；VPS 扫描需明确接受风险。操作及风险见 wiki [SNI 选择](docs/wiki/SNI-选择.md)。
 
 可用 `sudo prs add reality --server-name target.example.com` 或菜单手动输入覆盖 SNI。显式指定时只检测一次，失败在 stderr 警告，仍使用指定值；普通 TLS 证书名称不检测。菜单 `2. 更改配置` 支持三种 Reality 的“更改 SNI”，以及 ShadowTLS 的 SNI 修改；默认的 `<旧域名>:443` 目标会同步改名，自定义目标保留，修改仍走备份、原子提交、服务验证和失败回滚。升级不会自动修改已有节点的 SNI 或客户端配置。
 
@@ -475,7 +497,7 @@ Hysteria2、TUIC、VLESS-TLS-Vision、VLESS-WS-TLS、Trojan-TLS、VMess-WS-TLS�
 - 80 端口从外网能连上，且本机没有程序占用。ping-rust 只在申请和续期时临时监听 80 端口，完成后立即关闭；节点本身不能用 TCP 80 端口。云服务器要在安全组里放行 TCP 80。
 - 80 端口已被网站占用的机器暂时用不了自动申请，可以继续用 `--cert/--key` 指定已有证书。
 
-菜单里选好协议和端口后，在“证书来源”里选 `2) 自动申请 Let's Encrypt 证书`，再填域名。高级添加的证书来源是三选一：`1) 自签名证书`、`2) 使用已有 PEM 证书和私钥`、`3) 自动申请 Let's Encrypt 证书`。NaiveProxy 的“TLS 证书模式”保留原来的 `1) 已有受信任证书` 和 `2) 自签名测试模式`，`3)` 是自动申请。命令行写法：
+菜单里选好协议和端口后，在“证书配置模式”里选 `1) 使用真实域名`，再在“请输入你的域名”处填域名。高级添加的证书来源是三选一：`1) 自签名证书`、`2) 使用已有 PEM 证书和私钥`、`3) 自动申请 Let's Encrypt 证书`。NaiveProxy 的“TLS 证书模式”保留原来的 `1) 已有受信任证书` 和 `2) 自签名测试模式`，`3)` 是自动申请。命令行写法：
 
 ```bash
 sudo prs add hysteria2 --acme --server-name proxy.example.com
@@ -574,7 +596,7 @@ sudo ping-rust generate anytls \
   --fallback 127.0.0.1:80
 ```
 
-快速添加 `7) AnyTLS` 内可选择 TLS / REALITY，高级添加同样提供这两种模式。CLI `add anytls` 默认继续使用 TLS；不指定 `--cert/--key` 时会生成自签名证书。REALITY 不需要证书，复用 SNI 预检与激活流程；没有标准分享 URI 或普通二维码，请使用 sing-box 导出，Mihomo / NekoBox 明确不支持。`generate` 的 Reality+AnyTLS 组合使用：
+`1) 安装新协议` 里 `12) AnyTLS` 先选 TLS / REALITY（回车 TLS），高级安装的 `7) AnyTLS` 同样提供这两种模式。CLI `add anytls` 默认继续使用 TLS；不指定 `--cert/--key` 时会生成自签名证书。REALITY 不需要证书，复用 SNI 预检与激活流程；没有标准分享 URI 或普通二维码，请使用 sing-box 导出，Mihomo / NekoBox 明确不支持。`generate` 的 Reality+AnyTLS 组合使用：
 
 ```bash
 sudo ping-rust generate anytls \

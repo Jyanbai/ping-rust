@@ -28,7 +28,7 @@ proc wait_for {pattern stage} {
 proc record_result {output} {
     global activated uri unsupported mode result_output
     append result_output $output
-    if {[regexp {配置添加成功。} $output]} {
+    if {[regexp {服务端安装完成} $output]} {
         set activated 1
     }
     if {[regexp {anytls://} $output]} {
@@ -51,16 +51,16 @@ set result_output ""
 match_max -d 65536
 spawn $binary
 wait_for {服务端管理.*?  请选择: } main-menu
+# 1) 安装新协议 照原版分组，AnyTLS 是 12；高级安装在列表末尾的 a，其中 AnyTLS 仍是 7。
+send "1\r"
+wait_for {选择协议 \[0-15/a\]} install-menu
 if {$flow == "quick"} {
-    send "1\r"
+    send "12\r"
 } else {
-    # 高级安装在 1) 安装新协议 列表末尾的 a。
-    send "1\r"
-    wait_for {请选择 \[0-16/a\]} install-menu
     send "a\r"
+    wait_for {请选择 \[0-16\]} protocol-menu
+    send "7\r"
 }
-wait_for {请选择 \[0-16(?:/a)?\]} protocol-menu
-send "7\r"
 expect {
     -re {配置名称} { send "menu-anytls-$flow-$mode\r"; exp_continue }
     -re {输入端口|监听端口} { send "$port\r"; exp_continue }
@@ -71,7 +71,9 @@ expect {
     -re {配置认证失败 fallback} { send "n\r"; exp_continue }
     -re {证书域名/服务器名称} { send "anytls.example.com\r"; exp_continue }
     -re {证书来源} { send "1\r"; exp_continue }
-    -re {选择 SNI 方式} { incr sni; send "1\r"; exp_continue }
+    -re {证书配置模式} { send "2\r"; exp_continue }
+    -re {SNI 配置} { incr sni; send "1\r"; exp_continue }
+    -re {确认安装\? \[Y/n\]} { send "\r"; exp_continue }
     -re {Reality fallback} { send "\r"; exp_continue }
     -re {请输入 VPS 公网域名或 IP} { send "203.0.113.10\r"; exp_continue }
     -re {未生成标准分享链接|AnyTLS\+Reality 没有标准分享 URI} {
@@ -82,7 +84,7 @@ expect {
         record_result $expect_out(buffer)
         exp_continue
     }
-    -re {配置添加成功。} {
+    -re {服务端安装完成} {
         record_result $expect_out(buffer)
         exp_continue
     }

@@ -83,19 +83,36 @@ def assert_connection_result(output, port=None, sudoku=False, share=True):
         assert "fm=" in output, "result URI missing Sudoku"
 
 
+def finish_menu_add(child):
+    """Answer the address fallback and the install summary, then wait for the finish banner."""
+    while True:
+        index = child.expect(["请输入 VPS 公网域名或 IP", r"确认安装\? \[Y/n\]", "服务端安装完成"])
+        if index == 0:
+            child.sendline("203.0.113.10")
+        elif index == 1:
+            child.sendline("")
+        else:
+            return
+
+
 def menu_add_sudoku(flow, protocol, port):
     child = pexpect.spawn(BIN, encoding="utf-8", timeout=180, dimensions=(24, 160))
     try:
         child.expect(MAIN_MENU)
+        # 1) 安装新协议 照原版分组：Sudoku 是 15，VLESS-ENC 在 1 的 VLESS 模式选择里选 2；
+        # 高级安装在列表末尾的 a，其中编号不变。
+        child.sendline("1")
+        child.expect(r"选择协议 \[0-15/a\]")
         if flow == "advanced":
-            # 高级安装在 1) 安装新协议 列表末尾的 a。
-            child.sendline("1")
-            child.expect(r"请选择 \[0-16/a\]")
             child.sendline("a")
+            child.expect(r"请选择 \[0-16\]")
+            child.sendline("16" if protocol == "vless-sudoku" else "5")
+        elif protocol == "vless-sudoku":
+            child.sendline("15")
         else:
             child.sendline("1")
-        child.expect(r"请选择 \[0-16(?:/a)?\]")
-        child.sendline("16" if protocol == "vless-sudoku" else "5")
+            child.expect(r"请选择 \[1\]")
+            child.sendline("2")
         if flow == "advanced":
             child.expect("配置名称")
             child.sendline(f"result-{flow}-{protocol}")
@@ -111,10 +128,7 @@ def menu_add_sudoku(flow, protocol, port):
             child.expect("启用 Sudoku 外观？")
             child.sendline("y")
         # Public-address discovery may fall back to explicit input on this runner.
-        index = child.expect(["请输入 VPS 公网域名或 IP", "配置添加成功。"])
-        if index == 0:
-            child.sendline("203.0.113.10")
-            child.expect("配置添加成功。")
+        finish_menu_add(child)
         child.expect("按回车继续...")
         assert_connection_result(child.before, port, sudoku=True)
         if protocol == "vless-enc":
@@ -182,11 +196,11 @@ def menu_add_socks(port):
     try:
         child.expect(MAIN_MENU)
         child.sendline("1")
-        child.expect(r"请选择 \[0-16(?:/a)?\]")
-        child.sendline("15")
+        child.expect(r"选择协议 \[0-15/a\]")
+        child.sendline("10")
         child.expect("请输入端口")
         child.sendline(str(port))
-        child.expect("配置添加成功。")
+        finish_menu_add(child)
         notice(child.before)
         child.expect("按回车继续...")
         assert_connection_result(child.before, port)

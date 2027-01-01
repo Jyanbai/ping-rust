@@ -24,6 +24,7 @@ use crate::{
 mod chain;
 mod home;
 pub(crate) mod input;
+mod install;
 pub(crate) mod ui;
 
 /// 7) 管理协议服务；查看日志搬到主菜单 10，原“工具”里的备份 / 恢复配置接在开机自启两项后面。
@@ -176,19 +177,11 @@ fn parse_port_change(input: &str) -> Option<PortChoice> {
     }
 }
 
-fn parse_shadowsocks_mode(input: &str) -> Option<Option<config::ShadowsocksMode>> {
-    match input.trim().parse::<usize>().ok()? {
-        1 => Some(Some(config::ShadowsocksMode::Plain)),
-        2 => Some(Some(config::ShadowsocksMode::ShadowTlsV3)),
-        0 => Some(None),
-        _ => None,
-    }
-}
-
 fn control_after_success(_main_menu_choice: usize) -> MenuControl {
     MenuControl::Continue
 }
 
+#[cfg(test)]
 fn protocol_menu_items() -> Vec<(usize, &'static str)> {
     Protocol::all()
         .map(|protocol| (protocol.menu_number(), protocol.menu_label()))
@@ -440,41 +433,37 @@ pub async fn run() -> Result<()> {
     }
 }
 
-async fn prompt_probed_sni(label: &str, mode: crate::sni::Mode) -> Result<String> {
+/// 原版“SNI 配置”：1 随机 SNI（回车默认），2 自定义 SNI（回车改用随机），
+/// 3 检测与推荐（ping-rust 独有）。随机和自定义的域名都会先探测一次。
+async fn prompt_probed_sni(mode: crate::sni::Mode) -> Result<String> {
     let mut redraw = false;
     loop {
         if redraw {
             input::clear_screen()?;
         }
         redraw = true;
-        let choice = select_keyed(
-            "选择 SNI 方式",
-            &[
-                (1, "自动选择"),
-                (2, "检测与推荐"),
-                (3, "手动输入"),
-                (0, "返回"),
-            ],
-        )?;
-        let result = match choice {
-            0 => return Err(input::back()),
-            1 => crate::sni_probe::resolve_for_menu(None).await,
-            2 => match recommend_sni(mode).await {
+        let result = match install::select_sni()? {
+            install::SniChoice::Random => crate::sni_probe::resolve_for_menu(None).await,
+            install::SniChoice::Recommend => match recommend_sni(mode).await {
                 Ok(Some(domain)) => return Ok(domain),
                 Ok(None) => continue,
                 Err(error) if input::is_back(&error) => continue,
                 Err(error) => return Err(error),
             },
-            _ => {
-                let domain = input::checked_text(label, None, false, config::validate_server_name)?;
-                crate::sni_probe::resolve_for_menu(Some(domain)).await
-            }
+            install::SniChoice::Custom => match install::ask_custom_sni() {
+                Err(error) if input::is_back(&error) => {
+                    redraw = false;
+                    continue;
+                }
+                domain => crate::sni_probe::resolve_for_menu(domain?).await,
+            },
         };
         match result {
             Ok(domain) => return Ok(domain),
             Err(error) if is_step_exit(&error) => return Err(error),
             Err(error) => {
-                eprintln!("错误：{error:#}\n请检查域名及网络，或改选其他 SNI 方式。");
+                ui::err(format!("{error:#}"));
+                ui::warn("请检查域名及网络，或改选其他 SNI 方式。");
                 input::pause_before_redraw()?;
             }
         }
@@ -1342,7 +1331,6 @@ fn export_menu_output(
 
 async fn fast_add_config_menu() -> Result<MenuControl> {
     loop {
-        input::clear_screen()?;
         match fast_add_config_menu_once().await {
             Err(error) if input::is_back(&error) => continue,
             Ok(MenuControl::Back) => return Ok(MenuControl::Continue),
@@ -1352,67 +1340,57 @@ async fn fast_add_config_menu() -> Result<MenuControl> {
     }
 }
 
-/// 1) 安装新协议的协议列表：末尾多一项“a) 高级安装 (自定义参数)”（原 9) 工具 → 2)）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum InstallChoice {
-    Protocol(usize),
-    Advanced,
-}
-
-fn parse_install_choice(value: &str, items: &[(usize, &str)]) -> Option<InstallChoice> {
-    match value {
-        "a" | "A" => Some(InstallChoice::Advanced),
-        _ => parse_keyed_choice(value, items).map(InstallChoice::Protocol),
-    }
-}
-
-fn select_install_protocol() -> Result<InstallChoice> {
-    let items = protocol_menu_items();
-    println!("\n选择协议:\n");
-    for (key, label) in &items {
-        if *key == 0 {
-            println!("a) 高级安装 (自定义参数)");
-        }
-        println!("{key}) {label}");
-    }
-    println!();
-    let max = items.iter().map(|(key, _)| *key).max().unwrap_or(0);
-    input::choice(&format!("请选择 [0-{max}/a]: "), |value| {
-        parse_install_choice(value, &items)
-    })
-}
-
+/// 1) 安装新协议：照原版 `do_install_server` 的步骤。协议列表、VLESS 模式、Shadowsocks 版本、
+/// ShadowTLS 插件、端口、证书、SNI、配置摘要的画法都在 `install` 里。
 async fn fast_add_config_menu_once() -> Result<MenuControl> {
-    let protocol_number = match select_install_protocol()? {
-        InstallChoice::Advanced => {
+    let pick = match install::select()? {
+        install::Choice::Back => return Ok(MenuControl::Back),
+        install::Choice::Advanced => {
             advanced_add_config_menu().await?;
             return Ok(MenuControl::Continue);
         }
-        InstallChoice::Protocol(number) => number,
+        install::Choice::Pick(pick) => pick,
     };
-    if protocol_number == 0 {
-        return Ok(MenuControl::Back);
-    }
-
-    let protocol = Protocol::from_menu_number(protocol_number)
-        .with_context(|| format!("协议编号无效：{protocol_number}"))?;
+    // 子页面（VLESS 模式、Shadowsocks 版本、AnyTLS 模式）按 0 回到协议列表；
+    // 之后的步骤按 0 回到子页面，回来时重画向导。
+    let has_sub_page = |protocol: Protocol| {
+        matches!(pick, install::Pick::Vless | install::Pick::Shadowsocks)
+            || protocol == Protocol::AnyTls
+    };
+    let mut redraw = false;
     'options: loop {
-        let shadowsocks_mode = if protocol == Protocol::Shadowsocks {
-            input::clear_screen()?;
-            println!("\nShadowsocks 模式:\n\n1) Shadowsocks 2022\n2) Shadowsocks 2022 + ShadowTLS v3\n0) 返回\n");
-            loop {
-                match parse_shadowsocks_mode(&read_menu_choice(2)?) {
-                    Some(Some(mode)) => break mode,
-                    Some(None) => return Ok(MenuControl::Continue),
-                    None => println!("{}", input::INVALID_CHOICE),
-                }
+        if redraw {
+            install::wizard_header()?;
+        }
+        redraw = true;
+        let (protocol, ss_version, shadowtls) = match pick {
+            install::Pick::Vless => match install::select_vless_mode()? {
+                Some(protocol) => (protocol, None, false),
+                None => return Ok(MenuControl::Continue),
+            },
+            install::Pick::Shadowsocks => {
+                let Some(version) = install::select_ss_version()? else {
+                    return Ok(MenuControl::Continue);
+                };
+                let shadowtls = if version == install::SsVersion::Ss2022 {
+                    match install::ask_shadowtls() {
+                        Err(error) if input::is_back(&error) => continue 'options,
+                        result => result?,
+                    }
+                } else {
+                    false
+                };
+                (Protocol::Shadowsocks, Some(version), shadowtls)
             }
+            install::Pick::Protocol(protocol) => (protocol, None, false),
+        };
+        let shadowsocks_mode = if shadowtls {
+            config::ShadowsocksMode::ShadowTlsV3
         } else {
             config::ShadowsocksMode::Plain
         };
         let anytls_mode = if protocol == Protocol::AnyTls {
-            input::clear_screen()?;
-            let Some(mode) = select_anytls_mode()? else {
+            let Some(mode) = install::select_anytls_mode()? else {
                 return Ok(MenuControl::Continue);
             };
             mode
@@ -1420,22 +1398,12 @@ async fn fast_add_config_menu_once() -> Result<MenuControl> {
             AnyTlsMode::default()
         };
         let (port, acme_domain) = 'port: loop {
+            let recommended = fast_add::select_port(protocol, None)?;
             let port =
-                match input::validated_text("请输入端口", Some("随机"), true, |value| {
-                    match if value == "随机" {
-                        PortChoice::Random
-                    } else {
-                        parse_port_choice(value).context("请输入 1 到 65535 的端口")?
-                    } {
-                        PortChoice::Back => Err(input::back()),
-                        PortChoice::Random => fast_add::select_port(protocol, None),
-                        PortChoice::Fixed(port) => fast_add::select_port(protocol, Some(port)),
-                    }
+                match install::ask_port(protocol, anytls_mode, shadowtls, recommended, |port| {
+                    fast_add::select_port(protocol, Some(port))
                 }) {
-                    Err(error)
-                        if input::is_back(&error)
-                            && matches!(protocol, Protocol::Shadowsocks | Protocol::AnyTls) =>
-                    {
+                    Err(error) if input::is_back(&error) && has_sub_page(protocol) => {
                         continue 'options
                     }
                     result => result?,
@@ -1443,20 +1411,10 @@ async fn fast_add_config_menu_once() -> Result<MenuControl> {
             if protocol == Protocol::NaiveProxy || !protocol.requires_certificate(anytls_mode) {
                 break (port, None);
             }
-            // 需要 TLS 证书的协议多问一步证书来源；返回回到端口。
-            loop {
-                let Some(source) =
-                    select_certificate_source("证书来源", &FAST_CERTIFICATE_SOURCES)?
-                else {
-                    continue 'port;
-                };
-                if source != CertificateSource::Automatic {
-                    break 'port (port, None);
-                }
-                match prompt_certificate_domain() {
-                    Err(error) if input::is_back(&error) => continue,
-                    domain => break 'port (port, Some(domain?)),
-                }
+            // 需要 TLS 证书的协议接着问证书配置模式；输入 0 回到端口。
+            match install::ask_cert_config() {
+                Err(error) if input::is_back(&error) => continue 'port,
+                domain => break 'port (port, domain?),
             }
         };
         let port = Some(port);
@@ -1483,6 +1441,20 @@ async fn fast_add_config_menu_once() -> Result<MenuControl> {
             };
             ensure_menu_shoes().await?;
             let server_address = resolve_menu_server_address().await?;
+            let summary = install::Summary {
+                protocol,
+                port,
+                ss_version: None,
+                shadowtls: false,
+                anytls_mode,
+                cipher: None,
+                server_name: None,
+                domain: Some(&server_name),
+            };
+            if !install::confirm_summary(&summary)? {
+                return Ok(MenuControl::Continue);
+            }
+            ui::info("生成配置...");
             let result = fast_add::execute(fast_add::AddRequest {
                 interactive: true,
                 vless_enc: Default::default(),
@@ -1508,13 +1480,13 @@ async fn fast_add_config_menu_once() -> Result<MenuControl> {
                 acme: automatic.then_some(MENU_ACME_OPTIONS),
             })
             .await?;
-            input::clear_screen()?;
-            println!("{}", "配置添加成功。".green());
-            print_menu_profile_details(&result.generation.profile);
+            let profile = &result.generation.profile;
+            install::finished(protocol, profile.port);
+            print_menu_profile_details(profile);
             return Ok(control_after_success(1));
         }
-        let (shadowsocks_cipher, shadowsocks_password) = if protocol == Protocol::Shadowsocks {
-            let Some(cipher) = select_shadowsocks_cipher(shadowsocks_mode)? else {
+        let (shadowsocks_cipher, shadowsocks_password) = if let Some(version) = ss_version {
+            let Some(cipher) = install::select_cipher(version)? else {
                 continue 'options;
             };
             let entered_password = input::password("请设置密码 (直接回车自动生成)", true)?;
@@ -1523,12 +1495,11 @@ async fn fast_add_config_menu_once() -> Result<MenuControl> {
             }
             let (password, warning) = prepare_shadowsocks_password(cipher, entered_password);
             if let Some(warning) = warning {
-                println!(
-                    "\n警告! Shadowsocks 协议 ({}) 不支持使用该密码。",
+                ui::warn(format!(
+                    "Shadowsocks 协议 ({}) 不支持使用该密码: {warning}",
                     cipher.as_str()
-                );
-                println!("原因：{warning}");
-                println!("脚本将自动创建可用密码。\n");
+                ));
+                ui::note("将自动生成可用密码。");
             }
             (Some(cipher), Some(password))
         } else {
@@ -1540,6 +1511,7 @@ async fn fast_add_config_menu_once() -> Result<MenuControl> {
             shadowsocks_cipher,
             shadowsocks_password,
             shadowsocks_mode,
+            ss_version,
             anytls_mode,
             acme_domain,
         )
@@ -1560,10 +1532,6 @@ const AUTOMATIC_CERTIFICATE_LABEL: &str =
     "自动申请 Let's Encrypt 证书（域名需已解析到本机，申请时临时使用 80 端口）";
 
 /// 快速添加新增的一步：原来的自签名排第一。
-const FAST_CERTIFICATE_SOURCES: [(CertificateSource, &str); 2] = [
-    (CertificateSource::SelfSigned, SELF_SIGNED_CERTIFICATE_LABEL),
-    (CertificateSource::Automatic, AUTOMATIC_CERTIFICATE_LABEL),
-];
 
 /// 高级添加：原来的“使用已有 PEM 证书和私钥？”改成三选一，新选项排最后。
 const ADVANCED_CERTIFICATE_SOURCES: [(CertificateSource, &str); 3] = [
@@ -1617,40 +1585,6 @@ const ANYTLS_MODE_LABELS: [&str; 2] = ["TLS", "REALITY"];
 fn select_anytls_mode() -> Result<Option<AnyTlsMode>> {
     Ok(select_numbered("AnyTLS 外层安全模式", &ANYTLS_MODE_LABELS)?
         .map(|index| [AnyTlsMode::Tls, AnyTlsMode::Reality][index]))
-}
-
-fn select_shadowsocks_cipher(mode: config::ShadowsocksMode) -> Result<Option<ShadowsocksCipher>> {
-    let ciphers = if mode == config::ShadowsocksMode::ShadowTlsV3 {
-        vec![
-            ShadowsocksCipher::Aes128Gcm2022,
-            ShadowsocksCipher::Aes256Gcm2022,
-            ShadowsocksCipher::Chacha20IetfPoly13052022,
-        ]
-    } else {
-        vec![
-            ShadowsocksCipher::Aes128Gcm,
-            ShadowsocksCipher::Aes256Gcm,
-            ShadowsocksCipher::Chacha20IetfPoly1305,
-            ShadowsocksCipher::Aes128Gcm2022,
-            ShadowsocksCipher::Aes256Gcm2022,
-            ShadowsocksCipher::Chacha20IetfPoly13052022,
-        ]
-    };
-    println!("\n请选择加密方式:\n");
-    for (index, cipher) in ciphers.iter().enumerate() {
-        println!("{}) {}", index + 1, cipher.as_str());
-    }
-    println!("0) 返回");
-    println!();
-    loop {
-        let value = read_menu_choice(ciphers.len())?;
-        match parse_numbered_choice(&value, ciphers.len()) {
-            Some(Some(index)) => return Ok(Some(ciphers[index])),
-            Some(None) => return Ok(None),
-            None => {}
-        }
-        println!("{}", input::INVALID_CHOICE);
-    }
 }
 
 const SNELL_CIPHERS: [SnellCipher; 3] = [
@@ -1831,12 +1765,15 @@ fn prompt_vless_enc_options_with(
     }
 }
 
+/// 快速安装的最后几步：选 SNI、确定地址，画配置摘要并确认，再部署，最后是“✓ 服务端安装完成!”和配置详情。
+#[allow(clippy::too_many_arguments)]
 async fn deploy_fast_config(
     protocol: Protocol,
     port: Option<u16>,
     shadowsocks_cipher: Option<ShadowsocksCipher>,
     shadowsocks_password: Option<String>,
     shadowsocks_mode: config::ShadowsocksMode,
+    ss_version: Option<install::SsVersion>,
     anytls_mode: AnyTlsMode,
     acme_domain: Option<String>,
 ) -> Result<MenuControl> {
@@ -1850,13 +1787,28 @@ async fn deploy_fast_config(
     };
     ensure_menu_shoes().await?;
     let server_name = if protocol.uses_reality(anytls_mode) {
-        Some(prompt_probed_sni("Reality SNI", crate::sni::Mode::Reality).await?)
+        Some(prompt_probed_sni(crate::sni::Mode::Reality).await?)
     } else if shadowsocks_mode == config::ShadowsocksMode::ShadowTlsV3 {
-        Some(prompt_probed_sni("ShadowTLS SNI", crate::sni::Mode::ShadowTls).await?)
+        Some(prompt_probed_sni(crate::sni::Mode::ShadowTls).await?)
     } else {
         None
     };
     let server_address = resolve_menu_server_address().await?;
+    let shadowtls = shadowsocks_mode == config::ShadowsocksMode::ShadowTlsV3;
+    let summary = install::Summary {
+        protocol,
+        port,
+        ss_version,
+        shadowtls,
+        anytls_mode,
+        cipher: shadowsocks_cipher.map(|cipher| cipher.as_str()),
+        server_name: server_name.as_deref(),
+        domain: acme_domain.as_deref(),
+    };
+    if !install::confirm_summary(&summary)? {
+        return Ok(MenuControl::Continue);
+    }
+    ui::info("生成配置...");
     let request = fast_add::AddRequest {
         interactive: true,
         vless_enc,
@@ -1886,9 +1838,9 @@ async fn deploy_fast_config(
     } else {
         fast_add::execute(request).await?
     };
-    input::clear_screen()?;
-    println!("{}", "配置添加成功。".green());
-    print_menu_profile_details(&result.generation.profile);
+    let profile = &result.generation.profile;
+    install::finished(protocol, profile.port);
+    print_menu_profile_details(profile);
     Ok(control_after_success(1))
 }
 
@@ -2079,7 +2031,7 @@ async fn advanced_add_protocol(protocol: Protocol) -> Result<()> {
                 })?;
                 options.shadowtls_password =
                     prompt_optional_password("ShadowTLS 密码", validate_password_text)?;
-                let sni = prompt_probed_sni("ShadowTLS SNI", crate::sni::Mode::ShadowTls).await?;
+                let sni = prompt_probed_sni(crate::sni::Mode::ShadowTls).await?;
                 shadowtls_server_name = Some(sni.clone());
                 let handshake = input::checked_text(
                     "Handshake destination（host:port）",
@@ -2198,7 +2150,7 @@ async fn advanced_add_protocol(protocol: Protocol) -> Result<()> {
     ) {
         config::DEFAULT_SNI.to_owned()
     } else if reality_outer {
-        prompt_probed_sni("Reality SNI", crate::sni::Mode::Reality).await?
+        prompt_probed_sni(crate::sni::Mode::Reality).await?
     } else if automatic {
         prompt_certificate_domain()?
     } else {
@@ -2264,8 +2216,7 @@ async fn advanced_add_protocol(protocol: Protocol) -> Result<()> {
         options,
     })
     .await?;
-    input::clear_screen()?;
-    println!("{}", "配置添加成功。".green());
+    install::finished(protocol, result.profile.port);
     print_menu_profile_details(&result.profile);
     Ok(())
 }
@@ -2469,7 +2420,6 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         use CertificateSource::{Automatic, Existing, SelfSigned};
-        assert_eq!(labels(&FAST_CERTIFICATE_SOURCES), [SelfSigned, Automatic]);
         assert_eq!(
             labels(&ADVANCED_CERTIFICATE_SOURCES),
             [SelfSigned, Existing, Automatic]
@@ -2482,7 +2432,6 @@ mod tests {
         assert_eq!(NAIVE_CERTIFICATE_SOURCES[0].1, "已有受信任证书");
         assert_eq!(NAIVE_CERTIFICATE_SOURCES[1].1, "自签名测试模式（仅供测试）");
         for sources in [
-            &FAST_CERTIFICATE_SOURCES[..],
             &ADVANCED_CERTIFICATE_SOURCES[..],
             &NAIVE_CERTIFICATE_SOURCES[..],
         ] {
@@ -2785,10 +2734,6 @@ mod tests {
         )
         .unwrap()
         .is_none());
-        assert_eq!(parse_shadowsocks_mode("3"), None);
-        assert_eq!(parse_shadowsocks_mode("bad"), None);
-        assert_eq!(parse_shadowsocks_mode("0"), Some(None));
-        assert_eq!(parse_shadowsocks_mode(""), None);
     }
 
     #[test]
@@ -3114,25 +3059,6 @@ mod tests {
         for invalid in ["", "3", "c", "-1"] {
             assert_eq!(parse_view_choice(invalid, 2), None);
         }
-    }
-
-    #[test]
-    fn install_list_adds_advanced_install() {
-        let items = protocol_menu_items();
-        assert_eq!(
-            parse_install_choice("a", &items),
-            Some(InstallChoice::Advanced)
-        );
-        assert_eq!(
-            parse_install_choice("1", &items),
-            Some(InstallChoice::Protocol(1))
-        );
-        assert_eq!(
-            parse_install_choice("0", &items),
-            Some(InstallChoice::Protocol(0))
-        );
-        assert_eq!(parse_install_choice("17", &items), None);
-        assert_eq!(parse_install_choice("b", &items), None);
     }
 
     fn summary_profiles() -> Vec<config::ManagedProfile> {
