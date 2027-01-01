@@ -319,6 +319,7 @@ echo 'v0.2.1: edited authenticated SOCKS5 URL matches loopback listener: PASS'
 # leaves the default (disabled, empty) chain_proxy that v0.2.1 can still read.
 # Earlier steps added legacy profiles, so compare v0.2.1 with itself just
 # before and after the Hysteria2 node instead of with the first capture.
+mkdir -p "$WORK/old-before-hy2" "$WORK/old-with-hy2"
 capture "$OLD" "$WORK/old-before-hy2"
 grep -x 'exit=0' "$WORK/old-before-hy2/info"
 cp /etc/shoes/ping-rust-state.json "$WORK/before-hy2-state.json"
