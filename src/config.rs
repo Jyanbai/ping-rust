@@ -2848,6 +2848,25 @@ fn load_state_for_update() -> Result<ManagedState> {
     }
 }
 
+/// ping-rust v0.3.7 及更早版本读不懂的链式节点（目前是 Hysteria2）名称；没有受管状态时为空。
+/// 不用 sudo 时 /etc/shoes 是 0700，`try_exists` 会报错而不是把它当成不存在。
+pub(crate) fn chain_nodes_unknown_to_old_releases() -> Result<Vec<String>> {
+    let path = Path::new(utils::STATE_FILE);
+    if !path
+        .try_exists()
+        .with_context(|| format!("无法确认 {} 是否存在，可能需要 root 权限", path.display()))?
+    {
+        return Ok(Vec::new());
+    }
+    Ok(load_state()?
+        .chain_proxy
+        .nodes
+        .iter()
+        .filter(|node| node.unknown_to_v0_2_1())
+        .map(|node| node.name.clone())
+        .collect())
+}
+
 pub fn load_state() -> Result<ManagedState> {
     load_state_from(Path::new(utils::STATE_FILE))
 }

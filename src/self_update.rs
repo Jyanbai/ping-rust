@@ -26,6 +26,9 @@ const MAX_CHECKSUM_SIZE: u64 = 64 * 1024;
 const MAX_BINARY_SIZE: u64 = 64 * 1024 * 1024;
 /// v0.3.7 及更早的 Release 没有 `acme` 子命令：降级后续期定时器会一直失败，自动证书到期后不再更新。
 const LAST_RELEASE_WITHOUT_ACME: Version = Version::new(0, 3, 7);
+/// v0.3.7 及更早的 Release 不认识 `chain_proxy_extended`（有 Hysteria2 链式节点时整份链式状态存在这里）：
+/// 链式代理停用时，旧版增删普通节点会丢掉全部链式代理配置；启用时，旧版拒绝所有修改。
+const LAST_RELEASE_WITHOUT_CHAIN_EXTENDED: Version = Version::new(0, 3, 7);
 
 #[derive(Debug)]
 pub enum UpdateReport {
@@ -93,6 +96,11 @@ pub async fn update(
         &available,
         allow_downgrade,
         crate::acme::nodes_using_automatic_certificates,
+    )?;
+    check_chain_extended_downgrade(
+        &available,
+        allow_downgrade,
+        crate::config::chain_nodes_unknown_to_old_releases,
     )?;
 
     let archive_name = format!("ping-rust-{target}.tar.gz");
@@ -167,6 +175,29 @@ fn check_acme_downgrade(
     }
     bail!(
         "有 {} 个节点使用自动申请的证书（{}）。ping-rust v{target} 没有证书续期功能，降级后续期定时器会一直失败，证书到期后这些节点在客户端会校验失败。请先删除这些节点，或改用 --cert/--key 提供的证书；确认要降级，加 --allow-downgrade，之后需要自己更新这些证书",
+        nodes.len(),
+        nodes.join("、")
+    )
+}
+
+/// 有 Hysteria2 链式节点时，拒绝换到读不懂 `chain_proxy_extended` 的版本，除非用户明确允许。
+/// 只有目标版本确实读不懂时才读取受管状态。
+fn check_chain_extended_downgrade(
+    target: &Version,
+    allow_downgrade: bool,
+    nodes: impl FnOnce() -> Result<Vec<String>>,
+) -> Result<()> {
+    if allow_downgrade || *target > LAST_RELEASE_WITHOUT_CHAIN_EXTENDED {
+        return Ok(());
+    }
+    let nodes = nodes().context(
+        "无法确认是否有 Hysteria2 链式节点；请用 sudo 运行，或确认后加 --allow-downgrade",
+    )?;
+    if nodes.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "有 {} 个 Hysteria2 链式节点（{}）。ping-rust v{target} 不认识这些节点：链式代理停用时，旧版增删普通节点会丢掉全部链式代理配置（所有链式节点、Pool、Chain 和路由规则）；链式代理启用时，旧版拒绝所有修改。请先删除这些节点；确认要降级，加 --allow-downgrade",
         nodes.len(),
         nodes.join("、")
     )
@@ -449,6 +480,47 @@ mod tests {
 
     fn unreachable_nodes() -> Result<Vec<String>> {
         panic!("不需要读取受管状态")
+    }
+
+    fn hysteria2_nodes() -> Result<Vec<String>> {
+        Ok(vec!["edge-hy2".to_owned()])
+    }
+
+    #[test]
+    fn refuses_downgrade_that_cannot_read_hysteria2_chain_nodes() {
+        for target in [
+            Version::new(0, 3, 7),
+            Version::new(0, 2, 1),
+            Version::parse("0.3.7-rc.1").unwrap(),
+        ] {
+            let error = check_chain_extended_downgrade(&target, false, hysteria2_nodes)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("edge-hy2"), "{error}");
+            assert!(error.contains(&format!("v{target}")), "{error}");
+            assert!(error.contains("丢掉全部链式代理配置"), "{error}");
+            assert!(error.contains("--allow-downgrade"), "{error}");
+        }
+    }
+
+    #[test]
+    fn hysteria2_downgrade_guard_allows_override_newer_targets_and_no_nodes() {
+        check_chain_extended_downgrade(&Version::new(0, 3, 7), true, unreachable_nodes).unwrap();
+        check_chain_extended_downgrade(&Version::new(0, 3, 8), false, unreachable_nodes).unwrap();
+        check_chain_extended_downgrade(&Version::new(0, 4, 0), false, unreachable_nodes).unwrap();
+        check_chain_extended_downgrade(&Version::new(0, 3, 7), false, || Ok(Vec::new())).unwrap();
+    }
+
+    #[test]
+    fn hysteria2_downgrade_guard_fails_closed_when_state_is_unreadable() {
+        let error = check_chain_extended_downgrade(&Version::new(0, 3, 7), false, || {
+            anyhow::bail!("权限不足")
+        })
+        .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("--allow-downgrade"),
+            "{error:#}"
+        );
     }
 
     #[test]

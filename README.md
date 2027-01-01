@@ -346,7 +346,7 @@ ping-rust v0.3.7 及更早版本导入的 IPv6 节点，地址多了一层方括
 
 新建 v2 状态的默认路由是 DIRECT；在节点管理中“选择出口”会创建或更新单跳默认 Chain，兼容旧版操作习惯。旧版 `active_node` 状态在内存中迁移为单跳 Chain，保留原启用状态与出口；仅读取状态不会改写文件。仍被 Pool、Chain、规则或默认路由引用的对象不能删除。shoes v0.3.8 及以上的稳定版允许 Hysteria2/TUIC 入站与全局链式代理同时启用：UDP 遵循路由规则；选中的出口不支持 UDP 时，请求失败，不会回退直连。shoes 低于 v0.3.8、为预发布版或无法确认服务使用的版本时，拒绝同时启用。节点凭据保存在权限为 `0600` 的管理状态和配置文件中，备份同样包含这些敏感信息。
 
-**链式节点降级限制：**有 Hysteria2 链式节点时，整份链式代理状态保存在 `ping-rust-state.json` 的 `chain_proxy_extended` 字段，原来的 `chain_proxy` 字段只留停用的空状态，v0.2.1 仍能读取，`info` 和导出不受影响，但看到的链式代理是停用的。回退到不认识这个字段的 ping-rust（v0.3.7 及更早）后，已运行的节点照常工作，但旧版看不到链式代理：链式代理启用时，旧版会拒绝所有修改（包括增删普通节点）；链式代理停用时，旧版任何一次写入（例如添加或删除普通节点）都会丢掉 `chain_proxy_extended`，也就是全部链式节点、Pool、Chain 和路由规则，不只是 Hysteria2 节点。降级前请先删除所有 Hysteria2 链式节点，让状态写回原字段。删除最后一个 Hysteria2 节点后，状态自动写回原字段。
+**链式节点降级限制：**有 Hysteria2 链式节点时，整份链式代理状态保存在 `ping-rust-state.json` 的 `chain_proxy_extended` 字段，原来的 `chain_proxy` 字段只留停用的空状态，v0.2.1 仍能读取，`info` 和导出不受影响，但看到的链式代理是停用的。回退到不认识这个字段的 ping-rust（v0.3.7 及更早）后，已运行的节点照常工作，但旧版看不到链式代理：链式代理启用时，旧版会拒绝所有修改（包括增删普通节点）；链式代理停用时，旧版任何一次写入（例如添加或删除普通节点）都会丢掉 `chain_proxy_extended`，也就是全部链式节点、Pool、Chain 和路由规则，不只是 Hysteria2 节点。降级前请先删除所有 Hysteria2 链式节点：删除最后一个后，状态自动写回原字段。有 Hysteria2 链式节点时，`self-update` 换到 v0.3.7 及更早版本会被拒绝，加 `--allow-downgrade` 才放行；直接替换二进制或用旧版一键安装脚本不经过这个检查。
 
 **降级警告：**同时启用了链式代理和 Hysteria2/TUIC 节点时，将 shoes 降到 v0.3.8 以下，或回退到使用旧版 shoes 的 ping-rust 之前，必须先停用链式代理或删除所有 Hysteria2/TUIC 节点，否则这些节点的 UDP 流量可能绕过链式代理而直连。备份顺序和避免直连的步骤见[降级限制](docs/RELEASE_NOTES_v0.3.7.md#降级限制)。
 
@@ -600,7 +600,7 @@ sudo ping-rust self-update
 
 主菜单 `6) 更新` 打开统一更新中心：可以更新 ping-rust、安装 ping-rust 已验证的 shoes 固定版本，或检查 ping-rust、shoes 与 upstream 状态。推荐使用验证过的固定提交；GitHub Release 是高级选项。
 
-`update` 只更新 shoes 内核；`self-update` 更新 ping-rust 本身。两者的 `--allow-downgrade` 都表示明确允许降级：`update` 安装已知较低的 shoes GitHub Release 时需要它；`self-update` 在有节点使用自动申请的证书（`--acme`）时，换到没有证书续期功能的 v0.3.7 及更早版本需要它，否则会拒绝，因为降级后续期定时器会一直失败，证书到期后这些节点在客户端会校验失败。`--force` 只表示重新安装同一版本，不会放行这类降级。
+`update` 只更新 shoes 内核；`self-update` 更新 ping-rust 本身。两者的 `--allow-downgrade` 都表示明确允许降级：`update` 安装已知较低的 shoes GitHub Release 时需要它；`self-update` 在有节点使用自动申请的证书（`--acme`）时，换到没有证书续期功能的 v0.3.7 及更早版本需要它，否则会拒绝，因为降级后续期定时器会一直失败，证书到期后这些节点在客户端会校验失败。有 Hysteria2 链式节点时，换到 v0.3.7 及更早版本同样需要它，原因见[链式节点降级限制](#链式代理-20)。`--force` 只表示重新安装同一版本，不会放行这类降级。
 
 ```bash
 sudo ping-rust self-update --version v0.2.2
