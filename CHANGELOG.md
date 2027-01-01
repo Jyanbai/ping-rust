@@ -1,5 +1,9 @@
 # 更新日志
 
+## 未发布
+
+- 链式代理可以导入 TUIC v5（`tuic://`）和 AnyTLS（`anytls://`）分享链接作为出口（#263，#215 的第 2 步）。TUIC 是原生 QUIC，只能作为 Chain 的第一跳，需要 shoes v0.3.8 及以上稳定版，支持 `udp_relay_mode` 的 native 和 quic；AnyTLS 可以放在任意一跳，UDP 走 UDP-over-TCP，不支持 Reality。有这些节点时链式代理状态同样写进 `chain_proxy_extended`；v0.3.8 不认识这两种节点，回退到 v0.3.8 会读不出管理状态，降级前请先删除它们，`self-update` 换到 v0.3.8 及更早版本会被拒绝，加 `--allow-downgrade` 才放行。
+
 ## 0.3.8
 
 - 自动申请证书：Hysteria2、TUIC、VLESS-TLS-Vision、VLESS-WS-TLS、Trojan-TLS、VMess-WS-TLS、AnyTLS（TLS 模式）和 NaiveProxy 可以向 Let's Encrypt 申请受信任证书，菜单在端口之后多一步“证书来源”，命令行用 `prs add … --acme`；`ping-rust-acme.timer` 每天两次检查续期，shoes v0.3.5 及以上换证不重载配置、不断开连接；新增 `prs acme status`、`prs acme renew [--force]`（#252、#255）。签发和续期时临时占用 TCP 80。只在 CI 里用 Pebble 测试 CA 验证过，未向真实 Let's Encrypt 签发过证书。

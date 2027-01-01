@@ -641,6 +641,62 @@ mod tests {
     }
 
     #[test]
+    fn tuic_is_first_hop_only_and_anytls_can_be_any_hop() {
+        let tuic = parse_share_uri(
+            "tuic://01234567-89ab-4def-8123-456789abcdef:secret@203.0.113.10:8443#tuic",
+        )
+        .unwrap();
+        let anytls = parse_share_uri("anytls://secret@203.0.113.12:443#anytls").unwrap();
+        let socks = parse_share_uri("socks5://203.0.113.11:1080#socks").unwrap();
+        let state = |hops: Vec<ChainHop>| ChainProxyState {
+            nodes: vec![tuic.clone(), anytls.clone(), socks.clone()],
+            chains: vec![ChainDefinition {
+                id: Uuid::new_v4(),
+                name: "edge".to_owned(),
+                hops,
+            }],
+            ..ChainProxyState::default()
+        };
+
+        state(vec![ChainHop::Node(tuic.id), ChainHop::Node(anytls.id)])
+            .validate()
+            .unwrap();
+        state(vec![ChainHop::Node(socks.id), ChainHop::Node(anytls.id)])
+            .validate()
+            .unwrap();
+        let error = state(vec![ChainHop::Node(anytls.id), ChainHop::Node(tuic.id)])
+            .validate()
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("第 2 跳")
+                && error.contains("TUIC")
+                && error.contains("只能作为 Chain 的第一跳"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn tuic_and_anytls_nodes_need_the_extended_layout() {
+        for uri in [
+            "tuic://01234567-89ab-4def-8123-456789abcdef:secret@203.0.113.10:8443#tuic",
+            "anytls://secret@203.0.113.12:443#anytls",
+        ] {
+            let mut state = ChainProxyState::default();
+            state
+                .apply(ChainProxyChange::Add(
+                    parse_share_uri("socks5://203.0.113.11:1080#socks").unwrap(),
+                ))
+                .unwrap();
+            assert!(!state.needs_extended_layout());
+            state
+                .apply(ChainProxyChange::Add(parse_share_uri(uri).unwrap()))
+                .unwrap();
+            assert!(state.needs_extended_layout(), "{uri}");
+        }
+    }
+
+    #[test]
     fn routing_preset_overwrite_preserves_latest_fields_and_rejects_deleted_rule() {
         let original = RoutingRule {
             id: Uuid::new_v4(),
