@@ -7,9 +7,12 @@ set profiles [lindex $argv 1]
 set port 25464
 set clear "\x1b\[2J"
 set main {------------- ping-rust v}
-set chain {------------- Chain Proxy 2\.0}
-set nodes {节点管理:}
-set share {粘贴分享链接（输入 0 返回）：}
+set routing {------------- 分流管理}
+set chain {------------- 链式代理管理}
+set rules {------------- 配置分流规则}
+set advanced {------------- 高级}
+set multi {------------- 多跳链路}
+set share {链接（输入 0 返回）：}
 set pause {按回车返回主菜单\.\.\.}
 set sources {选择候选来源:}
 set source_items {1\) 默认名单\r?\n2\) 现有节点的 SNI\r?\n3\) 输入域名（空格分隔）\r?\n4\) 在自己电脑上扫描并导入 CSV（推荐）\r?\n5\) 在 VPS 上扫描（需确认风险）\r?\n0\) 返回}
@@ -68,17 +71,25 @@ proc result_page {message} {
     redrawn $main 10
 }
 
+# 分流管理的操作做完停在当前子菜单：结果页按回车后重画该子菜单。
+proc submenu_result {message title max} {
+    without_clear $message
+    without_clear {按回车返回[^\r\n]*\.\.\.}
+    wait_for_enter
+    redrawn $title $max
+}
+
 spawn $binary
 match_max 65536
 redrawn $main 10
 choose 8
-read_until $chain
-prompt 8
+read_until $routing
+prompt 4
 choose 1
-read_until $nodes
-prompt 8
+read_until $chain
+prompt 7
 choose 99
-without_clear {无效序号！\r?\n请选择 \[0-8\]: }
+without_clear {无效序号！\r?\n请选择 \[0-7\]: }
 for {set attempt 0} {$attempt < 3} {incr attempt} {
     choose 1
     read_until $share
@@ -87,32 +98,40 @@ for {set attempt 0} {$attempt < 3} {incr attempt} {
         without_clear [format {错误！[^\r\n]+\r?\n%s} $share]
     }
     choose 0
-    redrawn $nodes 8
-}
-choose 0
-redrawn $chain 8
-foreach {choice title max input} {
-    2 {Pool 管理：} 4 {Pool 名称}
-    3 {Chain 管理：} 8 {Chain 名称}
-    4 {路由规则：} 9 {规则名称}
-} {
-    choose $choice
-    read_until $title
-    prompt $max
-    choose 1
-    read_until $input
-    choose 0
-    redrawn $title $max
-    choose 0
-    redrawn $chain 8
+    redrawn $chain 7
 }
 choose 7
-read_until {测试:}
+read_until $advanced
 prompt 3
+choose 1
+read_until $multi
+prompt 2
 choose 0
-redrawn $chain 8
-choose 8
-result_page {默认路由：UDP-over-TCP}
+redrawn $advanced 3
+choose 0
+redrawn $chain 7
+choose 0
+redrawn $routing 4
+choose 2
+read_until $rules
+prompt 4
+foreach {key input} {
+    c {匹配规则（输入 0 返回）：}
+    a {选择出口 \[1\]: }
+} {
+    choose 1
+    read_until {请选择 \[0-6/c/a\]: }
+    choose $key
+    read_until $input
+    choose 0
+    redrawn $rules 4
+}
+choose 0
+redrawn $routing 4
+choose 4
+submenu_result {当前分流配置} $routing 4
+choose 0
+redrawn $main 10
 
 choose 2
 if {$profiles > 1} {

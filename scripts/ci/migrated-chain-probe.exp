@@ -1,4 +1,6 @@
 #!/usr/bin/expect -f
+# 用新版菜单检查旧版迁移来的链式代理：8) 分流管理 → 1) 链式代理 → 4) 测试所有节点延迟，
+# 再回到 8) 分流管理 → 3) 测试分流效果（对规则的出口做完整代理测试）。
 
 set timeout 60
 log_user 1
@@ -16,26 +18,26 @@ proc choice {value} { send -- "$value\r" }
 spawn $binary
 wait_for {请选择 \[0-10\]} "main menu"
 choice 8
-wait_for {Chain Proxy 2\.0} "chain menu"
-choice 7
-wait_for {测试节点} "test menu"
+wait_for {------------- 分流管理} "routing menu"
+wait_for {请选择 \[0-4\]: } "routing prompt"
 choice 1
-wait_for {选择测试节点} "node selection"
-choice 1
-wait_for {节点可用：} "Reality node probe"
-wait_for {按回车返回主菜单} "node probe result page"
+wait_for {------------- 链式代理管理} "chain menu"
+wait_for {请选择 \[0-7\]: } "chain prompt"
+choice 4
+wait_for {延迟检测完成} "node latency test"
+wait_for {\[[0-9]+ ms\] legacy-reality-hop \(} "Reality node probe"
+wait_for {按回车返回链式代理管理} "node probe result page"
 choice ""
-wait_for {请选择 \[0-10\]} "main menu after node probe"
-choice 8
-wait_for {Chain Proxy 2\.0} "chain menu after node probe"
-choice 7
-wait_for {测试完整 Chain} "test menu after node probe"
-choice 2
-wait_for {选择 Chain} "Chain selection"
-choice 1
-wait_for {完整 Chain 测试通过} "Chain probe"
-wait_for {按回车返回主菜单} "Chain probe result page"
+wait_for {请选择 \[0-7\]: } "chain menu after node probe"
+choice 0
+wait_for {请选择 \[0-4\]: } "routing menu after node probe"
+choice 3
+wait_for {legacy-wildcard → 链路→legacy-reality-hop} "migrated rule"
+wait_for {可用 \([0-9]+ ms\)} "Chain probe"
+wait_for {按回车返回分流管理} "Chain probe result page"
 choice ""
+wait_for {请选择 \[0-4\]: } "routing menu after probes"
+choice 0
 wait_for {请选择 \[0-10\]} "main menu after probes"
 choice 0
 wait_for {已退出} "exit"

@@ -189,8 +189,8 @@ done
 export PING_RUST_CHAIN_TEST_URL=http://127.0.0.1:18082/
 expect "$(dirname "$0")/migrated-chain-probe.exp" "$NEW" \
   >"$WORK/records/migrated-chain-probe.txt" 2>&1
-grep -Fq '节点可用：' "$WORK/records/migrated-chain-probe.txt"
-grep -Fq '完整 Chain 测试通过' "$WORK/records/migrated-chain-probe.txt"
+grep -Eq '\[[0-9]+ ms\] legacy-reality-hop \(' "$WORK/records/migrated-chain-probe.txt"
+grep -Eq '可用 \([0-9]+ ms\)' "$WORK/records/migrated-chain-probe.txt"
 
 sha256sum /etc/shoes/config.yaml /etc/shoes/ping-rust-state.json \
   >"$WORK/records/hash-after.txt"

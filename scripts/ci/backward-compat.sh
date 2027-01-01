@@ -22,8 +22,9 @@ echo "== generate profiles with new build"
 socks_uri="$("$NEW" url compat-socks5)"
 socks_uri="$(grep -Eo -m 1 'socks5?://[^[:space:]]+' <<< "$socks_uri")"
 test -n "$socks_uri"
-expect "$EXPECT_SCRIPT" "$NEW" add "$socks_uri"
-expect "$EXPECT_SCRIPT" "$NEW" enable
+# 添加节点时直接把所有流量交给它（旧菜单的 add + enable），节点名取链接的 # 部分。
+socks_name="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.unquote(sys.argv[1].rsplit("#", 1)[1]))' "$socks_uri")"
+expect "$EXPECT_SCRIPT" "$NEW" add_and_route "$socks_uri" a "$socks_name"
 
 ls -la /etc/shoes /etc/shoes/profiles
 for f in /etc/shoes/config.yaml /etc/shoes/ping-rust-state.json; do test -s "$f"; done
@@ -75,8 +76,8 @@ grep -H -v '^exit=0$' -x "$WORK"/new/* /dev/null | grep 'exit=' || true
 echo "backward compatibility: PASS"
 
 echo "== read state with a Netflix routing preset using $OLD_TAG"
-expect "$EXPECT_SCRIPT" "$NEW" preset_add
-jq -e '.chain_proxy.rules[-1] | .name == "预设：Netflix" and .enabled == true
+expect "$EXPECT_SCRIPT" "$NEW" route 2 直连
+jq -e '.chain_proxy.rules[0] | .name == "预设：Netflix" and .enabled == true
   and .target == "Direct" and (.masks | index("netflix.com") != null)' \
   /etc/shoes/ping-rust-state.json >/dev/null
 mkdir -p "$WORK/old-with-preset"
@@ -329,7 +330,7 @@ anytls_uri='anytls://compat-password@192.0.2.22:443?sni=anytls.example.com#compa
 for uri in "$hy2_uri" "$tuic_uri" "$anytls_uri"; do
   expect "$EXPECT_SCRIPT" "$NEW" add "$uri"
 done
-# WireGuard comes from a wg-quick .conf (node menu item 8). The keys are fixed
+# WireGuard comes from a wg-quick .conf path typed into the same “添加节点” input. The keys are fixed
 # test values (private key: 32 bytes of 0x29; peer: public key of 32 bytes of 0x2a).
 wg_conf="$WORK/compat-wg.conf"
 cat >"$wg_conf" <<'CONF'

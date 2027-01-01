@@ -572,7 +572,7 @@ fn run_menu(
     expect_script: &Path,
     ping_rust: &Path,
     action: &str,
-    argument: Option<&str>,
+    arguments: &[&str],
     test_url: Option<&str>,
 ) -> TestResult {
     let mut command = Command::new("expect");
@@ -580,11 +580,9 @@ fn run_menu(
         .arg(expect_script)
         .arg(ping_rust)
         .arg(action)
+        .args(arguments)
         .env("LC_ALL", "C.UTF-8")
         .stdin(Stdio::null());
-    if let Some(argument) = argument {
-        command.arg(argument);
-    }
     if let Some(test_url) = test_url {
         command.env("PING_RUST_CHAIN_TEST_URL", test_url);
     }
@@ -595,7 +593,7 @@ fn run_menu_expect_failure(
     expect_script: &Path,
     ping_rust: &Path,
     action: &str,
-    argument: Option<&str>,
+    arguments: &[&str],
     test_url: &str,
 ) -> TestResult {
     let mut command = Command::new("expect");
@@ -603,11 +601,10 @@ fn run_menu_expect_failure(
         .arg(expect_script)
         .arg(ping_rust)
         .arg(action)
+        .args(arguments)
+        .env("LC_ALL", "C.UTF-8")
         .env("PING_RUST_CHAIN_TEST_URL", test_url)
         .stdin(Stdio::null());
-    if let Some(argument) = argument {
-        command.arg(argument);
-    }
     expect_failure(&mut command, &format!("PTY chain menu action {action}"))
 }
 
@@ -618,11 +615,21 @@ fn check_quic_rejection_menu(expect_script: &Path) -> TestResult {
         &menu,
         r#"printf '%s\n' '请选择 [0-10]'
 IFS= read -r choice && [ "$choice" = 8 ] || exit 2
-printf '%s\n' 'Chain Proxy 2.0'
-IFS= read -r choice && [ "$choice" = 6 ] || exit 2
+printf '%s\n' '------------- 分流管理 -------------' '请选择 [0-4]: '
+IFS= read -r choice && [ "$choice" = 2 ] || exit 2
+printf '%s\n' '------------- 配置分流规则 -------------' '请选择 [0-4]: '
+IFS= read -r choice && [ "$choice" = 1 ] || exit 2
+printf '%s\n' '请选择 [0-6/c/a]: '
+IFS= read -r choice && [ "$choice" = a ] || exit 2
+printf '%s\n' '1) 直连 (本机 IP 出口)' '2) namespace-udp (Shadowsocks) 203.0.113.1:1' '0) 返回' '选择出口 [1]: '
+IFS= read -r choice && [ "$choice" = 2 ] || exit 2
 printf '%s\n' '错误：无法启用全局链式代理：ExecStart 不是预期命令' >&2
-printf '%s\n' '按回车返回主菜单...'
+printf '%s\n' '按回车返回配置分流规则...'
 IFS= read -r choice && [ -z "$choice" ] || exit 2
+printf '%s\n' '请选择 [0-4]: '
+IFS= read -r choice && [ "$choice" = 0 ] || exit 2
+printf '%s\n' '请选择 [0-4]: '
+IFS= read -r choice && [ "$choice" = 0 ] || exit 2
 printf '%s\n' '请选择 [0-10]'
 IFS= read -r choice && [ "$choice" = 0 ] || exit 2
 printf '%s\n' '已退出。'
@@ -632,7 +639,7 @@ printf '%s\n' '已退出。'
         expect_script,
         &menu,
         "enable_rejected",
-        Some("ExecStart 不是"),
+        &["ExecStart 不是", "namespace-udp"],
         None,
     )
 }
@@ -654,9 +661,9 @@ fn assert_menu_test_peer(
 ) -> TestResult {
     harness.origin()?.clear_peer()?;
     if should_succeed {
-        run_menu(expect_script, ping_rust, "test", Some("1"), Some(url))?;
+        run_menu(expect_script, ping_rust, "test", &["namespace-one"], Some(url))?;
     } else {
-        run_menu_expect_failure(expect_script, ping_rust, "test", Some("1"), url)?;
+        run_menu_expect_failure(expect_script, ping_rust, "test", &["namespace-one"], url)?;
     }
     let actual = harness.origin()?.wait_for_peer(Duration::from_secs(2))?;
     if actual != Some(expected_peer) {
@@ -1163,7 +1170,7 @@ fn assert_quic_rejected(
         expect_script,
         ping_rust,
         "enable_rejected",
-        Some(reason),
+        &[reason, "namespace-udp"],
         None,
     );
     if config_snapshot()? != before {
@@ -1306,9 +1313,14 @@ fn run_quic_coexistence(
                 &format!("add managed {protocol} profile"),
             )?;
         }
-        run_menu(expect_script, ping_rust, "add", Some(&upstream_uri), None)?;
-        run_menu(expect_script, ping_rust, "select", Some("1"), None)?;
-        run_menu(expect_script, ping_rust, "enable", None, None)?;
+        // 旧菜单的 add → select → enable：添加节点时直接把所有流量交给它，一次提交。
+        run_menu(
+            expect_script,
+            ping_rust,
+            "add_and_route",
+            &[&upstream_uri, "a", "namespace-udp"],
+            None,
+        )?;
         assert_quic_chain_state(true)?;
         systemctl(
             &["is-active", "--quiet", "shoes.service"],
@@ -1324,7 +1336,8 @@ fn run_quic_coexistence(
             Command::new(ping_rust).arg("backup").arg(&archive),
             "back up QUIC chain proxy",
         )?;
-        run_menu(expect_script, ping_rust, "disable", None, None)?;
+        // 旧菜单的 disable：清空规则即停用分流，全部直连。
+        run_menu(expect_script, ping_rust, "clear", &[], None)?;
         assert_quic_chain_state(false)?;
         let disabled = config_snapshot()?;
         if disabled.get(Path::new("config.yaml")) == backed_up.get(Path::new("config.yaml")) {
@@ -1357,7 +1370,7 @@ fn run_quic_coexistence(
             "restored-exit-offline",
             None,
         )?;
-        run_menu(expect_script, ping_rust, "disable", None, None)?;
+        run_menu(expect_script, ping_rust, "clear", &[], None)?;
 
         harness.set_stage("rejecting QUIC chain enable and restore with alternate ExecStart");
         with_alternate_exec_start(|| {
@@ -1504,7 +1517,7 @@ fn run_acceptance(harness: &mut Harness) -> TestResult {
     let rejected_url = format!("http://10.231.1.1:{}/probe", harness.origin()?.port());
 
     harness.set_stage("adding first Shadowsocks chain node");
-    run_menu(&expect_script, &ping_rust, "add", Some(&uri_one), None)?;
+    run_menu(&expect_script, &ping_rust, "add", &[&uri_one], None)?;
     harness.set_stage("testing first node with full protocol handshake");
     assert_menu_test_peer(
         harness,
@@ -1524,16 +1537,40 @@ fn run_acceptance(harness: &mut Harness) -> TestResult {
         false,
     )?;
     harness.set_stage("adding second Shadowsocks chain node");
-    run_menu(&expect_script, &ping_rust, "add", Some(&uri_two), None)?;
-    harness.set_stage("creating a Pool containing online and offline candidates");
-    run_menu(&expect_script, &ping_rust, "pool_create", None, None)?;
+    run_menu(&expect_script, &ping_rust, "add", &[&uri_two], None)?;
+    harness.set_stage("creating a load-balance group containing online and offline candidates");
+    run_menu(
+        &expect_script,
+        &ping_rust,
+        "group_create",
+        &["acceptance-pool", "1 2"],
+        None,
+    )?;
+    let state_path = format!("{CONFIG_DIR}/ping-rust-state.json");
+    let grouped: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
+    let pools = grouped["chain_proxy"]["pools"]
+        .as_array()
+        .ok_or("missing pools")?;
+    assert_eq!(pools.len(), 1);
+    assert_eq!(pools[0]["name"], "acceptance-pool");
+    assert_eq!(
+        pools[0]["members"],
+        Value::Array(
+            grouped["chain_proxy"]["nodes"]
+                .as_array()
+                .ok_or("missing nodes")?
+                .iter()
+                .map(|node| node["id"].clone())
+                .collect()
+        )
+    );
     harness.stop_child("upstream-one")?;
-    harness.set_stage("testing every Pool member and collecting mixed results");
+    harness.set_stage("testing every node concurrently and collecting mixed results");
     run_menu(
         &expect_script,
         &ping_rust,
         "pool_test",
-        None,
+        &[],
         Some(&success_url),
     )?;
     harness.spawn_logged(
@@ -1544,12 +1581,27 @@ fn run_acceptance(harness: &mut Harness) -> TestResult {
             .arg(&upstream_one),
     )?;
     wait_for_port(SocketAddr::from(([10, 231, 1, 2], *upstream_one_port)))?;
-    harness.set_stage("selecting a single-hop default chain");
-    run_menu(&expect_script, &ping_rust, "select", Some("1"), None)?;
+    harness.set_stage("routing all traffic through a single-hop exit, then clearing it");
+    run_menu(
+        &expect_script,
+        &ping_rust,
+        "route",
+        &["a", "namespace-one"],
+        None,
+    )?;
+    let routed: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
+    assert_eq!(routed["chain_proxy"]["enabled"], true);
+    run_menu(&expect_script, &ping_rust, "clear", &[], None)?;
     harness.set_stage("loading a v1 chain state without rewriting its direct config");
     seed_legacy_chain_state()?;
-    harness.set_stage("enabling first chain node");
-    run_menu(&expect_script, &ping_rust, "enable", None, None)?;
+    harness.set_stage("enabling first chain node for all traffic");
+    run_menu(
+        &expect_script,
+        &ping_rust,
+        "route",
+        &["a", "namespace-one", "y"],
+        None,
+    )?;
 
     let client_config = harness.path("client.yaml");
     write_reality_client(&client_config, *client_port)?;
@@ -1580,51 +1632,45 @@ fn run_acceptance(harness: &mut Harness) -> TestResult {
     harness.stop_child("upstream-one-restarted")?;
     probe_must_fail(harness, *client_port)?;
 
-    harness.set_stage("switching to second chain node");
-    run_menu(&expect_script, &ping_rust, "select", Some("2"), None)?;
+    harness.set_stage("switching all traffic to second chain node");
+    run_menu(
+        &expect_script,
+        &ping_rust,
+        "route",
+        &["a", "namespace-two", "y"],
+        None,
+    )?;
     probe_expect_peer(
         harness,
         *client_port,
         IpAddr::V4(Ipv4Addr::new(10, 231, 2, 2)),
     )?;
 
-    harness.set_stage("disabling chain proxy and restoring direct routing");
-    run_menu(&expect_script, &ping_rust, "disable", None, None)?;
+    harness.set_stage("clearing every rule and restoring direct routing");
+    run_menu(&expect_script, &ping_rust, "clear", &[], None)?;
     probe_expect_peer(
         harness,
         *client_port,
         IpAddr::V4(Ipv4Addr::new(10, 231, 1, 1)),
     )?;
 
-    let state_path = format!("{CONFIG_DIR}/ping-rust-state.json");
-    harness.set_stage("adding and overwriting a routing preset through the PTY");
-    run_menu(
-        &expect_script,
-        &ping_rust,
-        "preset_add",
-        Some("other"),
-        None,
-    )?;
+    harness.set_stage("adding routing presets through the PTY");
+    run_menu(&expect_script, &ping_rust, "route", &["3", "直连"], None)?;
     let before = fs::read(&state_path)?;
-    run_menu(&expect_script, &ping_rust, "preset_back", None, None)?;
+    run_menu(&expect_script, &ping_rust, "route_back", &[], None)?;
     assert!(fs::read(&state_path)? == before, "cancelling changed state");
-    run_menu(
-        &expect_script,
-        &ping_rust,
-        "preset_add",
-        Some("disabled"),
-        None,
-    )?;
+    run_menu(&expect_script, &ping_rust, "route", &["2", "直连"], None)?;
     let added = fs::read(&state_path)?;
     let before: Value = serde_json::from_slice(&before)?;
     let state: Value = serde_json::from_slice(&added)?;
     let rules = state["chain_proxy"]["rules"]
         .as_array()
         .ok_or("missing rules")?;
-    let (preset, earlier) = rules.split_last().ok_or("missing Netflix preset")?;
-    assert!(!earlier.is_empty(), "missing other routing rules");
+    // 照原版：直连规则插到最前面，其余规则顺序不变。
+    let (preset, later) = rules.split_first().ok_or("missing Netflix preset")?;
+    assert!(!later.is_empty(), "missing other routing rules");
     assert_eq!(
-        Some(earlier),
+        Some(later),
         before["chain_proxy"]["rules"].as_array().map(Vec::as_slice)
     );
     assert_eq!(preset["name"], "预设：Netflix");
@@ -1637,96 +1683,187 @@ fn run_acceptance(harness: &mut Harness) -> TestResult {
         .into_iter()
         .find(|preset| preset.name == "Netflix")
         .ok_or("missing built-in Netflix preset")?;
-    assert_eq!(preset["masks"], serde_json::to_value(netflix.domains)?);
-    assert_eq!(state["chain_proxy"]["enabled"], false);
-    run_menu(&expect_script, &ping_rust, "preset_overwrite", None, None)?;
+    assert_eq!(preset["masks"], serde_json::to_value(&netflix.domains)?);
+    // 没有单独的启用开关：有规则就启用分流（旧菜单这里保持停用）。
+    assert_eq!(state["chain_proxy"]["enabled"], true);
+    run_menu(
+        &expect_script,
+        &ping_rust,
+        "route_cancelled",
+        &["2", "直连", ""],
+        None,
+    )?;
     assert!(
         fs::read(&state_path)? == added,
         "default overwrite changed state"
     );
-    let preset_index = rules.len() - 1;
-    let rule_number = rules.len().to_string();
+
+    harness.set_stage("adding a custom domain rule through the PTY");
     run_menu(
         &expect_script,
         &ping_rust,
-        "rule_masks",
-        Some(&rule_number),
+        "custom",
+        &["custom.example.com", "直连"],
         None,
     )?;
     let customized: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
+    let custom = customized["chain_proxy"]["rules"][0].clone();
+    assert_eq!(custom["name"], "自定义：custom.example.com");
+    assert_eq!(custom["masks"], serde_json::json!(["custom.example.com"]));
+    assert_eq!(custom["target"], "Direct");
+    assert_eq!(custom["enabled"], true);
     let mut expected_customized = state["chain_proxy"].clone();
-    expected_customized["rules"][preset_index]["masks"] = serde_json::json!(["custom.example.com"]);
+    expected_customized["rules"]
+        .as_array_mut()
+        .ok_or("missing rules")?
+        .insert(0, custom.clone());
     assert_eq!(customized["chain_proxy"], expected_customized);
+
+    harness.set_stage("overwriting a routing preset with a proxy exit");
     run_menu(
         &expect_script,
         &ping_rust,
-        "preset_overwrite",
-        Some("y"),
+        "route",
+        &["2", "namespace-two", "y"],
         None,
     )?;
     let updated: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
-    let mut expected_rules = rules.clone();
-    expected_rules.last_mut().ok_or("missing added rule")?["target"] = Value::from("Block");
-    assert_eq!(
-        updated["chain_proxy"]["rules"],
-        Value::Array(expected_rules)
+    let chain = &updated["chain_proxy"];
+    let customized_rules = customized["chain_proxy"]["rules"]
+        .as_array()
+        .ok_or("missing rules")?;
+    let updated_rules = chain["rules"].as_array().ok_or("missing rules")?;
+    // 覆盖后按新出口重新排位：[自定义(直连), Disney+(直连), Netflix(代理)]，规则 ID 不变。
+    assert_eq!(updated_rules.len(), 3);
+    assert_eq!(updated_rules[0], customized_rules[0]);
+    assert_eq!(updated_rules[1], customized_rules[2]);
+    let overwritten = &updated_rules[2];
+    assert_eq!(overwritten["id"], customized_rules[1]["id"]);
+    assert_eq!(overwritten["name"], "预设：Netflix");
+    assert_eq!(overwritten["masks"], serde_json::to_value(&netflix.domains)?);
+    assert_eq!(overwritten["enabled"], true);
+    let namespace_two = chain["nodes"]
+        .as_array()
+        .ok_or("missing nodes")?
+        .iter()
+        .find(|node| node["name"] == "namespace-two")
+        .ok_or("missing namespace-two")?["id"]
+        .clone();
+    let chain_id = overwritten["target"]["Chain"].clone();
+    let exit = chain["chains"]
+        .as_array()
+        .ok_or("missing chains")?
+        .iter()
+        .find(|candidate| candidate["id"] == chain_id)
+        .ok_or("Netflix rule does not point at a single-hop chain")?;
+    assert_eq!(exit["hops"], serde_json::json!([{ "Node": namespace_two }]));
+    assert_eq!(chain["enabled"], true);
+
+    harness.set_stage("asking before a new rule reactivates a disabled legacy default route");
+    run_menu(&expect_script, &ping_rust, "clear", &[], None)?;
+    seed_legacy_chain_state()?;
+    let seeded = fs::read(&state_path)?;
+    run_menu(
+        &expect_script,
+        &ping_rust,
+        "route_cancelled",
+        &["4", "直连", "y", ""],
+        None,
+    )?;
+    assert!(
+        fs::read(&state_path)? == seeded,
+        "declined reactivation changed state"
     );
-    assert_eq!(updated["chain_proxy"]["enabled"], true);
+    run_menu(
+        &expect_script,
+        &ping_rust,
+        "route",
+        &["4", "直连", "y", "y"],
+        None,
+    )?;
+    let reactivated: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
+    let chain = &reactivated["chain_proxy"];
+    assert_eq!(chain["enabled"], true);
+    assert_eq!(chain["rules"][0]["name"], "预设：YouTube");
+    assert_eq!(chain["rules"][0]["target"], "Direct");
+    let first_node = chain["nodes"][0]["id"].clone();
+    let default_chain = chain["default_route"]["Chain"].clone();
+    let default_exit = chain["chains"]
+        .as_array()
+        .ok_or("missing chains")?
+        .iter()
+        .find(|candidate| candidate["id"] == default_chain)
+        .ok_or("legacy default route was not kept")?;
+    assert_eq!(
+        default_exit["hops"],
+        serde_json::json!([{ "Node": first_node }])
+    );
 
-    harness.set_stage("overwriting a closed routing preset with chain proxy enabled");
+    harness.set_stage("keeping rules added by another session during overwrite confirmation");
+    let youtube = chain["rules"][0]["id"].clone();
     run_menu(
         &expect_script,
         &ping_rust,
-        "rule_toggle",
-        Some(&rule_number),
+        "route_concurrent",
+        &["4", "namespace-two", "concurrent.example.com"],
         None,
     )?;
-    run_menu(
-        &expect_script,
-        &ping_rust,
-        "preset_overwrite_closed",
-        None,
-        None,
-    )?;
-    let closed: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
-    let mut expected_chain = updated["chain_proxy"].clone();
-    expected_chain["rules"][preset_index]["enabled"] = Value::from(false);
-    expected_chain["rules"][preset_index]["target"] = Value::from("Direct");
-    assert_eq!(closed["chain_proxy"], expected_chain);
-    run_menu(&expect_script, &ping_rust, "disable", None, None)?;
+    let concurrent: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
+    let rules = concurrent["chain_proxy"]["rules"]
+        .as_array()
+        .ok_or("missing rules")?;
+    assert_eq!(
+        rules
+            .iter()
+            .map(|rule| rule["name"].clone())
+            .collect::<Vec<_>>(),
+        ["自定义：concurrent.example.com", "预设：YouTube"]
+    );
+    assert_eq!(rules[1]["id"], youtube);
+    assert!(rules[1]["target"]["Chain"].is_string());
 
-    harness.set_stage("preserving routing rule edits made during overwrite confirmation");
+    harness.set_stage("removing the all-traffic route");
     run_menu(
         &expect_script,
         &ping_rust,
-        "rule_toggle",
-        Some(&rule_number),
+        "delete_rule",
+        &["所有流量 →"],
         None,
     )?;
-    run_menu(
-        &expect_script,
-        &ping_rust,
-        "preset_overwrite_changed",
-        Some(&rule_number),
-        None,
-    )?;
-    let changed: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
-    expected_chain["enabled"] = Value::from(false);
-    expected_chain["rules"][preset_index]["name"] = Value::from("renamed-preset");
-    expected_chain["rules"][preset_index]["target"] = Value::from("Block");
-    assert_eq!(changed["chain_proxy"], expected_chain);
-
-    harness.set_stage("removing default route and its referenced chain");
-    run_menu(&expect_script, &ping_rust, "set_direct", None, None)?;
-    run_menu(&expect_script, &ping_rust, "delete_chain", None, None)?;
-    harness.set_stage("deleting both chain nodes");
-    run_menu(&expect_script, &ping_rust, "delete", Some("1"), None)?;
-    run_menu(&expect_script, &ping_rust, "delete", Some("1"), None)?;
+    let direct: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
+    assert_eq!(direct["chain_proxy"]["default_route"], "Direct");
+    assert_eq!(direct["chain_proxy"]["enabled"], true);
+    harness.set_stage("deleting an unused chain node");
+    run_menu(&expect_script, &ping_rust, "delete", &["1"], None)?;
+    harness.set_stage("deleting an in-use chain node together with its rule");
+    run_menu(&expect_script, &ping_rust, "delete", &["1"], None)?;
+    let deleted: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
+    let chain = &deleted["chain_proxy"];
+    assert_eq!(
+        chain["rules"]
+            .as_array()
+            .ok_or("missing rules")?
+            .iter()
+            .map(|rule| rule["name"].clone())
+            .collect::<Vec<_>>(),
+        ["自定义：concurrent.example.com"]
+    );
+    assert_eq!(chain["nodes"], serde_json::json!([]));
+    assert_eq!(chain["chains"], serde_json::json!([]));
+    assert_eq!(chain["enabled"], true);
+    harness.set_stage("clearing the remaining direct rule");
+    run_menu(&expect_script, &ping_rust, "clear", &[], None)?;
     harness.set_stage("rejecting reachable node with invalid credentials");
-    run_menu(&expect_script, &ping_rust, "add", Some(&uri_invalid), None)?;
-    run_menu_expect_failure(&expect_script, &ping_rust, "test", Some("1"), &success_url)?;
+    run_menu(&expect_script, &ping_rust, "add", &[&uri_invalid], None)?;
+    run_menu_expect_failure(
+        &expect_script,
+        &ping_rust,
+        "test",
+        &["invalid-auth"],
+        &success_url,
+    )?;
     harness.set_stage("removing invalid protocol node");
-    run_menu(&expect_script, &ping_rust, "delete", Some("1"), None)?;
+    run_menu(&expect_script, &ping_rust, "delete", &["1"], None)?;
     assert_final_state()?;
     systemctl(&["restart", "shoes.service"], "final service restart")?;
     systemctl(
