@@ -96,8 +96,9 @@ expect {
             }
         }
         if {$mode == "1"} {
-            if {$uri || !$unsupported || [regexp {链接 \(URL\)|二维码 \(QR\)|--allow-insecure} $details] || [string first $tls_refusal $details] < 0} {
-                puts stderr "AnyTLS TLS add result did not refuse insecure sharing"
+            # #205：自签 AnyTLS 默认输出只带 hpkp 的链接，不带 insecure，也不再拒绝。
+            if {!$uri || $unsupported || ![regexp {[?&]hpkp=[0-9a-f]{64}#} $details] || [regexp -nocase {insecure=|--allow-insecure} $details] || [string first $tls_refusal $details] >= 0} {
+                puts stderr "AnyTLS TLS add result did not show a pinned URI"
                 exit 1
             }
         } elseif {$uri || !$unsupported || [regexp {二维码 \(QR\)} $details] || ![regexp {传输层安全 \(TLS\)[^\r\n]*= reality} $details]} {
@@ -163,8 +164,8 @@ set details [regsub -all {\x1b\[[0-9;?]*[A-Za-z]} [read $view_file] {}]
 close $view_file
 file delete $view_log
 if {$mode == "1"} {
-    if {[regexp {anytls://|链接 \(URL\)|二维码 \(QR\)|--allow-insecure} $details] || [string first $tls_refusal $details] < 0 || $sni != 0} {
-        puts stderr "AnyTLS TLS view did not refuse insecure sharing or used Reality SNI"
+    if {![regexp {anytls://} $details] || ![regexp {二维码 \(QR\)} $details] || ![regexp {[?&]hpkp=[0-9a-f]{64}#} $details] || [regexp -nocase {insecure=|--allow-insecure} $details] || [string first $tls_refusal $details] >= 0 || $sni != 0} {
+        puts stderr "AnyTLS TLS view did not show a pinned URI and QR or used Reality SNI"
         exit 1
     }
 } else {
