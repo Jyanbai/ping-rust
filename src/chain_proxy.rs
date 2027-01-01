@@ -2806,8 +2806,9 @@ mod tests {
                 "不认识的段",
             ),
             (
+                // 第一段误写成 [Peer]：PrivateKey 出现在 [Peer] 里，先在这一行报错。
                 wireguard_conf("", "").replace("[Interface]", "[Peer]"),
-                "只支持一个 [Peer]",
+                "不认识的字段 privatekey",
             ),
         ] {
             let error = match parse_wireguard_conf(&conf, None) {
