@@ -39,7 +39,7 @@ const SERVICE_MENU_ITEMS: [&str; 8] = [
     "恢复配置",
 ];
 
-/// 2) 核心版本管理：原“更新”里 shoes 的两项和检查更新状态；更新 ping-rust 搬到主菜单 13。
+/// 2) 核心版本管理：原“更新”里 shoes 的两项和检查更新状态；更新 ping-rust 搬到主菜单 11。
 const CORE_MENU_ITEMS: [&str; 3] = [
     "安装 ping-rust 已验证版本（推荐）",
     "安装 shoes 最新 GitHub Release（高级）",
@@ -1340,7 +1340,7 @@ async fn fast_add_config_menu() -> Result<MenuControl> {
     }
 }
 
-/// 1) 安装新协议：照原版 `do_install_server` 的步骤。协议列表、VLESS 模式、Shadowsocks 版本、
+/// 主菜单 1) 安装新协议：照原版 `do_install_server` 的步骤。协议列表、VLESS 模式、Shadowsocks 版本、
 /// ShadowTLS 插件、端口、证书、SNI、配置摘要的画法都在 `install` 里。
 async fn fast_add_config_menu_once() -> Result<MenuControl> {
     let pick = match install::select()? {
@@ -1530,8 +1530,6 @@ enum CertificateSource {
 const SELF_SIGNED_CERTIFICATE_LABEL: &str = "自签名证书（客户端需跳过证书校验）";
 const AUTOMATIC_CERTIFICATE_LABEL: &str =
     "自动申请 Let's Encrypt 证书（域名需已解析到本机，申请时临时使用 80 端口）";
-
-/// 快速添加新增的一步：原来的自签名排第一。
 
 /// 高级添加：原来的“使用已有 PEM 证书和私钥？”改成三选一，新选项排最后。
 const ADVANCED_CERTIFICATE_SOURCES: [(CertificateSource, &str); 3] = [
@@ -2260,7 +2258,7 @@ fn exec_updated_menu(executable_before_update: io::Result<PathBuf>) -> Result<()
     }
 }
 
-/// 13) 检查脚本更新（原 6) 更新 → 1) 更新 ping-rust，流程不变）。
+/// 11) 检查脚本更新（原 6) 更新 → 1) 更新 ping-rust，流程不变）。
 async fn self_update_menu() -> Result<MenuControl> {
     let executable_before_update = std::env::current_exe();
     let updated = cli::run_self_update(None, false, false).await?;

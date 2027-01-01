@@ -1,4 +1,4 @@
-//! 1) 安装新协议：照原版 `do_install_server`、`select_protocol`、`select_vless_mode`、
+//! 主菜单 1) 安装新协议：照原版 `do_install_server`、`select_protocol`、`select_vless_mode`、
 //! `select_ss_version`、`ask_port`、`ask_cert_config`、`ask_sni_config` 的画面、文字和步骤。
 //! ping-rust 没有的协议和选项删掉；ping-rust 独有的（Trojan + Reality、AnyTLS 模式、SNI 检测与推荐）
 //! 用同样的画法。这里只管画和读输入，部署仍走 `fast_add`。

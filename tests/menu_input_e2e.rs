@@ -271,7 +271,7 @@ fn check_main_screens(directory: &Path, original: &BTreeMap<std::path::PathBuf, 
     assert!(snapshot(directory) == *original, "主界面截屏改动了配置");
 }
 
-/// 1) 安装新协议 各屏的真实文字打进 CI 日志（协议列表、VLESS 模式、Shadowsocks 版本和加密方式、
+/// 主菜单 1) 安装新协议 各屏的真实文字打进 CI 日志（协议列表、VLESS 模式、Shadowsocks 版本和加密方式、
 /// ShadowTLS 插件、端口配置、证书配置模式、SNI 配置、AnyTLS 模式、配置摘要）。摘要处回答 n，不改动配置。
 fn check_install_screens(directory: &Path, original: &BTreeMap<std::path::PathBuf, Vec<u8>>) {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/install_screens.exp");

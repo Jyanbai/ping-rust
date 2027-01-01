@@ -149,6 +149,7 @@ impl Protocol {
         presets::from_menu_number(number)
     }
 
+    #[cfg(test)]
     pub(crate) fn menu_number(self) -> usize {
         presets::descriptor(self).menu_number
     }
