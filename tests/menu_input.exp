@@ -356,6 +356,82 @@ foreach advanced {0 1} {
     send_choice 0
     back_to_main $advanced
 }
+# TLS 证书来源：快速添加多一步，高级添加三选一，NaiveProxy 多第三项；都不改动节点。
+proc fast_certificate_sources {} {
+    expect_or_fail {证书来源:\r?\n\r?\n1\) 自签名证书（客户端需跳过证书校验）\r?\n2\) 自动申请 Let's Encrypt 证书[^\r\n]*\r?\n0\) 返回} "fast certificate sources"
+    expect_or_fail {请选择 \[0-2\]: } "fast certificate source prompt"
+}
+proc certificate_domain_prompt {} {
+    expect_or_fail {已解析到本机的证书域名（输入 0 返回）：} "certificate domain"
+}
+enter_protocol_menu 0
+send_choice 2
+expect_or_fail {请输入端口（默认：随机，输入 0 返回）：} "Hysteria2 port"
+send_choice 25464
+fast_certificate_sources
+empty_stays 2
+send_choice 3
+expect_or_fail {无效序号！\r?\n请选择 \[0-2\]: } "invalid certificate source"
+send_choice 0
+expect_or_fail {请输入端口（默认：随机，输入 0 返回）：} "certificate source returns to port"
+send_choice 25464
+fast_certificate_sources
+send_choice 2
+certificate_domain_prompt
+send_choice 203.0.113.10
+expect_or_fail {错误！自动证书需要域名，不能直接用 IP 地址} "automatic certificate rejects IP"
+certificate_domain_prompt
+send_choice proxy
+expect_or_fail {错误！域名无效} "automatic certificate needs a full domain"
+certificate_domain_prompt
+send_choice 0
+fast_certificate_sources
+send_choice 0
+expect_or_fail {请输入端口（默认：随机，输入 0 返回）：} "back to port again"
+send_choice 0
+protocol_menu
+# AnyTLS 的 TLS 模式同样需要证书；REALITY 模式不问。
+send_choice 7
+anytls_modes
+send_choice 1
+expect_or_fail {请输入端口（默认：随机，输入 0 返回）：} "AnyTLS TLS port"
+send_choice 25464
+fast_certificate_sources
+send_choice 0
+expect_or_fail {请输入端口（默认：随机，输入 0 返回）：} "AnyTLS certificate source returns to port"
+send_choice 0
+anytls_modes
+send_choice 0
+protocol_menu
+send_choice 6
+expect_or_fail {请输入端口（默认：随机，输入 0 返回）：} "NaiveProxy port"
+send_choice 25464
+expect_or_fail {请输入域名/SNI（输入 0 返回）：} "NaiveProxy domain"
+send_choice naive.example.com
+expect_or_fail {TLS 证书模式:\r?\n\r?\n1\) 已有受信任证书\r?\n2\) 自签名测试模式（仅供测试）\r?\n3\) 自动申请 Let's Encrypt 证书[^\r\n]*\r?\n0\) 返回} "NaiveProxy certificate modes"
+expect_or_fail {请选择 \[0-3\]: } "NaiveProxy certificate prompt"
+empty_stays 3
+send_choice 0
+protocol_menu
+send_choice 0
+main_menu
+enter_protocol_menu 1
+send_choice 2
+advanced_name_port hysteria2
+expect_or_fail {证书来源:\r?\n\r?\n1\) 自签名证书（客户端需跳过证书校验）\r?\n2\) 使用已有 PEM 证书和私钥\r?\n3\) 自动申请 Let's Encrypt 证书[^\r\n]*\r?\n0\) 返回} "advanced certificate sources"
+expect_or_fail {请选择 \[0-3\]: } "advanced certificate source prompt"
+empty_stays 3
+send_choice 3
+certificate_domain_prompt
+send_choice 0
+protocol_menu
+send_choice 2
+advanced_name_port hysteria2
+expect_or_fail {请选择 \[0-3\]: } "advanced certificate source again"
+send_choice 0
+protocol_menu
+send_choice 0
+back_to_main 1
 # Fast Sudoku now proceeds directly to its normal parameters, without substitute confirmation.
 enter_protocol_menu 0
 send_choice 16
@@ -448,6 +524,22 @@ foreach advanced {0 1} {
     spawn $binary
     main_menu
     enter_protocol_menu $advanced
+    send -- "\004"
+    successful_exit
+}
+# Ctrl-D 在证书来源和证书域名处都正常退出，不添加节点。
+foreach depth {source domain} {
+    spawn $binary
+    main_menu
+    enter_protocol_menu 0
+    send_choice 2
+    expect_or_fail {请输入端口（默认：随机，输入 0 返回）：} "certificate EOF port"
+    send_choice 25464
+    fast_certificate_sources
+    if {$depth eq "domain"} {
+        send_choice 2
+        certificate_domain_prompt
+    }
     send -- "\004"
     successful_exit
 }

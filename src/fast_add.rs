@@ -1,4 +1,8 @@
-use std::{net::IpAddr, path::Path, time::Duration};
+use std::{
+    net::IpAddr,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use anyhow::{bail, Context, Result};
 use rand::Rng;
@@ -142,14 +146,41 @@ async fn attach_acme_certificate(
     Ok(())
 }
 
+/// 高级添加直接生成配置：同样先检查再签发（或复用），返回 bundle 路径；失败时什么都不改。
+pub(crate) async fn obtain_acme_bundle(
+    protocol: Protocol,
+    anytls_mode: AnyTlsMode,
+    port: u16,
+    server_name: &str,
+    server_address: &str,
+    options: crate::acme::AddOptions,
+) -> Result<PathBuf> {
+    check_acme_target(protocol, anytls_mode, false, port)?;
+    crate::acme::obtain_for_add(server_name, server_address, options).await
+}
+
 fn check_acme_request(request: &AddRequest, port: u16) -> Result<()> {
-    if !request.protocol.requires_certificate(request.anytls_mode) {
+    check_acme_target(
+        request.protocol,
+        request.anytls_mode,
+        request.certificate.is_some() || request.certificate_key.is_some(),
+        port,
+    )
+}
+
+fn check_acme_target(
+    protocol: Protocol,
+    anytls_mode: AnyTlsMode,
+    has_certificate: bool,
+    port: u16,
+) -> Result<()> {
+    if !protocol.requires_certificate(anytls_mode) {
         bail!("自动证书只适用于需要 TLS 证书的协议");
     }
-    if request.certificate.is_some() || request.certificate_key.is_some() {
+    if has_certificate {
         bail!("自动证书不能和 --cert/--key 一起使用");
     }
-    if port == crate::acme::HTTP01_PORT && request.protocol.required_sockets().0 {
+    if port == crate::acme::HTTP01_PORT && protocol.required_sockets().0 {
         bail!("自动证书需要 80 端口做验证，节点不能监听 TCP 80 端口，请换一个端口");
     }
     Ok(())

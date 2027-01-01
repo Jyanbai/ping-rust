@@ -771,6 +771,11 @@ jobs:
           }
           wait_for {输入端口} port-prompt
           send "$env(MENU_PORT)\r"
+          if {$env(PROTOCOL_NUMBER) in {2 8 9 10 11 14}} {
+            # 需要 TLS 证书的协议多问一步证书来源；选 1 自签名，结果和以前一样。
+            wait_for {证书来源} certificate-source
+            send "1\r"
+          }
           if {$env(PROTOCOL_NUMBER) in {1 12}} {
             # 菜单添加 Reality（1 VLESS-REALITY、12 Trojan-REALITY）会先选择 SNI 方式；
             # 显式选择 1；数字菜单回车不再默认选择。
