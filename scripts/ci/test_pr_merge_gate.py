@@ -766,16 +766,16 @@ class GateWorkflowTests(unittest.TestCase):
         self.assertEqual(self.decide(*self.run_of(sha='c' * 40), run_id=2)[0], group)
 
     def test_pull_request_target_trigger_is_removed(self):
-        """public 仓库默认不再放行 pull_request_target，这个入口每次都 startup_failure；靠 workflow_run 的 requested/in_progress。"""
+        """pull_request_target 入口每次都 startup_failure，已移除；新提交靠 workflow_run 的 requested/in_progress。"""
         on = self.section('\non:\n', '\npermissions:\n')
-        self.assertNotIn('pull_request_target', self.TEXT)
+        self.assertNotIn('pull_request_target:', on)
         self.assertNotIn('github.event.pull_request', self.TEXT)
         self.assertIn('    types: [requested, in_progress, completed]\n', on)
         self.assertIn('  schedule:\n', on)
         self.assertIn('  workflow_dispatch:\n', on)
         # 文档写明只有定时检查能发现的情况和手动触发方法。
         doc = (ROOT / 'docs/PR_MERGE_GATE.md').read_text(encoding='utf-8')
-        self.assertNotIn('pull_request_target', doc)
+        self.assertIn('### 只有定时检查或手动触发才会发现的情况', doc)
         self.assertIn('actions/workflows/pr-merge-gate.yml/dispatches', doc)
 
     def test_pull_request_shaped_event_is_not_a_separate_entry(self):

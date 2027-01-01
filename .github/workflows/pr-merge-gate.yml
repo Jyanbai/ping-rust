@@ -1,9 +1,9 @@
 name: PR Merge Gate
 
 # 此工作流只执行 main 的策略；绝不 checkout 或执行 PR 代码/产物。
+# 没有 pull_request_target：2026-12-05 起这个入口在本仓库每次都 startup_failure（工作流文件没改过），不放行它。
+# 新提交由必需 workflow 的 requested / in_progress 事件撤销旧结论并发 pending，completed 事件完整核对。
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review, edited]
   # Claude 审查会话把结论发成 PR 评论，发布、编辑或删除后马上重新核对。
   issue_comment:
     types: [created, edited, deleted]
@@ -37,13 +37,16 @@ permissions:
 
 # 同一个 PR 的核对串行，避免较旧的证据快照覆盖较新的结论。同一组里新的运行会取消排队中的那个，
 # 所以按 PR 分组，不同 PR 不会挤掉对方的核对；来自 fork 的 PR 在 workflow_run 里不带编号，按提交分组。
-# 不会运行 gate 的事件（不在 main 上的手动触发、push 触发的运行、与审查结论无关的评论）各自成组（run_id），
-# 条件与下面 gate 的 if 一致。定时和不带编号的手动触发检查全部 PR，单独一组；写回通过前都会再读一次证据。
+# 不会运行 gate 的事件（不在 main 上的手动触发、push 触发的运行、PR 已换了 head 的旧提交运行、与审查结论无关的评论）
+# 各自成组（run_id），条件与下面 gate 的 if 一致。旧提交的运行还带着 PR 编号，进了这个 PR 的组会挤掉新提交排队中的核对；
+# fork 的 PR 在事件里没有 pull_requests，不算对不上。定时和不带编号的手动触发检查全部 PR，单独一组；写回通过前都会再读一次证据。
 concurrency:
   group: >-
     pr-merge-gate-${{
     github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.run_id ||
     github.event_name == 'workflow_run' && github.event.workflow_run.event != 'pull_request' && github.run_id ||
+    github.event_name == 'workflow_run' && github.event.workflow_run.pull_requests[0].head.sha &&
+    github.event.workflow_run.pull_requests[0].head.sha != github.event.workflow_run.head_sha && github.run_id ||
     github.event_name == 'issue_comment' && !(
     github.event.issue.pull_request &&
     github.event.comment.author_association == 'OWNER' &&
@@ -53,16 +56,17 @@ concurrency:
     github.event.workflow_run.pull_requests[0].number ||
     github.event.workflow_run.head_sha ||
     github.event.issue.number ||
-    github.event.pull_request.number ||
     inputs.pr || 'all' }}
   cancel-in-progress: false
 
 jobs:
   gate:
-    # 运行只处理 PR 触发的，评论只处理所有者在 PR 下发布、带审查标记的；评论内容只用于判断，不传给脚本。
+    # 运行只处理 PR 触发、而且是 PR 当前 head 的，评论只处理所有者在 PR 下发布、带审查标记的；评论内容只用于判断，不传给脚本。
     if: >-
       (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') &&
       (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request') &&
+      (github.event_name != 'workflow_run' || !github.event.workflow_run.pull_requests[0].head.sha ||
+        github.event.workflow_run.pull_requests[0].head.sha == github.event.workflow_run.head_sha) &&
       (github.event_name != 'issue_comment' || (
         github.event.issue.pull_request &&
         github.event.comment.author_association == 'OWNER' &&

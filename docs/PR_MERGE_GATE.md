@@ -51,21 +51,53 @@ direct fallback）和失败诊断不列为必需；相应验收在 Ubuntu 24 / D
 
 ## 触发及安全边界
 
-PR 事件、必需 workflow 的 completed、审查结论评论的发布 / 编辑 / 删除、定时兜底检查以及
+必需 workflow 的 requested / in_progress / completed、审查结论评论的发布 / 编辑 / 删除、定时兜底检查以及
 main 上手动触发会重新计算。兜底检查设为每 15 分钟，但 GitHub 会推迟或跳过高频定时任务，实际常常隔几小时才运行，不能指望它。
 评论只处理所有者在 PR 下发布、带审查标记的。
+
+门禁不用 `pull_request_target`。2026-12-05 起这个入口在本仓库每次都是 startup_failure（工作流文件在这之前没有改过），
+而且不要为了它去改仓库设置放行。PR 上每次推送都会触发必需 workflow，它们的 requested / in_progress 事件
+对关联 PR 轻量发布 pending，重新运行开始后撤销旧绿灯；新提交因 SHA 不同天然没有旧状态可用。
+completed 事件做完整核对。
+
 workflow_run 事件只处理关联的当前 PR，忽略 push 和旧 head，避免每个事件全仓扫描。
-requested/in_progress 只对关联 PR 轻量发布 pending，重新运行开始后撤销旧绿灯；新提交因 SHA 不同天然没有
-旧状态可用。GitHub 事件和定时调度可能延迟，运行重试期间应等待新一轮门禁完成。
-同一个 PR 的核对串行，不取消中途运行；排队中的核对只会被这个 PR 更新的事件取代。不同 PR 各自排队，
+推送新提交后，旧提交的运行事件里仍带着 PR 编号，但 PR 的 head 已经换了：这种事件单独成组，也不运行，
+不会挤掉新提交排队中的核对。来自 fork 的 PR 在事件里没有 pull_requests，按提交分组，照常核对。
+同一个 PR 的核对串行，不取消中途运行；排队中的核对只会被这个 PR 当前 head 更新的事件取代。不同 PR 各自排队，
 push 触发的运行和其他评论不运行，也不占用任何 PR 的队列。
-门禁读取失败，或者审查结论发布后状态没有更新，应查看门禁日志并在 main 上手动触发一次，不无限重试测试。
+GitHub 事件和定时调度可能延迟，运行重试期间应等待新一轮门禁完成。
+
+### 只有定时检查或手动触发才会发现的情况
+
+下面这些变化不会触发任何必需 workflow，也不是审查结论评论，门禁要等定时检查（常常隔几小时）或手动触发才重新计算：
+
+- 改了 PR 的 base 分支（retarget）。原来由 `pull_request_target` 的 edited 事件重新核对。
+- main 前进了，但 PR 分支没有新提交。这种情况靠 Ruleset 的 Require branches to be up to date 拦住。
+- 上一次核对本身读取失败，或者审查结论发布后状态没有更新。
+
+要马上重新核对时，在 main 上手动触发，`<编号>` 换成 PR 编号（留空检查所有打开的 main PR）：
+
+```bash
+gh api -X POST repos/Jyanbai/ping-rust/actions/workflows/pr-merge-gate.yml/dispatches -f ref=main -f 'inputs[pr]=<编号>'
+```
+
+门禁读取失败时先看门禁日志再手动触发一次，不无限重试测试。
+
+### 状态
+
+- **success**：当前 head 所有必需检查和独立审查都实际成功。
+- **pending**：还没有任何失败，只是有必需检查仍在排队或运行，其余条件（独立审查结论等）都已满足。
+  这时不发 failure，免得每个检查跑完都叫醒订阅这个 PR 的会话。
+- **failure**：有必需检查失败、取消、超时、跳过或缺失，审查有 P0/P1，缺少当前 head 的审查结论，
+  或其他任何条件未满足。即使同时还有检查在跑，也发 failure。
+
+pending 和 failure 都不能用于合并，通过标准没有变。
 
 带 statuses:write 的发布 job 只 checkout main 的策略，不运行 PR 源码、脚本或产物，
 不读取 secrets，不授予 contents:write、actions:write 或合并权限。外部输入仅从环境
 变量和事件文件读取，API 请求有超时及分页上限。PR 中的回归 job 仅 contents:read。
 门禁 workflow 自身成功仅表示完成判定，最终结果见 PR head 的 `PR Merge Gate` status
-及运行 Summary；判定不满足会发布 failure。
+及运行 Summary；判定不满足会发布 failure，只是还有检查在跑时发布 pending。
 
 ## Rulesets 配置与首次上线
 

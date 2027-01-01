@@ -25,8 +25,23 @@ VERDICT = re.compile(r"^<!-- codex-review-verdict sha=([0-9a-f]{40}) base=([0-9a
 REVIEW_WORKFLOW = ".github/workflows/codex-code-review.yml"
 
 
+# 还没有结论的运行状态。只剩这类未满足项时发 pending，不发 failure。
+RUNNING_STATES = {"requested", "queued", "waiting", "pending", "in_progress"}
+
+
+class Waiting(str):
+    """必需运行还在排队或运行。仍是未满足项，只决定发 pending 还是 failure。"""
+
+
 def succeeded(item):
     return item.get("status") == "completed" and item.get("conclusion") == "success"
+
+
+def final_state(errors):
+    """没有未满足项才是 success；只剩还在排队或运行的必需运行时是 pending；其他一律 failure。"""
+    if not errors:
+        return "success"
+    return "pending" if all(isinstance(e, Waiting) for e in errors) else "failure"
 
 
 def step_aliases(step):
@@ -69,6 +84,9 @@ def evaluate(sha, policy, runs, jobs):
             errors.append(f"缺失当前 head 的 PR 运行：{workflow}")
             continue
         run = max(candidates, key=lambda r: (r["id"], r.get("run_attempt", 1)))
+        if run.get("status") in RUNNING_STATES:
+            errors.append(Waiting(f"必需运行仍在排队或运行：{workflow} ({run['id']})"))
+            continue
         if not succeeded(run):
             errors.append(f"最新运行未成功：{workflow} ({run['id']})")
             continue
@@ -348,14 +366,16 @@ def inspect_pr(api, number, policy, publish=True):
                     peer_errors = inspect_pr(api, peer['number'], policy, publish=False)
                     if peer_errors:
                         errors.append(f"共享当前 SHA 的 PR #{peer['number']} 尚未满足门禁")
-        state = "failure" if errors else "success"
+        state = final_state(errors)
         print(json.dumps({"pr": number, "sha": sha, "base": base, "state": state, "errors": errors}, ensure_ascii=False))
         if os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
                 summary.write(f"\n## PR #{number}: {state}\n\nhead `{sha}` / base `{base}`\n\n")
                 summary.writelines(f"- {error}\n" for error in errors)
         if publish:
-            api.status(sha, state, f"{len(errors)} 项未满足；查看门禁日志" if errors else "当前 head 所有必需检查及独立审查实际成功")
+            api.status(sha, state, {"success": "当前 head 所有必需检查及独立审查实际成功",
+                                    "pending": "必需检查仍在排队或运行，其余条件已满足，等待最终结果"}.get(
+                                        state, f"{len(errors)} 项未满足；查看门禁日志"))
         return errors
     except Exception:
         if publish:
@@ -386,8 +406,6 @@ def event_targets(api, event, resolve=True):
 def process_event(api, event, policy):
     known_heads = {}
     number = os.environ.get("PR_NUMBER", "")
-    if not number and "pull_request" in event:
-        number = str(event["pull_request"]["number"])
     targets, expected_sha = event_targets(api, event)
     if targets is not None:
         numbers = targets
@@ -424,8 +442,7 @@ def run_event(api, event, policy):
     except Exception:
         # 目标 API 失败也不能保留事件中已知 head 的旧绿灯。
         _, sha = event_targets(None, event, resolve=False)
-        sha = sha or event.get('pull_request', {}).get('head', {}).get('sha', '')
-        if re.fullmatch(r'[0-9a-f]{40}', sha) and os.environ.get('DRY_RUN') != 'true':
+        if sha and re.fullmatch(r'[0-9a-f]{40}', sha) and os.environ.get('DRY_RUN') != 'true':
             api.status(sha, 'failure', '事件目标或证据读取失败，无法确认当前门禁')
         raise
 
