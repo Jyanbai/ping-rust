@@ -489,10 +489,10 @@ pub(super) fn print_details(
                     ui::heading("二维码:");
                     println!("{code}");
                 }
-                Err(notice) => ui::note(notice),
+                Err(notice) => ui::note(&notice),
             }
             if let Some(field) = pin {
-                ui::note(format!(
+                ui::note(&format!(
                     "提示: 链接已带证书指纹 ({field})，客户端不要开启“跳过证书验证”"
                 ));
             }
