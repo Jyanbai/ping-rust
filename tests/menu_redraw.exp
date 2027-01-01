@@ -303,6 +303,6 @@ if {[lrange [wait] 2 3] ne {0 0}} { fail "终端进程未正常退出" }
 
 set piped [exec -- $binary << "8\n1\n1\n0\n0\n0\n0\n" 2>@1]
 if {[string first "\x1b" $piped] >= 0} { fail "管道输出含控制字符" }
-if {[regexp -all -- $nodes $piped] != 2 || ![regexp {已退出} $piped]} {
+if {[regexp -all -- $chain $piped] != 2 || ![regexp {已退出} $piped]} {
     fail "管道输入未完整走过取消流程"
 }

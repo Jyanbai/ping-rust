@@ -661,7 +661,13 @@ fn assert_menu_test_peer(
 ) -> TestResult {
     harness.origin()?.clear_peer()?;
     if should_succeed {
-        run_menu(expect_script, ping_rust, "test", &["namespace-one"], Some(url))?;
+        run_menu(
+            expect_script,
+            ping_rust,
+            "test",
+            &["namespace-one"],
+            Some(url),
+        )?;
     } else {
         run_menu_expect_failure(expect_script, ping_rust, "test", &["namespace-one"], url)?;
     }
@@ -1740,7 +1746,10 @@ fn run_acceptance(harness: &mut Harness) -> TestResult {
     let overwritten = &updated_rules[2];
     assert_eq!(overwritten["id"], customized_rules[1]["id"]);
     assert_eq!(overwritten["name"], "预设：Netflix");
-    assert_eq!(overwritten["masks"], serde_json::to_value(&netflix.domains)?);
+    assert_eq!(
+        overwritten["masks"],
+        serde_json::to_value(&netflix.domains)?
+    );
     assert_eq!(overwritten["enabled"], true);
     let namespace_two = chain["nodes"]
         .as_array()

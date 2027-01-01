@@ -60,11 +60,8 @@ const ADVANCED_ITEMS: &[(usize, &str)] = &[
 
 const MULTI_HOP_ITEMS: &[(usize, &str)] = &[(1, "新建多跳"), (2, "删除多跳"), (0, "返回")];
 
-const GROUP_NODE_ITEMS: &[(usize, &str)] = &[
-    (1, "使用所有节点 (推荐)"),
-    (2, "手动选择节点"),
-    (0, "返回"),
-];
+const GROUP_NODE_ITEMS: &[(usize, &str)] =
+    &[(1, "使用所有节点 (推荐)"), (2, "手动选择节点"), (0, "返回")];
 
 fn load() -> Result<ChainProxyState> {
     Ok(config::load_state()?.chain_proxy)
@@ -187,7 +184,7 @@ fn print_routing_status(state: &ChainProxyState) {
     for route in &routes {
         println!("{} {}", "●".green(), route.line());
     }
-    if !state.enabled && !routes.is_empty() {
+    if !state.enabled && plan::has_routing(state) {
         println!(
             "{} 分流已停用，以上规则暂不生效；添加规则时可重新启用",
             "○".yellow()
@@ -241,7 +238,9 @@ fn print_chain_status(state: &ChainProxyState) {
 fn split_address(address: &str) -> (String, String) {
     match address.rsplit_once(':') {
         Some((host, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => (
-            host.trim_start_matches('[').trim_end_matches(']').to_owned(),
+            host.trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_owned(),
             port.to_owned(),
         ),
         _ => (address.to_owned(), String::new()),
@@ -289,7 +288,8 @@ async fn add_node() -> Result<()> {
             parsed.protocol_name()
         );
     }
-    if from_file && !notices.is_empty() && !input::confirm("确认按上面的说明导入？", true)? {
+    if from_file && !notices.is_empty() && !input::confirm("确认按上面的说明导入？", true)?
+    {
         println!("已取消");
         return Ok(());
     }
@@ -608,7 +608,7 @@ async fn show_config() -> Result<()> {
     let routes = plan::routes(&state, 30);
     println!(
         "分流: {}",
-        if routes.is_empty() {
+        if !plan::has_routing(&state) {
             "未配置"
         } else if state.enabled {
             "已启用"
@@ -626,11 +626,7 @@ async fn show_config() -> Result<()> {
             if let Some(rule) = state.rules.iter().find(|rule| rule.id == id) {
                 let shown = rule.masks.iter().take(5).cloned().collect::<Vec<_>>();
                 if rule.masks.len() > shown.len() {
-                    println!(
-                        "     匹配: {} 等 {} 个",
-                        shown.join(", "),
-                        rule.masks.len()
-                    );
+                    println!("     匹配: {} 等 {} 个", shown.join(", "), rule.masks.len());
                 } else {
                     println!("     匹配: {}", shown.join(", "));
                 }
@@ -726,9 +722,7 @@ async fn create_group() -> Result<()> {
         return Ok(());
     }
     println!("{}", format!("找到 {} 个节点", state.nodes.len()).green());
-    println!(
-        "\n策略: 轮询（按顺序轮流使用组内节点；不检测节点是否可用，不可用的节点也会被轮到）"
-    );
+    println!("\n策略: 轮询（按顺序轮流使用组内节点；不检测节点是否可用，不可用的节点也会被轮到）");
     println!("\n选择节点:");
     let members = match choose(GROUP_NODE_ITEMS, &[])? {
         0 => return Err(input::back()),
@@ -903,7 +897,10 @@ fn pick_one_or_all(count: usize) -> Result<Pick> {
 /// 删除前说明会连带删除哪些规则、这些流量之后走哪里；只有规则受影响时才需要确认。
 async fn remove(label: &str, removal: plan::Removal) -> Result<()> {
     if !removal.removed_routes.is_empty() {
-        println!("\n{} {label} 正在被分流规则使用，删除后：", "注意：".yellow());
+        println!(
+            "\n{} {label} 正在被分流规则使用，删除后：",
+            "注意：".yellow()
+        );
         for route in &removal.removed_routes {
             println!("  • 删除规则 {route}");
         }
@@ -1243,7 +1240,10 @@ mod tests {
             parse_rule_choice("2", 6),
             Some(RuleChoice::Preset(1))
         ));
-        assert!(matches!(parse_rule_choice("c", 6), Some(RuleChoice::Custom)));
+        assert!(matches!(
+            parse_rule_choice("c", 6),
+            Some(RuleChoice::Custom)
+        ));
         assert!(matches!(
             parse_rule_choice("A", 6),
             Some(RuleChoice::AllTraffic)
@@ -1268,7 +1268,10 @@ mod tests {
     fn node_input_accepts_links_and_wireguard_paths() {
         assert!(parse_node_input("socks5://203.0.113.2:1080#s").is_ok());
         let error = parse_node_input("not a link").unwrap_err().to_string();
-        assert!(error.contains("分享链接") && error.contains(".conf"), "{error}");
+        assert!(
+            error.contains("分享链接") && error.contains(".conf"),
+            "{error}"
+        );
         let error = format!(
             "{:#}",
             parse_node_input("/nonexistent/ping-rust-wg.conf").unwrap_err()

@@ -456,7 +456,13 @@ mod tests {
         };
         let mut output = Vec::new();
         assert_eq!(
-            read_choice(&mut Cursor::new("x\n  c \n"), &mut output, "请选择: ", parse).unwrap(),
+            read_choice(
+                &mut Cursor::new("x\n  c \n"),
+                &mut output,
+                "请选择: ",
+                parse
+            )
+            .unwrap(),
             "custom"
         );
         let output = String::from_utf8(output).unwrap();
@@ -477,9 +483,11 @@ mod tests {
         // 空行不算无效输入，也不提示；输入结束返回 EOF。
         let strict = |value: &str| (value == "all").then_some(());
         let mut output = Vec::new();
-        assert!(read_choice(&mut Cursor::new("\n"), &mut output, "> ", strict)
-            .unwrap_err()
-            .is::<MenuEof>());
+        assert!(
+            read_choice(&mut Cursor::new("\n"), &mut output, "> ", strict)
+                .unwrap_err()
+                .is::<MenuEof>()
+        );
         assert!(!String::from_utf8(output).unwrap().contains("无效序号"));
     }
 

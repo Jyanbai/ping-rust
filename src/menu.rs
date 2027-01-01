@@ -472,7 +472,9 @@ pub async fn run() -> Result<()> {
                         "  prs sni check [域名...]  检测 SNI（省略域名使用默认名单和现有节点）"
                     );
                     println!("  prs sni scan  扫描 SNI");
-                    println!("分流管理：prs → 8) 分流管理（链式代理节点、负载均衡组、分流规则和测试）");
+                    println!(
+                        "分流管理：prs → 8) 分流管理（链式代理节点、负载均衡组、分流规则和测试）"
+                    );
                     println!("高级帮助：ping-rust --help");
                     Ok(MenuControl::Continue)
                 }

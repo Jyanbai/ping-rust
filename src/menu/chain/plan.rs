@@ -130,7 +130,9 @@ fn shorten(text: &str, width: usize) -> String {
     if text.chars().count() > width {
         format!(
             "{}...",
-            text.chars().take(width.saturating_sub(3)).collect::<String>()
+            text.chars()
+                .take(width.saturating_sub(3))
+                .collect::<String>()
         )
     } else {
         text.to_owned()
@@ -249,11 +251,7 @@ pub(super) fn exit_options(state: &ChainProxyState) -> Vec<(Exit, String)> {
     options.extend(state.pools.iter().map(|pool| {
         (
             Exit::Group(pool.id),
-            format!(
-                "{} (负载均衡: 轮询, {}节点)",
-                pool.name,
-                pool.members.len()
-            ),
+            format!("{} (负载均衡: 轮询, {}节点)", pool.name, pool.members.len()),
         )
     }));
     options.extend(state.nodes.iter().map(|node| {
@@ -387,15 +385,19 @@ pub(super) fn exit_supports_udp(state: &ChainProxyState, exit: Exit) -> bool {
             .iter()
             .find(|node| node.id == id)
             .is_some_and(ChainNode::supports_udp_over_tcp),
-        Exit::Group(id) => state.pools.iter().find(|pool| pool.id == id).is_some_and(|pool| {
-            pool.members.iter().all(|member| {
-                state
-                    .nodes
-                    .iter()
-                    .find(|node| node.id == *member)
-                    .is_some_and(ChainNode::supports_udp_over_tcp)
-            })
-        }),
+        Exit::Group(id) => state
+            .pools
+            .iter()
+            .find(|pool| pool.id == id)
+            .is_some_and(|pool| {
+                pool.members.iter().all(|member| {
+                    state
+                        .nodes
+                        .iter()
+                        .find(|node| node.id == *member)
+                        .is_some_and(ChainNode::supports_udp_over_tcp)
+                })
+            }),
         Exit::Chain(id) => state.supports_udp_target(&RouteTarget::Chain(id)),
     }
 }
@@ -800,7 +802,10 @@ mod tests {
         let state = applied(&state, add_rule_changes(&state, &preset("YouTube"), jp));
         let custom = RuleType::Custom(vec!["example.com".to_owned()]);
         let state = applied(&state, add_rule_changes(&state, &custom, hk));
-        let state = applied(&state, add_rule_changes(&state, &preset("TikTok"), Exit::Direct));
+        let state = applied(
+            &state,
+            add_rule_changes(&state, &preset("TikTok"), Exit::Direct),
+        );
         let state = applied(&state, add_rule_changes(&state, &RuleType::AllTraffic, jp));
         let titles = |state: &ChainProxyState| {
             routes(state, 20)
@@ -903,9 +908,15 @@ mod tests {
             ]))
             .unwrap();
         let group = Exit::Group(state.pools[0].id);
-        let state = applied(&state, add_rule_changes(&state, &preset("Netflix"), Exit::Node(hk)));
+        let state = applied(
+            &state,
+            add_rule_changes(&state, &preset("Netflix"), Exit::Node(hk)),
+        );
         let state = applied(&state, add_rule_changes(&state, &preset("YouTube"), group));
-        let state = applied(&state, add_rule_changes(&state, &RuleType::AllTraffic, Exit::Node(jp)));
+        let state = applied(
+            &state,
+            add_rule_changes(&state, &RuleType::AllTraffic, Exit::Node(jp)),
+        );
 
         let plan = removal(&state, &[hk], &[], &[]);
         assert_eq!(plan.removed_routes, ["Netflix → 链路→hk"]);
@@ -955,7 +966,10 @@ mod tests {
         state.active_node = Some(hk);
         state.migrate_legacy().unwrap();
         let state = applied(&state, vec![ChainProxyChange::SetEnabled(true)]);
-        let state = applied(&state, add_rule_changes(&state, &preset("Netflix"), Exit::Node(jp)));
+        let state = applied(
+            &state,
+            add_rule_changes(&state, &preset("Netflix"), Exit::Node(jp)),
+        );
         let plan = removal(&state, &[hk], &[], &[]);
         assert_eq!(plan.removed_routes, ["所有流量 → 链路→hk"]);
         let next = applied(&state, plan.changes);
@@ -979,7 +993,10 @@ mod tests {
         assert_eq!(next.chains[0].hops, vec![ChainHop::Pool(pool.id)]);
         assert_eq!(exit_label(&next, &next.default_route), "负载→轮询组");
         assert_eq!(probes(&next, &next.default_route), [Probe::Group(pool.id)]);
-        assert_eq!(proxy_uses(&next), [("轮询组".to_owned(), "所有流量".to_owned())]);
+        assert_eq!(
+            proxy_uses(&next),
+            [("轮询组".to_owned(), "所有流量".to_owned())]
+        );
 
         // 删除组：用它的分流一起删除，组成员节点保留。
         let plan = removal(&next, &[], &[pool.id], &[]);
@@ -1065,9 +1082,7 @@ mod tests {
         );
         assert_eq!(lines.last().unwrap(), "jp → hk (多跳)");
         for line in lines {
-            for term in [
-                "DIRECT", "BLOCK", "Chain", "Pool", "hop", "mask", "Legacy",
-            ] {
+            for term in ["DIRECT", "BLOCK", "Chain", "Pool", "hop", "mask", "Legacy"] {
                 assert!(!line.contains(term), "{line}");
             }
         }
@@ -1100,7 +1115,9 @@ mod tests {
         );
         let replacement = node("socks5://203.0.113.8:10008#HK");
         let change = add_node_change(&state, replacement);
-        assert!(matches!(&change, ChainProxyChange::ReplaceNode(node) if node.id == state.nodes[0].id));
+        assert!(
+            matches!(&change, ChainProxyChange::ReplaceNode(node) if node.id == state.nodes[0].id)
+        );
         let next = applied(&state, vec![change]);
         assert_eq!(next.nodes[0].address(), "203.0.113.8:10008");
         assert_eq!(routes(&next, 20)[0].line(), "Netflix → 链路→HK");

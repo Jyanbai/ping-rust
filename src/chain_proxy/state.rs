@@ -1181,6 +1181,7 @@ mod tests {
             .contains("名称已存在"));
         let mut unknown = replacement;
         unknown.id = Uuid::new_v4();
+        unknown.name = "unknown".to_owned();
         assert!(state
             .apply(ChainProxyChange::ReplaceNode(unknown))
             .unwrap_err()
