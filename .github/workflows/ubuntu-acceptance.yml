@@ -1701,7 +1701,7 @@ jobs:
           test ! -e /etc/systemd/system/shoes.service
 
   # #159：XHTTP 有界压力回归（VLESS-XHTTP-REALITY，shoes v0.4.0，Xray v26.6.27）。
-  # 门槛冻结在 scripts/ci/xhttp_stress.py 的 FROZEN（来源 run 46237689902 的 5 路校准）；
+  # 门槛冻结在 scripts/ci/xhttp_stress.py 的 FROZEN（v0.4.0 来源 run 53095445235 的 5 路校准）；
   # 改负载、客户端或 shoes 版本时，用 --calibrate 重新采集至少 5 路独立基线后再更新。
   xhttp-stress:
     name: XHTTP bounded stress regression

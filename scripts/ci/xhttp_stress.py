@@ -50,9 +50,15 @@ class Thresholds:
 # 余量规则：success 取最小值减 100bp（允许约 4 个请求失败）；p95 取最大值约 6.7 倍并向上取整到 100 ms
 # （吸收共享 runner 抖动，仍能发现数量级恶化）；RSS 取最大值 4 倍向上取整到 16 MiB；FD 取最大值 +4。
 # 负载档位、客户端或 shoes 版本变化时必须重新校准；v0.3.7 不借用本组门槛。
+# v0.4.0 冻结于 2027-01-01，来源 run 53095445235（head 1d62de1，5 个独立 ubuntu-24.04 作业，shoes v0.4.0，Xray v26.6.27）：
+#   success_bp 5/5 = 10000（384/384，三波均 128）；p95_ms 9, 9, 9, 10, 12；
+#   rss_delta_kib 2988, 3512, 3588, 3716, 3716；fd_delta 0, 0, 0, 0, 0。按上面的余量规则得到与 v0.3.8 相同的门槛。
 SHOES_VERSIONS = ("v0.3.7", "v0.3.8", "v0.4.0")
 DEFAULT_SHOES_VERSION = "v0.4.0"
-FROZEN = {"v0.3.8": Thresholds(success_bp=9900, p95_ms=100, rss_delta_kib=16384, fd_delta=4)}
+FROZEN = {
+    "v0.3.8": Thresholds(success_bp=9900, p95_ms=100, rss_delta_kib=16384, fd_delta=4),
+    "v0.4.0": Thresholds(success_bp=9900, p95_ms=100, rss_delta_kib=16384, fd_delta=4),
+}
 
 REASONS = frozenset(("arguments calibration_required dependencies prepare binary_mismatch isolation generation "
                      "limits_config dry_run startup client_exited probe probe-shoes-listen probe-xray-socks "
