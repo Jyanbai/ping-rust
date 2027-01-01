@@ -53,9 +53,13 @@ def run(*args, check=True, env=None, timeout=240):
         env=merged,
         timeout=timeout,
     )
+    # 输出只含测试域名和回环地址；分享链接里的测试凭据随 runner 销毁。
+    print(f"$ ping-rust {' '.join(args)} -> {result.returncode}")
+    if result.stdout.strip():
+        print(result.stdout.rstrip())
+    if result.stderr.strip():
+        print(result.stderr.rstrip())
     if check and result.returncode != 0:
-        print(result.stdout)
-        print(result.stderr, file=sys.stderr)
         raise AssertionError(f"ping-rust {' '.join(args)} failed with {result.returncode}")
     return result
 
@@ -329,8 +333,22 @@ def verify_forced_renewal(root):
     old.close()
     assert main_pid() == pid, "renewal restarted shoes"
 
+    for domain in (DOMAIN_A, DOMAIN_B):
+        print(domain, json.dumps(meta(domain)))
+        print(sh("openssl", "x509", "-noout", "-subject", "-issuer", "-dates",
+                 "-in", str(ACME_DIR / domain / "bundle.pem")).stdout)
+    run("acme", "status")
+
     section("systemd timer service runs renew successfully")
-    sh("systemctl", "start", "ping-rust-acme.service")
+    # 定时器服务没有测试 CA 的环境变量；用 drop-in 指向 Pebble，正式单元不变。
+    dropin = Path("/etc/systemd/system/ping-rust-acme.service.d/pebble.conf")
+    dropin.parent.mkdir(parents=True, exist_ok=True)
+    dropin.write_text("[Service]\n" + "".join(
+        f"Environment={key}={value}\n" for key, value in ACME_ENV.items()))
+    sh("systemctl", "daemon-reload")
+    result = sh("systemctl", "start", "ping-rust-acme.service", check=False)
+    print(sh("journalctl", "-u", "ping-rust-acme.service", "--no-pager", "-n", "30").stdout)
+    assert result.returncode == 0, result.stderr
     result = sh("systemctl", "show", "-p", "Result", "--value", "ping-rust-acme.service")
     assert result.stdout.strip() == "success", result.stdout
     assert main_pid() == pid
@@ -386,6 +404,10 @@ def verify_restore_and_delete():
     sh("systemctl", "disable", "--now", "ping-rust-acme.timer")
     TIMER.unlink()
     SERVICE.unlink()
+    dropin = Path("/etc/systemd/system/ping-rust-acme.service.d")
+    for path in dropin.glob("*"):
+        path.unlink()
+    dropin.rmdir()
     sh("systemctl", "daemon-reload")
     run("restore", str(archive))
     assert TIMER.is_file() and SERVICE.is_file()
