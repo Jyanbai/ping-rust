@@ -24,7 +24,7 @@ mod state;
 #[allow(unused_imports)]
 pub use state::{
     ChainDefinition, ChainHop, ChainPool, ChainProxyChange, ChainProxyState, RouteTarget,
-    RoutingRule,
+    RoutingRule, RuleRank, CUSTOM_RULE_PREFIX,
 };
 
 const DEFAULT_PROXY_PROBE_URL: &str = "https://www.gstatic.com/generate_204";

@@ -10,13 +10,12 @@ use uuid::Uuid;
 
 use crate::chain_proxy::{
     routing_presets::routing_presets, ChainDefinition, ChainHop, ChainNode, ChainPool,
-    ChainProxyChange, ChainProxyState, RouteTarget, RoutingRule,
+    ChainProxyChange, ChainProxyState, RouteTarget, RoutingRule, RuleRank,
+    CUSTOM_RULE_PREFIX as CUSTOM_PREFIX,
 };
 
 /// 预设规则的名称前缀；旧菜单也用这个名字，覆盖同类规则时按它查找。
-pub(super) const PRESET_PREFIX: &str = "预设：";
-/// 分流管理菜单添加的自定义域名规则的名称前缀。
-pub(super) const CUSTOM_PREFIX: &str = "自定义：";
+const PRESET_PREFIX: &str = "预设：";
 /// 名称上限与 `validate_node_name` 一致（字节数）。
 const NAME_LIMIT: usize = 64;
 
@@ -440,7 +439,8 @@ pub(super) fn reactivated_routes(state: &ChainProxyState, rule_type: &RuleType) 
 }
 
 /// 添加（或覆盖）一条规则。顺序照原版：直连规则 > 自定义规则 > 预设规则 > 所有流量，
-/// 新规则插在同级规则的最前面，已有规则的相对顺序不变。没有单独的启用开关：加了规则就启用分流。
+/// 新规则插在同级规则的最前面，已有规则的相对顺序不变（位置在提交时按最新 state 计算）。
+/// 没有单独的启用开关：加了规则就启用分流。
 pub(super) fn add_rule_changes(
     state: &ChainProxyState,
     rule_type: &RuleType,
@@ -452,64 +452,42 @@ pub(super) fn add_rule_changes(
         RuleType::AllTraffic => changes.push(ChainProxyChange::SetDefault(target)),
         RuleType::Preset(index) => {
             let presets = routing_presets();
-            let preset = &presets[*index];
-            let name = preset_rule_name(*index);
-            let mut rules = state.rules.clone();
-            let id = rules
-                .iter()
-                .find(|rule| rule.name.eq_ignore_ascii_case(&name))
-                .map_or_else(Uuid::new_v4, |rule| rule.id);
-            rules.retain(|rule| !rule.name.eq_ignore_ascii_case(&name));
-            let position = if direct {
-                0
-            } else {
-                rules
-                    .iter()
-                    .take_while(|rule| rule.target == RouteTarget::Direct || is_custom(rule))
-                    .count()
-            };
-            rules.insert(
-                position,
-                RoutingRule {
-                    id,
-                    name,
+            changes.push(ChainProxyChange::InsertRule {
+                rule: RoutingRule {
+                    id: Uuid::new_v4(),
+                    name: preset_rule_name(*index),
                     enabled: true,
-                    masks: preset
+                    masks: presets[*index]
                         .domains
                         .iter()
                         .map(|domain| (*domain).to_owned())
                         .collect(),
                     target,
                 },
-            );
-            changes.push(ChainProxyChange::SetRules(rules));
-        }
-        RuleType::Custom(masks) => {
-            let name = unique_name(
-                state.rules.iter().map(|rule| rule.name.as_str()),
-                &format!("{CUSTOM_PREFIX}{}", masks.join(",")),
-            );
-            let mut rules = state.rules.clone();
-            let position = if direct {
-                0
-            } else {
-                rules
-                    .iter()
-                    .take_while(|rule| rule.target == RouteTarget::Direct)
-                    .count()
-            };
-            rules.insert(
-                position,
-                RoutingRule {
-                    id: Uuid::new_v4(),
-                    name,
-                    enabled: true,
-                    masks: masks.clone(),
-                    target,
+                rank: if direct {
+                    RuleRank::Direct
+                } else {
+                    RuleRank::Preset
                 },
-            );
-            changes.push(ChainProxyChange::SetRules(rules));
+            });
         }
+        RuleType::Custom(masks) => changes.push(ChainProxyChange::InsertRule {
+            rule: RoutingRule {
+                id: Uuid::new_v4(),
+                name: unique_name(
+                    state.rules.iter().map(|rule| rule.name.as_str()),
+                    &format!("{CUSTOM_PREFIX}{}", masks.join(",")),
+                ),
+                enabled: true,
+                masks: masks.clone(),
+                target,
+            },
+            rank: if direct {
+                RuleRank::Direct
+            } else {
+                RuleRank::Custom
+            },
+        }),
     }
     if !state.enabled {
         changes.push(ChainProxyChange::SetEnabled(true));
@@ -634,18 +612,27 @@ pub(super) fn removal(
         }
     };
     let mut removed_routes = Vec::new();
-    let mut rules = Vec::new();
+    let mut rule_changes = Vec::new();
+    let mut rules_left = 0;
     for rule in &state.rules {
         match reduce(&rule.target) {
-            Some(target) => rules.push(RoutingRule {
-                target,
-                ..rule.clone()
-            }),
-            None => removed_routes.push(format!(
-                "{} → {}",
-                rule_title(rule, 30),
-                exit_label(state, &rule.target)
-            )),
+            Some(target) => {
+                rules_left += 1;
+                if target != rule.target {
+                    rule_changes.push(ChainProxyChange::UpdateRule(RoutingRule {
+                        target,
+                        ..rule.clone()
+                    }));
+                }
+            }
+            None => {
+                removed_routes.push(format!(
+                    "{} → {}",
+                    rule_title(rule, 30),
+                    exit_label(state, &rule.target)
+                ));
+                rule_changes.push(ChainProxyChange::DeleteRule(rule.id));
+            }
         }
     }
     let default = match reduce(&state.default_route) {
@@ -663,9 +650,7 @@ pub(super) fn removal(
         .into_iter()
         .map(ChainProxyChange::UpdatePool)
         .collect::<Vec<_>>();
-    if rules != state.rules {
-        changes.push(ChainProxyChange::SetRules(rules.clone()));
-    }
+    changes.extend(rule_changes);
     if default != state.default_route {
         changes.push(ChainProxyChange::SetDefault(default.clone()));
     }
@@ -691,7 +676,7 @@ pub(super) fn removal(
             .map(|node| ChainProxyChange::Delete(node.id)),
     );
     // 删除旧版“当前出口”节点时 Delete 会顺带停用；这里按剩下的分流重新决定是否启用。
-    let enabled = state.enabled && (!rules.is_empty() || default != RouteTarget::Direct);
+    let enabled = state.enabled && (rules_left > 0 || default != RouteTarget::Direct);
     changes.push(ChainProxyChange::SetEnabled(enabled));
     Removal {
         changes,

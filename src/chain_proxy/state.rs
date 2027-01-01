@@ -44,6 +44,20 @@ pub enum RouteTarget {
     RoundRobin(Vec<Uuid>),
 }
 
+/// 分流管理菜单添加的自定义域名规则的名称前缀，排序时据此识别自定义规则。
+pub const CUSTOM_RULE_PREFIX: &str = "自定义：";
+
+/// 新规则插入的位置，照 vless-all-in-one：直连规则 > 自定义规则 > 预设规则。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuleRank {
+    /// 出口是直连的规则：插到最前面。
+    Direct,
+    /// 自定义规则：插在开头连续的直连规则之后。
+    Custom,
+    /// 预设规则：插在开头连续的直连和自定义规则之后。
+    Preset,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RoutingRule {
     pub id: Uuid,
@@ -304,6 +318,36 @@ impl ChainProxyState {
                     }
                     self.apply_change(change)?;
                 }
+            }
+            ChainProxyChange::InsertRule { rule, rank } => {
+                // 按最新 state 计算位置：提交前其他会话对规则的修改都保留。
+                let mut rule = rule;
+                if let Some(existing) = self
+                    .rules
+                    .iter()
+                    .find(|existing| existing.name.eq_ignore_ascii_case(&rule.name))
+                {
+                    rule.id = existing.id;
+                }
+                self.rules
+                    .retain(|existing| !existing.name.eq_ignore_ascii_case(&rule.name));
+                let position = match rank {
+                    RuleRank::Direct => 0,
+                    RuleRank::Custom => self
+                        .rules
+                        .iter()
+                        .take_while(|existing| existing.target == RouteTarget::Direct)
+                        .count(),
+                    RuleRank::Preset => self
+                        .rules
+                        .iter()
+                        .take_while(|existing| {
+                            existing.target == RouteTarget::Direct
+                                || existing.name.starts_with(CUSTOM_RULE_PREFIX)
+                        })
+                        .count(),
+                };
+                self.rules.insert(position, rule);
             }
             ChainProxyChange::ReplaceNode(node) => {
                 validate_node_name(&node.name)?;
@@ -606,7 +650,6 @@ pub enum ChainProxyChange {
     DeleteChain(Uuid),
     #[cfg_attr(not(test), allow(dead_code))]
     AddRule(RoutingRule),
-    #[cfg_attr(not(test), allow(dead_code))]
     UpdateRule(RoutingRule),
     #[cfg_attr(not(test), allow(dead_code))]
     UpdateRuleRouting {
@@ -617,6 +660,12 @@ pub enum ChainProxyChange {
     DeleteRule(Uuid),
     SetDefault(RouteTarget),
     SetRules(Vec<RoutingRule>),
+    /// 添加规则：同名规则（不区分 ASCII 大小写）被替换并沿用原 ID，新规则按 `rank` 插入，
+    /// 其余规则的相对顺序不变。
+    InsertRule {
+        rule: RoutingRule,
+        rank: RuleRank,
+    },
     /// 一次用户操作里的多步修改：按顺序执行，结束后只校验、提交、重启一次。
     Batch(Vec<ChainProxyChange>),
 }
@@ -1137,5 +1186,73 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("未找到"));
+    }
+
+    #[test]
+    fn insert_rule_uses_the_latest_rules_and_keeps_their_order() {
+        let rule = |name: &str, target: RouteTarget| RoutingRule {
+            id: Uuid::new_v4(),
+            name: name.to_owned(),
+            enabled: true,
+            masks: vec!["example.com".to_owned()],
+            target,
+        };
+        let mut state = topology();
+        let via = RouteTarget::Chain(state.chains[1].id);
+        let preset = rule("预设：Netflix", via.clone());
+        state
+            .apply(ChainProxyChange::SetRules(vec![
+                rule("old-proxy", via.clone()),
+                rule("old-direct", RouteTarget::Direct),
+                preset.clone(),
+            ]))
+            .unwrap();
+        let names = |state: &ChainProxyState| {
+            state
+                .rules
+                .iter()
+                .map(|rule| rule.name.clone())
+                .collect::<Vec<_>>()
+        };
+        // 开头不是直连规则：自定义和预设都插到最前面，旧规则顺序不动。
+        state
+            .apply(ChainProxyChange::InsertRule {
+                rule: rule("自定义：a.example", via.clone()),
+                rank: RuleRank::Custom,
+            })
+            .unwrap();
+        state
+            .apply(ChainProxyChange::InsertRule {
+                rule: rule("预设：YouTube", via.clone()),
+                rank: RuleRank::Preset,
+            })
+            .unwrap();
+        state
+            .apply(ChainProxyChange::InsertRule {
+                rule: rule("自定义：b.example", RouteTarget::Direct),
+                rank: RuleRank::Direct,
+            })
+            .unwrap();
+        assert_eq!(
+            names(&state),
+            [
+                "自定义：b.example",
+                "自定义：a.example",
+                "预设：YouTube",
+                "old-proxy",
+                "old-direct",
+                "预设：Netflix"
+            ]
+        );
+        // 覆盖同名预设：沿用原 ID，按新位置插入。
+        state
+            .apply(ChainProxyChange::InsertRule {
+                rule: rule("预设：netflix", RouteTarget::Direct),
+                rank: RuleRank::Direct,
+            })
+            .unwrap();
+        assert_eq!(state.rules[0].id, preset.id);
+        assert_eq!(state.rules[0].target, RouteTarget::Direct);
+        assert_eq!(state.rules.len(), 6);
     }
 }
