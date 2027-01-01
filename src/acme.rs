@@ -673,14 +673,14 @@ pub(crate) async fn obtain_for_add(
     let profiles = load_profiles()?;
     http01::ensure_port_available(&profiles)?;
     if let Some(warning) = client::dns_mismatch_warning(&domain, server_address).await {
-        eeprintln!("警告：{warning}");
+        eprintln!("警告：{warning}");
         if options.interactive && io::stdin().is_terminal() {
             if !confirm("仍要继续申请证书吗？验证失败会计入 Let's Encrypt 每小时 5 次的限额")?
             {
                 bail!("已取消申请证书，配置没有改动");
             }
         } else {
-            eeprintln!("非交互运行，继续申请；验证失败时配置不会改动");
+            eprintln!("非交互运行，继续申请；验证失败时配置不会改动");
         }
     }
     let lock = Path::new(utils::LOCK_FILE);
@@ -690,7 +690,7 @@ pub(crate) async fn obtain_for_add(
     let validity = inspect_bundle(issued.as_bytes(), &domain)
         .context("Let's Encrypt 返回的证书无法使用，配置没有改动")?;
     if validity.not_before > now + 300 {
-        eeprintln!(
+        eprintln!(
             "警告：新证书的生效时间晚于本机时间，服务器时间可能不准；请检查时间同步（timedatectl）"
         );
     }
