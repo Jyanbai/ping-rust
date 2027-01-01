@@ -700,6 +700,8 @@ fn parse_anytls(input: &str) -> Result<(ChainNode, Vec<String>)> {
     if query.contains_key("pbk") || query.contains_key("sid") {
         bail!(reality);
     }
+    // hpkp 是 Mihomo 的 AnyTLS 证书固定参数，ping-rust 给自签节点默认生成的链接带它。
+    refuse_certificate_pin(&query, "AnyTLS", "hpkp")?;
     let ignored = check_parameters(
         &query,
         "AnyTLS",
@@ -1060,7 +1062,7 @@ fn parse_vless(input: &str) -> Result<ChainNode> {
             if vision && transport != "tcp" {
                 bail!("VLESS Vision 只能搭配 TCP 传输");
             }
-            refuse_certificate_pin(&query, "VLESS")?;
+            refuse_certificate_pin(&query, "VLESS", "pcs")?;
             ShoesClientProtocol::Tls {
                 verify: !query_flag_map(&query, &["insecure", "allowinsecure"]),
                 sni_hostname: required_sni(&url, &query)?,
@@ -1114,7 +1116,7 @@ fn parse_trojan(input: &str) -> Result<ChainNode> {
     {
         bail!("当前版本尚未验证 Trojan-Reality 分享链接导入");
     }
-    refuse_certificate_pin(&query, "Trojan")?;
+    refuse_certificate_pin(&query, "Trojan", "pcs")?;
     let transport = query.get("type").map(String::as_str).unwrap_or("tcp");
     let protocol = wrap_transport(ShoesClientProtocol::Trojan { password }, transport, &query)?;
     let protocol = ShoesClientProtocol::Tls {
@@ -1126,16 +1128,20 @@ fn parse_trojan(input: &str) -> Result<ChainNode> {
     build_node(&url, protocol)
 }
 
-/// 链式出口还不能按 `pcs` 校验证书，所以带 `pcs` 的链接直接拒绝：
+/// 链式出口还不能按 `pcs`（VLESS、Trojan）或 `hpkp`（AnyTLS）校验证书，所以带这些参数的链接直接拒绝：
 /// 按普通证书校验会让导入显示成功、之后每条连接都失败；
 /// 链接另写了 insecure=1 时按不校验导入，又会悄悄丢掉链接要求的证书固定。
-fn refuse_certificate_pin(query: &BTreeMap<String, String>, protocol: &str) -> Result<()> {
+fn refuse_certificate_pin(
+    query: &BTreeMap<String, String>,
+    protocol: &str,
+    field: &str,
+) -> Result<()> {
     if query
-        .get("pcs")
+        .get(field)
         .is_some_and(|value| !value.trim().is_empty())
     {
         bail!(
-            "{protocol} 链接带有证书固定（pcs），链式代理暂不支持按证书指纹校验；\
+            "{protocol} 链接带有证书固定（{field}），链式代理暂不支持按证书指纹校验；\
              请暂时在服务端用 prs url <节点> --allow-insecure 导出旧链接（不校验证书）再导入"
         );
     }
@@ -2000,36 +2006,43 @@ mod tests {
     }
 
     #[test]
-    fn vless_and_trojan_tls_links_with_certificate_pin_are_refused() {
+    fn tls_links_with_certificate_pin_are_refused() {
         let pin = "87dd23dd1434af333a9f0783742f9c6f0adfd61c173b9407d12b816b116f2aa1";
         let user = Uuid::new_v4();
         let pinned = [
             (
                 "VLESS",
+                "pcs",
                 format!("vless://{user}@203.0.113.10:443?security=tls&type=tcp&flow=xtls-rprx-vision&sni=203.0.113.10&pcs={pin}#vision"),
             ),
             (
                 "VLESS",
+                "PCS",
                 format!("vless://{user}@203.0.113.10:443?security=tls&type=ws&path=%2Fws&host=203.0.113.10&sni=203.0.113.10&PCS={pin}#ws"),
             ),
             (
                 "Trojan",
+                "pcs",
                 format!("trojan://secret@203.0.113.10:443?security=tls&type=tcp&sni=203.0.113.10&pcs={pin}#trojan"),
             ),
+            (
+                "AnyTLS",
+                "hpkp",
+                format!("anytls://secret@203.0.113.10:443?sni=203.0.113.10&hpkp={pin}#anytls"),
+            ),
         ];
-        for (protocol, link) in &pinned {
-            let error = parse_share_uri(link).unwrap_err().to_string();
-            assert!(
-                error.contains(&format!("{protocol} 链接带有证书固定（pcs）")),
-                "{link}: {error}"
+        for (protocol, field, link) in &pinned {
+            let expected = format!(
+                "{protocol} 链接带有证书固定（{}）",
+                field.to_ascii_lowercase()
             );
+            let error = parse_share_uri(link).unwrap_err().to_string();
+            assert!(error.contains(&expected), "{link}: {error}");
             assert!(error.contains("--allow-insecure"), "{link}: {error}");
 
-            // 旧链接（insecure=1，不带 pcs）照常导入，且不校验证书。
-            let legacy = link
-                .replace(&format!("pcs={pin}"), "insecure=1&allowInsecure=1")
-                .replace(&format!("PCS={pin}"), "insecure=1&allowInsecure=1");
-            let node = parse_share_uri(&legacy).unwrap();
+            // 旧链接（insecure=1，不带证书固定）照常导入，且不校验证书。
+            let legacy = link.replace(&format!("{field}={pin}"), "insecure=1&allowInsecure=1");
+            let (node, _) = parse_share_uri_with_notices(&legacy).unwrap();
             assert!(matches!(
                 node.client.protocol,
                 ShoesClientProtocol::Tls { verify: false, .. }
@@ -2039,13 +2052,13 @@ mod tests {
             for extra in ["&insecure=1", "&allowInsecure=1"] {
                 let both = link.replace('#', &format!("{extra}#"));
                 let error = parse_share_uri(&both).unwrap_err().to_string();
-                assert!(error.contains("证书固定（pcs）"), "{both}: {error}");
+                assert!(error.contains(&expected), "{both}: {error}");
             }
+        }
 
-            // 空的 pcs 不算证书固定。
-            let empty = link
-                .replace(&format!("pcs={pin}"), "pcs=")
-                .replace(&format!("PCS={pin}"), "PCS=");
+        // 空的 pcs 不算证书固定。
+        for (_, field, link) in &pinned[..3] {
+            let empty = link.replace(&format!("{field}={pin}"), &format!("{field}="));
             parse_share_uri(&empty).unwrap();
         }
     }
