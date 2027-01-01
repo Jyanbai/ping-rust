@@ -33,15 +33,37 @@ class Waiting(str):
     """必需运行还在排队或运行。仍是未满足项，只决定发 pending 还是 failure。"""
 
 
+class MissingVerdict(str):
+    """当前 head 还没有任何独立审查结论。仍是未满足项；只有同时还有必需运行没跑完时才算等待。"""
+
+
+PENDING_RUNS = "必需检查仍在排队或运行，其余条件已满足，等待最终结果"
+PENDING_RUNS_AND_REVIEW = "必需检查仍在排队或运行，独立审查结论尚未发布，等待两者完成"
+
+
 def succeeded(item):
     return item.get("status") == "completed" and item.get("conclusion") == "success"
 
 
 def final_state(errors):
-    """没有未满足项才是 success；只剩还在排队或运行的必需运行时是 pending；其他一律 failure。"""
+    """没有未满足项才是 success。
+
+    pending：至少有一个必需运行还在排队或运行，其余未满足项只能是“缺少当前 head 的审查结论”。
+    检查都跑完了仍缺审查、或有任何其他未满足项，一律 failure。
+    """
     if not errors:
         return "success"
-    return "pending" if all(isinstance(e, Waiting) for e in errors) else "failure"
+    if any(isinstance(e, Waiting) for e in errors) and all(isinstance(e, (Waiting, MissingVerdict)) for e in errors):
+        return "pending"
+    return "failure"
+
+
+def status_description(state, errors):
+    if state == "success":
+        return "当前 head 所有必需检查及独立审查实际成功"
+    if state == "pending":
+        return PENDING_RUNS_AND_REVIEW if any(isinstance(e, MissingVerdict) for e in errors) else PENDING_RUNS
+    return f"{len(errors)} 项未满足；查看门禁日志"
 
 
 def step_aliases(step):
@@ -130,7 +152,7 @@ def claude_verdict(sha, base, comments):
         return []
     if untrusted:
         return ["缺少当前 head 的独立审查结论（有带标记的评论，但不是仓库所有者通过 Claude 发布的，不算）"]
-    return ["缺少当前 head 的独立审查结论"]
+    return [MissingVerdict("缺少当前 head 的独立审查结论")]
 
 
 def bot_markers(comments):
@@ -373,9 +395,7 @@ def inspect_pr(api, number, policy, publish=True):
                 summary.write(f"\n## PR #{number}: {state}\n\nhead `{sha}` / base `{base}`\n\n")
                 summary.writelines(f"- {error}\n" for error in errors)
         if publish:
-            api.status(sha, state, {"success": "当前 head 所有必需检查及独立审查实际成功",
-                                    "pending": "必需检查仍在排队或运行，其余条件已满足，等待最终结果"}.get(
-                                        state, f"{len(errors)} 项未满足；查看门禁日志"))
+            api.status(sha, state, status_description(state, errors))
         return errors
     except Exception:
         if publish:
