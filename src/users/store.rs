@@ -44,6 +44,10 @@ fn is_zero(value: &u64) -> bool {
     *value == 0
 }
 
+fn is_zero_u8(value: &u8) -> bool {
+    *value == 0
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -196,6 +200,10 @@ pub(crate) struct UserRecord {
     /// 改完（或同步确认配置已经一致）后清掉。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route_previous: Option<UserRoute>,
+    /// 自动同步按用户数据重写路由连续失败的次数；达到上限后定时同步不再重写，
+    /// 手动 `users route` 或 `users sync` 会重试并清零。
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub route_repair_failures: u8,
     /// 最近一次按月重置流量的月份（YYYY-MM）；每个用户每月最多一次。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub traffic_reset_month: Option<String>,
@@ -221,6 +229,7 @@ impl UserRecord {
             ip_limit: None,
             route: UserRoute::Global,
             route_previous: None,
+            route_repair_failures: 0,
             traffic_reset_month: None,
             quota_exhausted: false,
             pending: false,
@@ -251,6 +260,7 @@ impl UserRecord {
             || self.expire_date.is_some()
             || self.ip_limit.is_some()
             || !self.route.is_global()
+            || self.route_previous.is_some()
     }
 }
 

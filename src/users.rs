@@ -634,13 +634,19 @@ pub(crate) async fn set_route(id: Uuid, route: UserRoute) -> Result<()> {
         previous
     };
     let change = config::ProfileChange::Route(route.to_profile_route());
-    let result = crate::deployment::update_and_activate(id, change).await;
-    let _lock = lock()?;
-    let (route, outcome) = match result {
-        Ok(_) => (route, Ok(())),
-        Err(error) => (previous, Err(error)),
+    // 成功时配置锁由返回的结果持有，在它释放之前写完用户数据；失败时锁已释放，重新加锁。
+    let (saved, outcome) = match crate::deployment::update_and_activate(id, change).await {
+        Ok(result) => {
+            let saved = save_route(id, route);
+            drop(result);
+            (saved, Ok(()))
+        }
+        Err(error) => {
+            let _lock = lock()?;
+            (save_route(id, previous), Err(error))
+        }
     };
-    if let Err(save) = save_route(id, route) {
+    if let Err(save) = saved {
         eprintln!("警告：更新用户数据里的路由失败：{save:#}；可运行 sudo prs users sync 重试");
     }
     outcome
@@ -651,24 +657,57 @@ fn save_route(id: Uuid, route: UserRoute) -> Result<()> {
     let user = file.users.get_mut(&id).context("用户记录不见了")?;
     user.route = route;
     user.route_previous = None;
+    user.route_repair_failures = 0;
     store::save(&users_path(), &file)
 }
 
+/// 自动同步连续重写路由失败这么多次后不再重写，避免每个间隔都重启 shoes。
+const ROUTE_REPAIR_ATTEMPTS: u8 = 3;
+
 /// 配置里的单用户路由和用户数据不一致时（改路由中途中断等）按用户数据重写，
-/// 全部一致后清掉记下的原路由。不持有配置锁时调用。
-pub(crate) async fn repair_routes() -> Result<()> {
+/// 全部一致后清掉记下的原路由。不持有配置锁时调用。`automatic` 为 true（定时同步）时
+/// 跳过已经连续失败 `ROUTE_REPAIR_ATTEMPTS` 次的节点；手动同步总是重试。
+pub(crate) async fn repair_routes(automatic: bool) -> Result<()> {
     let directory = Path::new(utils::CONFIG_DIR);
     if !directory.join(store::USERS_FILE_NAME).exists() {
         return Ok(());
     }
     let mismatched = {
         let _lock = lock()?;
+        let file = store::load(&users_path())?.unwrap_or_default();
         config::route_mismatches(directory)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| {
+                !automatic
+                    || file
+                        .users
+                        .get(id)
+                        .is_none_or(|user| user.route_repair_failures < ROUTE_REPAIR_ATTEMPTS)
+            })
+            .collect::<Vec<_>>()
     };
-    for (id, route) in mismatched {
-        crate::deployment::update_and_activate(id, config::ProfileChange::Route(route))
-            .await
-            .with_context(|| format!("按用户数据重写节点 {id} 的路由失败"))?;
+    let mut failed = Vec::new();
+    for id in mismatched {
+        // 提交时在配置锁内按当时的用户数据重写，不会把期间刚改过的路由写回旧值。
+        let outcome =
+            crate::deployment::update_and_activate(id, config::ProfileChange::RouteFromUsers)
+                .await
+                .map(drop);
+        let _lock = lock()?;
+        let Some(mut file) = store::load(&users_path())? else {
+            break;
+        };
+        if let Some(user) = file.users.get_mut(&id) {
+            match &outcome {
+                Ok(()) => user.route_repair_failures = 0,
+                Err(_) => user.route_repair_failures = user.route_repair_failures.saturating_add(1),
+            }
+        }
+        store::save(&users_path(), &file)?;
+        if let Err(error) = outcome {
+            failed.push(format!("节点 {id}：{error:#}"));
+        }
     }
     let _lock = lock()?;
     if let Some(mut file) = store::load(&users_path())? {
@@ -683,6 +722,9 @@ pub(crate) async fn repair_routes() -> Result<()> {
             }
             store::save(&users_path(), &file)?;
         }
+    }
+    if !failed.is_empty() {
+        bail!("按用户数据重写路由失败：{}", failed.join("；"));
     }
     Ok(())
 }
@@ -1013,6 +1055,8 @@ pub(crate) struct UserView {
     pub online_ips: Vec<String>,
     pub route: UserRoute,
     pub route_label: String,
+    /// 定时同步按用户数据重写这个节点的路由连续失败的次数。
+    pub route_repair_failures: u8,
 }
 
 #[derive(Debug, Serialize)]
@@ -1096,6 +1140,7 @@ pub(crate) fn overview() -> Result<Overview> {
             online_ips: nft::online_addresses(&online, &key),
             route: user.route.clone(),
             route_label: route_label(&user.route, &state.chain_proxy),
+            route_repair_failures: user.route_repair_failures,
         };
         let protocol = profile.protocol();
         match groups
@@ -1312,6 +1357,17 @@ fn print_overview(overview: &Overview) {
                 user.route_label,
                 user.id
             );
+            if user.route_repair_failures > 0 {
+                println!(
+                    "    路由没有写进 shoes 配置：自动重写已失败 {} 次{}",
+                    user.route_repair_failures,
+                    if user.route_repair_failures >= ROUTE_REPAIR_ATTEMPTS {
+                        "，定时同步不再重试；修好后运行 sudo prs users sync 或重新设置路由"
+                    } else {
+                        ""
+                    }
+                );
+            }
         }
     }
     let settings = &overview.settings;
@@ -1518,8 +1574,10 @@ pub async fn run(command: Command) -> Result<()> {
             }
             // 开机恢复在 shoes 启动前运行，只写 nftables；路由的纠正留给同步。
             if repair {
-                if let Err(error) = repair_routes().await {
-                    eprintln!("警告：{error:#}");
+                // systemd 启动的服务带 INVOCATION_ID：那是定时同步，手动运行时总是重试。
+                let automatic = std::env::var_os("INVOCATION_ID").is_some();
+                if let Err(error) = repair_routes(automatic).await {
+                    eprintln!("警告：{error:#}；运行 sudo prs users list 查看，修好后运行 sudo prs users sync 或重新设置路由");
                 }
             }
             Ok(())

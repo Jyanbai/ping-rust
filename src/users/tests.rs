@@ -761,3 +761,13 @@ fn routes_parse_by_name_or_id_and_read_back_from_the_users_file() {
     assert_eq!(routes.len(), 1);
     assert_eq!(routes[&routed], config::ProfileRoute::Node(node_id));
 }
+
+#[test]
+fn a_route_change_in_progress_counts_as_using_user_management() {
+    let mut user = UserRecord::default_user();
+    assert!(!user.in_use());
+    user.route_previous = Some(UserRoute::Direct);
+    assert!(user.in_use());
+    let json = serde_json::to_value(&UserRecord::default_user()).unwrap();
+    assert!(json.get("route_previous").is_none() && json.get("route_repair_failures").is_none());
+}

@@ -502,6 +502,9 @@ pub enum ProfileChange {
     NaiveFallback(Option<String>),
     /// 单用户路由；`None` 表示改回使用全局分流规则。
     Route(Option<ProfileRoute>),
+    /// 按提交时（持有配置锁）用户数据里的路由重写这个节点的规则；同步纠正不一致时用，
+    /// 不会把期间刚改过的路由写回旧值。
+    RouteFromUsers,
 }
 
 pub struct GenerationResult {
@@ -1453,8 +1456,15 @@ pub(crate) fn preflight_profile_change(id: Uuid, change: &ProfileChange) -> Resu
     let allowed = crate::users::allowed_routes(Path::new(utils::CONFIG_DIR))?;
     ensure_chain_proxy_matches_state(&servers, &state, &allowed)?;
     validate_profile_change(&state, index, id, change)?;
-    if let ProfileChange::Route(route) = change {
-        route_change_rules(&state, route.as_ref())?;
+    match change {
+        ProfileChange::Route(route) => {
+            route_change_rules(&state, route.as_ref())?;
+        }
+        ProfileChange::RouteFromUsers => {
+            let route = crate::users::profile_routes(Path::new(utils::CONFIG_DIR))?.remove(&id);
+            route_change_rules(&state, route.as_ref())?;
+        }
+        _ => {}
     }
     let mut profile = state.profiles[index].clone();
     apply_profile_change(&mut servers[index], &mut profile, change.clone())
@@ -1503,15 +1513,20 @@ async fn update_profile_at(
     )?;
 
     validate_profile_change(&state, index, id, &change)?;
-    let route_rules = match &change {
-        ProfileChange::Route(route) => {
+    let route = match &change {
+        ProfileChange::Route(route) => Some(route.clone()),
+        ProfileChange::RouteFromUsers => Some(crate::users::profile_routes(directory)?.remove(&id)),
+        _ => None,
+    };
+    let route_rules = match route {
+        Some(route) => {
             if validate_with_shoes {
                 ensure_profile_route_supported(&state, &state.profiles[index], route.as_ref())
                     .await?;
             }
             Some(route_change_rules(&state, route.as_ref())?)
         }
-        _ => None,
+        None => None,
     };
 
     // 用户节点和原节点共用同一份证书文件：还有别的节点在用时不删除旧证书。
@@ -2168,7 +2183,7 @@ fn apply_profile_change(
             *state = fallback;
         }
         // 规则由调用方按链式代理状态渲染。
-        ProfileChange::Route(_) => {}
+        ProfileChange::Route(_) | ProfileChange::RouteFromUsers => {}
         ProfileChange::SnellCipher(cipher) => {
             match (&mut server.protocol, &mut profile.credentials) {
                 (
