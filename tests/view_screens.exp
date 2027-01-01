@@ -1,0 +1,98 @@
+#!/usr/bin/expect -f
+# 把 5) 查看协议配置、3) 卸载指定协议、6) 更改协议配置 和 5 → b 导出的选节点页原样打进 CI 日志
+# （menu_input_e2e 调用，NO_COLOR=1）。用法：view_screens.exp <ping-rust>
+# 只看不改：卸载处回答 n，其余都用 0 返回。UUID、密码、密钥等换成 <已隐藏> 再打印。
+
+set timeout 60
+log_user 0
+lassign $argv binary
+
+proc fail {message} {
+    puts stderr "\nview screens: $message"
+    exit 1
+}
+
+# 等到 pattern，打印这次读到的文字（有清屏时只打印最后一次清屏之后）。
+proc show {label pattern} {
+    expect {
+        -re $pattern { set screen $expect_out(buffer) }
+        eof { fail "ended before $label" }
+        timeout { fail "timed out before $label" }
+    }
+    set start [string last "\x1b\[2J" $screen]
+    if {$start >= 0} { set screen [string range $screen [expr {$start + 4}] end] }
+    regsub -all {\x1b\[[0-9;?]*[A-Za-z]} $screen {} screen
+    regsub -all {(UUID|公钥|密码|PSK|Encryption|用户名|ShadowTLS 密码): [^\r\n]+} $screen {\1: <已隐藏>} screen
+    regsub -all {[a-z0-9]+://[^\r\n]+} $screen {<分享链接已隐藏>} screen
+    regsub -all {[0-9]{1,3}(\.[0-9]{1,3}){3}} $screen {<IPv4>} screen
+    puts "\n===== $label ====="
+    puts [string map {"\r" ""} $screen]
+}
+proc wait_for {pattern stage} {
+    expect {
+        -re $pattern {}
+        eof { fail "ended at $stage" }
+        timeout { fail "timed out at $stage" }
+    }
+}
+proc choose {value} { send -- "$value\r" }
+set list {  请选择 \[0-[0-9]+/a/b\]: }
+
+spawn $binary
+wait_for {服务端管理.*?  请选择: } "main menu"
+choose 5
+show "5) 查看协议配置：列表" $list
+choose 1
+expect {
+    -re {请选择要查看的端口 \[0-[0-9]+\]: } { choose 1 }
+    -re {配置详情} {}
+    eof { fail "ended before details" }
+    timeout { fail "timed out before details" }
+}
+show "5) 查看协议配置：配置详情（第 1 个协议）" {按回车继续\.\.\.}
+choose ""
+wait_for $list "list after details"
+choose a
+show "5) → a) 所有协议分享链接" {按回车继续\.\.\.}
+choose ""
+wait_for $list "list after links"
+choose b
+show "5) → b) 导出客户端配置：选节点" {  请选择 \[0-[0-9]+\]: }
+choose 0
+wait_for $list "list after export"
+choose 0
+wait_for {服务端管理.*?  请选择: } "main after view"
+choose 3
+show "3) 卸载指定协议：选协议" {  选择要卸载的协议 \[0-[0-9]+\]: }
+choose 1
+expect {
+    -notransfer -re {请选择要卸载的端口 \[0-[0-9]+\]: } { set has_ports 1 }
+    -notransfer -re {确认卸载\? \[y/N\]: } { set has_ports 0 }
+    eof { fail "ended before uninstall confirmation" }
+    timeout { fail "timed out before uninstall confirmation" }
+}
+if {$has_ports} {
+    show "3) 卸载指定协议：选端口" {请选择要卸载的端口 \[0-[0-9]+\]: }
+    choose 1
+}
+show "3) 卸载指定协议：确认（回答 n，不卸载）" {确认卸载\? \[y/N\]: }
+choose n
+expect {
+    -re {按回车继续} { choose ""; exp_continue }
+    -re {服务端管理.*?  请选择: } {}
+    eof { fail "ended after uninstall" }
+    timeout { fail "timed out after uninstall" }
+}
+choose 6
+show "6) 更改协议配置：选节点" {  请选择 \[0-[0-9]+\]: }
+choose 0
+wait_for {服务端管理.*?  请选择: } "main after change"
+choose 0
+expect {
+    -re {已退出} {}
+    eof {}
+    timeout { fail "menu did not exit" }
+}
+expect eof
+set result [wait]
+if {[lindex $result 2] != 0 || [lindex $result 3] != 0} { fail "menu exited unsuccessfully: $result" }

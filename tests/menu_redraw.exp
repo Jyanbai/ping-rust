@@ -155,12 +155,10 @@ redrawn $routing ""
 choose 0
 redrawn $main main
 
+# 6) 更改协议配置 的选节点页照 5 的列表：先选协议，同一协议多个节点再选端口。
 choose 6
-if {$profiles > 1} {
-    read_until {请选择配置:}
-    prompt $profiles
-    choose 1
-}
+redrawn {更改协议配置} {[0-9]+}
+choose 1
 read_until {选择更改项目:}
 prompt {[0-9]+}
 choose 2
@@ -168,18 +166,20 @@ read_until {新配置名称}
 choose 0
 redrawn {选择更改项目:} {[0-9]+}
 choose 0
-if {$profiles > 1} {
-    redrawn {请选择配置:} $profiles
-    choose 0
-}
+redrawn {更改协议配置} {[0-9]+}
+choose 0
 redrawn $main main
 
 foreach {name selected_port} [lrange $argv 2 end] {
     choose 6
-    read_until {请选择配置:}
-    set listing [prompt $profiles]
-    if {![regexp [format {(?m)^([0-9]+)\) SOCKS5-%s\.yaml\r?$} $selected_port] $listing -> node]} {
-        fail "配置列表缺少 SOCKS5 测试节点"
+    set listing [redrawn {更改协议配置} {[0-9]+}]
+    if {![regexp {(?m)^    ([0-9]+)\) SOCKS5 - 端口: [0-9,]+\r?$} $listing -> group]} {
+        fail "协议列表缺少 SOCKS5"
+    }
+    choose $group
+    set ports [read_until {请选择要更改的端口 \[0-[0-9]+\]: }]
+    if {![regexp [format {(?m)^  ([0-9]+)\) 端口 %s\r?$} $selected_port] $ports -> node]} {
+        fail "端口页缺少 SOCKS5 测试节点"
     }
     choose $node
     set summary "当前节点：$name（SOCKS5，端口：$selected_port）"
@@ -196,7 +196,7 @@ foreach {name selected_port} [lrange $argv 2 end] {
         }
     }
     choose 0
-    redrawn {请选择配置:} $profiles
+    redrawn {更改协议配置} {[0-9]+}
     choose 0
     redrawn $main main
 }

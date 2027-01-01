@@ -207,9 +207,8 @@ diff -u "$WORK/hash-socks5-before" "$WORK/hash-socks5-after"
 echo 'v0.2.1: anonymous SOCKS5 URL/QR/info preserve loopback address: PASS'
 
 # Exercise the same address-edit menu used by owners before reading with v0.2.1.
-# This node was appended last; include extension profiles in the menu count.
-socks5_index="$(jq '[.profiles[], .xhttp_profiles[]?.profile, .sudoku_profiles[]?.profile] |
-  length' /etc/shoes/ping-rust-state.json)"
+# 菜单按协议分组：menu_pick.py 给出这个节点的“协议序号 端口序号”（含扩展节点，顺序同菜单）。
+socks5_index="$(python3 "$(dirname "${BASH_SOURCE[0]}")/menu_pick.py" name:compat-socks5-no-auth)"
 edit_socks5() {
   # Inline Expect reads stdin and environment values using the process locale.
   # Debian's default C locale would misdecode the UTF-8 Chinese menu patterns.
@@ -228,9 +227,14 @@ proc expect_or_fail {pattern} {
 spawn $env(SOCKS5_EDIT_BINARY)
 expect_or_fail {服务端管理.*?  请选择: }
 send -- "6\r"
-expect_or_fail {请选择配置:}
-expect_or_fail {请选择 \[0-[0-9]+\]: }
-send -- "$env(SOCKS5_EDIT_INDEX)\r"
+expect_or_fail {更改协议配置}
+expect_or_fail {  请选择 \[0-[0-9]+\]: }
+lassign $env(SOCKS5_EDIT_INDEX) group port_index
+send -- "$group\r"
+if {$port_index} {
+    expect_or_fail {请选择要更改的端口 \[0-[0-9]+\]: }
+    send -- "$port_index\r"
+}
 if {$env(SOCKS5_EDIT_ACTION) eq "authentication"} {
     regexp {^([0-9]+)} [expect_or_fail {[0-9]+\) 更改认证模式}] unused action
 } else {

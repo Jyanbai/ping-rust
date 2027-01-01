@@ -37,6 +37,14 @@ proc view_list {} {
     expect_or_fail {请选择 \[0-[0-9]+/a/b\]: } "view list prompt"
 }
 proc view_first {} { view_list; send_choice 1 }
+# 看完详情按回车回到列表（照原版），再输入 0 回主菜单。
+proc view_result {} {
+    expect_or_fail {按回车继续\.\.\.} "view result page"
+    send_choice ""
+    view_list
+    send_choice 0
+    main_menu
+}
 # 固定完整列表，同时匹配精确名称、连续编号与末尾返回；两条入口共用同一断言。
 proc protocol_menu {} {
     expect_or_fail {1\) VLESS-REALITY\r?\n2\) Hysteria2\r?\n3\) Shadowsocks\r?\n4\) VLESS-XHTTP-REALITY\r?\n5\) VLESS-ENC\r?\n6\) NaiveProxy\r?\n7\) AnyTLS\r?\n8\) TUIC\r?\n9\) VLESS-TLS-Vision\r?\n10\) Trojan-TLS\r?\n11\) VLESS-WS-TLS\r?\n12\) Trojan-REALITY\r?\n13\) Snell v3\r?\n14\) VMess-WS-TLS\r?\n15\) SOCKS5\r?\n16\) VLESS-Sudoku\r?\n(?:a\) 高级安装 \(自定义参数\)\r?\n)?0\) 返回\r?\n} "complete protocol order and exact names"
@@ -96,12 +104,19 @@ proc shadowsocks_modes {advanced} {
     }
     expect_or_fail {请选择 \[0-2\]: } "Shadowsocks modes prompt"
 }
+# 6) 更改和 5 → b 导出的选节点页照 5 的列表：先选协议，同一协议多个节点再选端口。
 proc choose_profile {} {
-    global profile_count
-    if {$profile_count > 1} {
-        expect_or_fail {请选择配置:} "profile selector"
-        expect_or_fail {请选择 \[0-[0-9]+\]: } "profile selection prompt"
-        send_choice 1
+    expect_or_fail {shoes 协议 \(shoes 服务\):} "profile list"
+    expect_or_fail {  请选择 \[0-[0-9]+\]: } "profile list prompt"
+    send_choice 1
+    expect {
+        -re {端口实例} {
+            expect_or_fail {请选择要[^\r\n]*的端口 \[0-[0-9]+\]: } "port instances prompt"
+            send_choice 1
+        }
+        -notransfer -re {选择更改项目:|客户端格式:} {}
+        eof { puts stderr "menu ended during profile selection"; exit 1 }
+        timeout { puts stderr "menu timed out during profile selection"; exit 1 }
     }
 }
 proc change_menu {} {
@@ -184,12 +199,11 @@ if {$port eq "--qr-width"} {
             eof { puts stderr "menu ended during QR result"; exit 1 }
             timeout { puts stderr "menu timed out during QR result"; exit 1 }
         }
-        set lines [split [string map {\r {}} $details] "\n"]
-        if {[lsearch -exact $lines $uri] < 0 || [lsearch -exact $lines {------------- END -------------}] < 0} {
-            puts stderr "QR result did not retain the full URI and END"
+        if {[string first "分享链接:" $details] < 0 || [string first $uri $details] < 0} {
+            puts stderr "QR result did not retain the full URI"
             exit 1
         }
-        set has_heading [string match {*二维码 (QR)*} $details]
+        set has_heading [string match {*二维码:*} $details]
         set has_blocks [regexp {[▀▄█]} $details]
         set has_notice [regexp {当前 20 列，二维码需要 [0-9]+ 列（已尝试低纠错）：请横屏、缩小字号，或复制上面的分享链接} $details]
         if {($narrow && ($has_heading || $has_blocks || !$has_notice)) ||
@@ -201,6 +215,8 @@ if {$port eq "--qr-width"} {
             send -- "\004"
         } else {
             send_choice ""
+            view_list
+            send_choice 0
             main_menu
             send_choice 0
         }
@@ -547,35 +563,50 @@ expect_or_fail {新配置名称 \[[^\r\n]+\]: } "rename"
 send_choice 0
 change_menu
 send_choice 0
-if {$profile_count > 1} {
-    expect_or_fail {请选择配置:} "change returns to profile picker"
-    expect_or_fail {请选择 \[0-[0-9]+\]: } "profile return prompt"
-    send_choice 0
-}
+expect_or_fail {更改协议配置} "change returns to profile list"
+expect_or_fail {  请选择 \[0-[0-9]+\]: } "profile list prompt again"
+send_choice 0
 main_menu
 # Delete defaults to no; all bytes checked by the Rust harness after exit.
+# 3) 卸载指定协议：先选协议（不写端口），同一协议多个节点再选端口，确认默认 N。
 send_choice 3
-choose_profile
-expect_or_fail {确认删除 [^\r\n]+？ \[y/N\]: } "delete confirmation retained"
+expect_or_fail {卸载指定协议} "uninstall page"
+expect_or_fail {已安装的协议:} "uninstall protocol list"
+expect_or_fail {  选择要卸载的协议 \[0-[0-9]+\]: } "uninstall prompt"
+send_choice 1
+expect {
+    -re {端口实例} {
+        expect_or_fail {卸载所有端口} "uninstall all ports"
+        expect_or_fail {请选择要卸载的端口 \[0-[0-9]+\]: } "uninstall port prompt"
+        send_choice 1
+    }
+    -re {只有一个端口实例} {}
+    eof { exit 1 }
+    timeout { puts stderr "uninstall did not reach the port step"; exit 1 }
+}
+expect_or_fail {将卸载: } "uninstall target"
+expect_or_fail {确认卸载\? \[y/N\]: } "uninstall confirmation defaults to no"
 send_choice ""
 result_page
 # Successful view/help return via one result page and keep the process alive.
 log_user 0
 send_choice 5
 view_first
-expect_or_fail {地址 \(address\)[^\r\n]*= } "view address"
-expect_or_fail [format {端口 \(port\)[^\r\n]*= %s} $port] "view port"
-expect_or_fail {用户ID \(id\)[^\r\n]*= } "view UUID"
+# 详情照原版：标题、地址（这份只生成不部署的配置没有保存地址，照原版提示手动填写）、端口、UUID。
+expect_or_fail {配置详情} "view details title"
+expect_or_fail {未保存连接地址} "view address notice"
+expect_or_fail [format {端口: %s\r?\n} $port] "view port"
+expect_or_fail {UUID: } "view UUID"
 # The generate-only fixture has no saved server address, hence no URI/QR.
 # Successful add/edit URI and QR are checked by release-path-acceptance.py.
-expect_or_fail {------------- END -------------} "complete view details"
-result_page
+expect_or_fail {没有保存公网地址，未生成分享链接} "complete view details"
+view_result
 log_user 1
 send_choice 5
 view_list
 send_choice a
 expect_or_fail {所有协议分享链接} "all share links"
-result_page
+view_result
 # 导出客户端配置在 5) 查看协议配置 的 b 项；输入 0 直接回到主菜单。
 send_choice 5
 view_list
@@ -583,6 +614,8 @@ send_choice b
 choose_profile
 expect_or_fail {客户端格式:} "export formats"
 expect_or_fail {请选择 \[0-3\]: } "export format prompt"
+send_choice 0
+view_list
 send_choice 0
 main_menu
 send_choice 2

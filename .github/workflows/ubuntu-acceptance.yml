@@ -13,6 +13,7 @@ on:
       - src/**
       - scripts/install.sh
       - scripts/ci/menu-anytls.exp
+      - scripts/ci/menu_pick.py
 
 # 同一个 PR 连续推送时取消旧的运行，只测最新提交；push / 手动触发每次单独成组，互不取消。
 concurrency:
@@ -292,11 +293,11 @@ jobs:
           expect -re {请选择 \[0-1/a/b\]}
           send "1\r"
           expect {
-            -re {请选择配置} {
-              puts stderr "single profile unexpectedly showed a selection menu"
+            -re {端口实例} {
+              puts stderr "single profile unexpectedly showed a port menu"
               exit 41
             }
-            -re {协议 \(protocol\)[^\r\n]*= vless} {}
+            -re {VLESS-REALITY 配置详情} {}
             eof {
               puts stderr "view exited before rendering the only profile"
               exit 42
@@ -329,7 +330,7 @@ jobs:
             }
           }
           expect {
-            -re {二维码 \(QR\)} {}
+            -re {二维码:} {}
             eof {
               puts stderr "view exited before rendering the QR heading"
               exit 49
@@ -352,6 +353,8 @@ jobs:
           }
           expect -re {按回车继续}
           send "\r"
+          expect -re {已安装协议配置}
+          send "0\r"
           expect -re {服务端管理.*?  请选择: }
           send "0\r"
           expect {
@@ -825,13 +828,8 @@ jobs:
             # 添加结果页不再展示二维码；改从菜单 3「查看配置」结果页核对用户实际看到的链接与二维码，
             # info CLI 输出保持与 v0.2.1 逐字节兼容，不含二维码。
             view_log="$(sudo mktemp)"
-            view_number="$(sudo env MENU_PORT="$port" python3 - <<'PYNUM'
-          import json, os
-          with open('/etc/shoes/ping-rust-state.json', encoding='utf-8') as stream:
-              profiles = json.load(stream)['profiles']
-          print(next(index for index, profile in enumerate(profiles, 1) if profile['port'] == int(os.environ['MENU_PORT'])))
-          PYNUM
-            )"
+            # 菜单 5 按协议分组：menu_pick.py 给出“协议序号 端口序号”（该协议只有一个节点时端口序号为 0）。
+            view_number="$(sudo python3 scripts/ci/menu_pick.py "$port")"
             sudo env PRS_COMMAND="$PRS" PROFILE_NUMBER="$view_number" VIEW_LOG="$view_log" expect <<'EXPECT'
           log_user 0
           set timeout 180
@@ -849,10 +847,18 @@ jobs:
           wait_for {返回} view-profile-back
           wait_for {请选择} view-profile-prompt
           log_file -a -noappend $env(VIEW_LOG)
-          send "$env(PROFILE_NUMBER)\r"
+          lassign $env(PROFILE_NUMBER) group port_index
+          send "$group\r"
+          if {$port_index} {
+            wait_for {端口实例} port-instances
+            send "$port_index\r"
+          }
           wait_for {按回车继续} view-result-page
           log_file
           send "\r"
+          # 照原版：看完按回车回到协议列表，再输入 0 回主菜单。
+          wait_for {已安装协议配置} view-list-after
+          send "0\r"
           wait_for {服务端管理.*?  请选择: } view-main-menu-after
           send "0\r"
           expect { eof {} timeout { puts stderr "timeout waiting for view exit"; exit 26 } }
@@ -866,13 +872,13 @@ jobs:
               # #187 阶段 3a：自签 TLS 节点在菜单查看页只显示拒绝原因，无链接、无二维码。
               assert '未生成标准分享链接：无法固定自签证书，继续导出会使客户端不校验服务器身份；请使用 prs export clash-meta … 或 prs export sing-box …，或改用受信证书' in details
               assert scheme + '://' not in details
-              assert '二维码 (QR)' not in details and not any(block in details for block in '▀▄█')
+              assert '二维码:' not in details and not any(block in details for block in '▀▄█')
           elif scheme == 'snell':
-              assert re.search(r'协议 \(protocol\)\s*= snell', details)
+              assert 'Snell 配置详情' in details
               assert 'snell://' not in details
           else:
               assert scheme + '://' in details
-              assert '二维码 (QR)' in details and any(block in details for block in '▀▄█')
+              assert '二维码:' in details and any(block in details for block in '▀▄█')
               if os.environ.get('EXPECT_REFUSAL') == 'pin':
                   # #205：只带叶证书 DER SHA-256 的 pcs，不带跳过校验的参数。
                   assert re.search(r'[?&]pcs=[0-9a-f]{64}(?=[&#\s])', details), 'missing pcs pin'
@@ -998,13 +1004,7 @@ jobs:
           )"
           # NaiveProxy 详情（协议、ALPN）只在菜单 3「查看配置」结果页展示；info CLI 保持与 v0.2.1 兼容。
           naive_view_log="$(sudo mktemp)"
-          naive_view_number="$(sudo python3 - <<'PY'
-          import json
-          with open('/etc/shoes/ping-rust-state.json', encoding='utf-8') as stream:
-              profiles = json.load(stream)['profiles']
-          print(next(index for index, profile in enumerate(profiles, 1) if profile['port'] == 25464))
-          PY
-          )"
+          naive_view_number="$(sudo python3 scripts/ci/menu_pick.py 25464)"
           sudo env PRS_COMMAND="$PRS" PROFILE_NUMBER="$naive_view_number" VIEW_LOG="$naive_view_log" expect <<'EXPECT'
           log_user 0
           set timeout 180
@@ -1022,18 +1022,26 @@ jobs:
           wait_for {返回} naive-view-profile-back
           wait_for {请选择} naive-view-profile-prompt
           log_file -a -noappend $env(VIEW_LOG)
-          send "$env(PROFILE_NUMBER)\r"
+          lassign $env(PROFILE_NUMBER) group port_index
+          send "$group\r"
+          if {$port_index} {
+            wait_for {端口实例} port-instances
+            send "$port_index\r"
+          }
           wait_for {按回车继续} naive-view-result-page
           log_file
           send "\r"
+          wait_for {已安装协议配置} naive-view-list-after
+          send "0\r"
           wait_for {服务端管理.*?  请选择: } naive-view-main-menu-after
           send "0\r"
           expect { eof {} timeout { puts stderr "timeout waiting for naive view exit"; exit 29 } }
           EXPECT
           naive_menu_info="$(sudo cat "$naive_view_log" | sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g')"
           sudo rm -f "$naive_view_log"
-          grep -Eq '协议[[:space:]]*= naiveproxy' <<<"$naive_menu_info"
-          grep -Eq 'ALPN[[:space:]]*= h2' <<<"$naive_menu_info"
+          # 菜单详情照原版只显示域名、用户名、密码；ALPN 等在 prs info 里看。
+          grep -Fq 'NaïveProxy 配置详情' <<<"$naive_menu_info"
+          grep -Eq '域名: naive\.example\.com' <<<"$naive_menu_info"
           sudo "$PRS" delete "$naive_menu_profile_id" --yes >/dev/null
           if sudo "$PRS" add naiveproxy 25465 --server-name naive.example.com \
             --server-address 203.0.113.10 --yes >"$RUNNER_TEMP/naive-missing-cert.log" 2>&1; then
@@ -1185,13 +1193,7 @@ jobs:
             return 1
           }
           edit_reload_before="$(reload_count)"
-          profile_number="$(sudo python3 - <<'PY'
-          import json
-          with open('/etc/shoes/ping-rust-state.json', encoding='utf-8') as stream:
-              profiles = json.load(stream)['profiles']
-          print(next(index for index, profile in enumerate(profiles, 1) if profile['port'] == 25448))
-          PY
-          )"
+          profile_number="$(sudo python3 scripts/ci/menu_pick.py 25448)"
           sudo env PRS_COMMAND="$PRS" PROFILE_NUMBER="$profile_number" expect <<'EXPECT'
           log_user 0
           set timeout 180
@@ -1205,9 +1207,14 @@ jobs:
           spawn $env(PRS_COMMAND)
           wait_for {服务端管理.*?  请选择: } main-menu
           send "6\r"
-          wait_for {请选择配置} profile-menu
+          wait_for {更改协议配置} profile-menu
           wait_for {请选择} profile-prompt
-          send "$env(PROFILE_NUMBER)\r"
+          lassign $env(PROFILE_NUMBER) group port_index
+          send "$group\r"
+          if {$port_index} {
+            wait_for {端口实例} port-instances
+            send "$port_index\r"
+          }
           wait_for {选择更改项目} change-menu
           # #72 起 Reality 节点的更改菜单多了"检测与推荐 SNI"，共 6 项；1 仍是更改端口。
           wait_for {1\) 更改端口} change-port-item
@@ -1234,20 +1241,8 @@ jobs:
           sudo grep -q '^address: 0.0.0.0:25450$' \
             /etc/shoes/profiles/VLESS-REALITY-25450.yaml
 
-          profile_number="$(sudo python3 - <<'PY'
-          import json
-          with open('/etc/shoes/ping-rust-state.json', encoding='utf-8') as stream:
-              profiles = json.load(stream)['profiles']
-          print(next(index for index, profile in enumerate(profiles, 1) if profile['port'] == 25450))
-          PY
-          )"
-          ss_profile_number="$(sudo python3 - <<'PY'
-          import json
-          with open('/etc/shoes/ping-rust-state.json', encoding='utf-8') as stream:
-              profiles = json.load(stream)['profiles']
-          print(next(index for index, profile in enumerate(profiles, 1) if profile['port'] == 25449))
-          PY
-          )"
+          profile_number="$(sudo python3 scripts/ci/menu_pick.py 25450)"
+          ss_profile_number="$(sudo python3 scripts/ci/menu_pick.py 25449)"
           delete_pid_before="$(sudo systemctl show --property MainPID --value shoes.service)"
           delete_reload_before="$(reload_count)"
           sudo env PRS_COMMAND="$PRS" PROFILE_NUMBER="$profile_number" \
@@ -1267,28 +1262,42 @@ jobs:
           wait_for {已安装协议配置} view-profile-menu
           wait_for {端口: [^\r\n]*25450} view-profile-file
           wait_for {请选择} view-profile-prompt
-          send "$env(PROFILE_NUMBER)\r"
-          wait_for {协议 \(protocol\)[^\r\n]*= vless} view-info
+          lassign $env(PROFILE_NUMBER) group port_index
+          send "$group\r"
+          if {$port_index} {
+            wait_for {端口实例} port-instances
+            send "$port_index\r"
+          }
+          wait_for {VLESS-REALITY 配置详情} view-info
           wait_for {vless://} view-uri
           wait_for {#VLESS-REALITY-25450} view-profile-label
-          wait_for {二维码 \(QR\)} view-qr-heading
+          wait_for {二维码:} view-qr-heading
           wait_for {▀|▄|█} view-qr-blocks
           wait_for {按回车继续} view-result-page
           send "\r"
+          wait_for {已安装协议配置} view-list-after
+          send "0\r"
           wait_for {服务端管理.*?  请选择: } main-menu-after-view
           send "3\r"
-          wait_for {请选择配置} delete-profile-menu
-          wait_for {VLESS-REALITY-25450\.yaml} delete-profile-file
-          wait_for {请选择} delete-profile-prompt
+          # 3) 卸载指定协议 照原版先选协议，同一协议多个节点再选端口。
+          wait_for {卸载指定协议} delete-profile-menu
+          wait_for {VLESS-REALITY} delete-profile-file
+          wait_for {选择要卸载的协议} delete-profile-prompt
           send "0\r"
           wait_for {服务端管理.*?  请选择: } main-menu-after-delete-return
           send "3\r"
-          wait_for {请选择配置} delete-profile-menu-again
-          wait_for {请选择} delete-profile-prompt-again
-          send "$env(SS_PROFILE_NUMBER)\r"
-          wait_for {确认删除 SHADOWSOCKS-25449\.yaml} delete-confirm
+          wait_for {卸载指定协议} delete-profile-menu-again
+          wait_for {选择要卸载的协议} delete-profile-prompt-again
+          lassign $env(SS_PROFILE_NUMBER) group port_index
+          send "$group\r"
+          if {$port_index} {
+            wait_for {端口实例} port-instances
+            send "$port_index\r"
+          }
+          wait_for {将卸载: [^\r\n]*端口 25449} delete-target
+          wait_for {确认卸载\? \[y/N\]} delete-confirm
           send "y\r"
-          wait_for {配置删除成功。} delete-success
+          wait_for {已卸载} delete-success
           wait_for {按回车继续} delete-result-page
           send "\r"
           wait_for {服务端管理.*?  请选择: } main-menu-after-delete
@@ -1415,13 +1424,7 @@ jobs:
           config_before="$(sudo sha256sum /etc/shoes/config.yaml | awk '{print $1}')"
           pid_before="$(sudo systemctl show --property MainPID --value shoes.service)"
           test "$pid_before" -gt 0
-          profile_number="$(sudo python3 - <<'PY'
-          import json
-          with open('/etc/shoes/ping-rust-state.json', encoding='utf-8') as stream:
-              profiles = json.load(stream)['profiles']
-          print(next(index for index, profile in enumerate(profiles, 1) if profile['port'] == 25455))
-          PY
-          )"
+          profile_number="$(sudo python3 scripts/ci/menu_pick.py 25455)"
           sudo env PRS_COMMAND="$PRS" PROFILE_NUMBER="$profile_number" expect <<'EXPECT'
           log_user 0
           set timeout 180
@@ -1435,9 +1438,14 @@ jobs:
           spawn $env(PRS_COMMAND)
           wait_for {服务端管理.*?  请选择: } main-menu
           send "6\r"
-          wait_for {请选择配置} profile-menu
+          wait_for {更改协议配置} profile-menu
           wait_for {请选择} profile-prompt
-          send "$env(PROFILE_NUMBER)\r"
+          lassign $env(PROFILE_NUMBER) group port_index
+          send "$group\r"
+          if {$port_index} {
+            wait_for {端口实例} port-instances
+            send "$port_index\r"
+          }
           wait_for {配置 H2MUX 客户端偏好} change-menu
           wait_for {请选择} change-prompt
           send "5\r"

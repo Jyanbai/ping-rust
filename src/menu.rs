@@ -26,6 +26,7 @@ mod home;
 pub(crate) mod input;
 mod install;
 pub(crate) mod ui;
+mod view;
 
 /// 7) 管理协议服务；查看日志搬到主菜单 10，原“工具”里的备份 / 恢复配置接在开机自启两项后面。
 const SERVICE_MENU_ITEMS: [&str; 8] = [
@@ -258,17 +259,6 @@ pub(crate) fn select_keyed(prompt: &str, items: &[(usize, &str)]) -> Result<usiz
         }
         println!("{}", input::INVALID_CHOICE);
     }
-}
-
-fn select_profile(profiles: &[config::ManagedProfile]) -> Result<Option<usize>> {
-    if profiles.len() == 1 {
-        return Ok(Some(0));
-    }
-    let labels = profiles
-        .iter()
-        .map(config::ManagedProfile::config_file_name)
-        .collect::<Vec<_>>();
-    select_numbered("请选择配置", &labels)
 }
 
 /// 菜单里的首次默认部署要先确认（回车 = 部署），放在公网地址探测和 shoes 下载之前：
@@ -566,21 +556,21 @@ where
 async fn change_config_menu() -> Result<()> {
     let state = config::load_state()?;
     if state.profiles.is_empty() {
-        println!("没有可更改的配置。");
+        ui::warn("未安装任何协议");
         return Ok(());
     }
     loop {
-        if state.profiles.len() > 1 {
-            input::clear_screen()?;
-        }
-        let Some(selected) = select_profile(&state.profiles)? else {
+        // 选节点页照 5) 查看协议配置 的列表：先选协议，多个节点再选端口。
+        let Some(selected) =
+            view::pick_profile("更改协议配置", view::Purpose::Change, &state.profiles)?
+        else {
             return Ok(());
         };
         let profile = state.profiles[selected].clone();
         loop {
             match change_profile_menu(&profile).await {
                 Err(error) if input::is_back(&error) => continue,
-                Ok(()) if input::returned_to_parent() && state.profiles.len() > 1 => break,
+                Ok(()) if input::returned_to_parent() => break,
                 result => return result,
             }
         }
@@ -1151,60 +1141,69 @@ fn view_config_menu() -> Result<MenuControl> {
         println!("没有配置。");
         return Ok(MenuControl::Continue);
     }
-    ui::header("已安装协议配置")?;
-    ui::line();
-    println!("  {}", "shoes 协议 (shoes 服务):".yellow());
-    for (index, profile) in state.profiles.iter().enumerate() {
-        println!(
-            "    {}) {} - 端口: {}",
-            (index + 1).to_string().green(),
-            profile.protocol_name(),
-            profile.port.to_string().green()
-        );
-    }
-    ui::line();
-    ui::note("输入序号查看详细配置/链接/二维码");
-    ui::item("a", "一键展示所有分享链接");
-    ui::item("b", "导出客户端配置 (Clash Meta/sing-box/NekoBox)");
-    ui::item(0, "返回");
-    ui::line();
-    let count = state.profiles.len();
-    let prompt = format!("  请选择 [0-{count}/a/b]: ");
-    match input::choice(&prompt, |value| parse_view_choice(value, count))? {
-        ViewChoice::Back => Ok(MenuControl::Continue),
-        ViewChoice::Profile(index) => {
-            input::clear_screen()?;
-            print_menu_profile_details(&state.profiles[index]);
-            Ok(control_after_success(3))
-        }
-        ViewChoice::AllLinks => {
-            ui::header("所有协议分享链接")?;
-            ui::line();
-            for profile in &state.profiles {
-                println!("  {}", profile.protocol_name().yellow());
-                match share_uri_for_view(profile) {
-                    (Some(uri), _) => println!("  {}", uri.green()),
-                    (None, Some(warning)) => ui::warn(format!("未生成标准分享链接：{warning}")),
-                    (None, None) => ui::note("没有保存公网地址，未生成分享链接"),
+    let profiles = &state.profiles;
+    let groups = view::groups(profiles);
+    loop {
+        ui::header("已安装协议配置")?;
+        ui::line();
+        view::draw_groups(profiles, &groups, true);
+        ui::line();
+        ui::note("输入序号查看详细配置/链接/二维码");
+        ui::item("a", "一键展示所有分享链接");
+        ui::item("b", "导出客户端配置 (Clash Meta/sing-box/NekoBox)");
+        ui::item(0, "返回");
+        ui::line();
+        let count = groups.len();
+        let prompt = format!("  请选择 [0-{count}/a/b]: ");
+        match input::choice(&prompt, |value| parse_view_choice(value, count))? {
+            ViewChoice::Back => return Ok(MenuControl::Continue),
+            ViewChoice::Profile(group) => {
+                match view::select_port(profiles, &groups[group], view::Purpose::View)? {
+                    view::PortPick::One(index) => {
+                        ui::header("已安装协议配置")?;
+                        print_menu_profile_details(&profiles[index]);
+                        ui::pause()?;
+                    }
+                    view::PortPick::Back | view::PortPick::All => {}
                 }
-                println!();
             }
-            ui::line();
-            Ok(MenuControl::Continue)
-        }
-        ViewChoice::Export => {
-            export_menu()?;
-            Ok(MenuControl::Continue)
+            ViewChoice::AllLinks => {
+                ui::header("所有协议分享链接")?;
+                ui::line();
+                for group in &groups {
+                    println!("  {}", group.name.yellow());
+                    for index in &group.members {
+                        match share_uri_for_view(&profiles[*index]) {
+                            (Some(uri), _) => println!("  {}", uri.green()),
+                            (None, Some(warning)) => {
+                                ui::warn(format!("未生成标准分享链接：{warning}"))
+                            }
+                            (None, None) => ui::note("没有保存公网地址，未生成分享链接"),
+                        }
+                    }
+                    println!();
+                }
+                ui::line();
+                ui::pause()?;
+            }
+            ViewChoice::Export => {
+                export_menu()?;
+                if !input::returned_to_parent() {
+                    ui::pause()?;
+                }
+            }
         }
     }
 }
 
+/// 照原版 `show_single_protocol_info` 画配置详情（查看、安装完成、更改后都用它）。
 fn print_menu_profile_details(profile: &config::ManagedProfile) {
-    let (share_uri, share_warning) = share_uri_for_view(profile);
-    cli::print_profile_details_with_qr(profile, share_uri.as_deref());
-    if let Some(warning) = share_warning {
-        let _ = writeln!(io::stdout(), "未生成标准分享链接：{warning}");
-    }
+    let share = share_uri_for_view(profile);
+    let pin = share
+        .0
+        .as_deref()
+        .and_then(|uri| client::share_uri_pin(profile, uri));
+    view::print_details(profile, share, pin, cli::menu_qr);
 }
 
 fn share_uri_for_view(profile: &config::ManagedProfile) -> (Option<String>, Option<String>) {
@@ -1222,23 +1221,50 @@ fn share_uri_for_view(profile: &config::ManagedProfile) -> (Option<String>, Opti
     }
 }
 
+/// 3) 卸载指定协议：照原版先选协议，同一协议多个节点再选端口（末项“卸载所有端口”），确认默认不卸载。
 async fn delete_config_menu() -> Result<()> {
     let state = config::load_state()?;
     if state.profiles.is_empty() {
-        println!("没有可删除的配置。");
+        ui::warn("未安装任何协议");
         return Ok(());
     }
-    let Some(selected) = select_profile(&state.profiles)? else {
-        return Ok(());
-    };
-    let profile = &state.profiles[selected];
-    if !input::confirm(format!("确认删除 {}？", profile.config_file_name()), false)? {
+    let profiles = &state.profiles;
+    let groups = view::groups(profiles);
+    loop {
+        ui::header("卸载指定协议")?;
+        ui::line();
+        view::draw_groups(profiles, &groups, false);
+        ui::item(0, "返回");
+        ui::line();
+        let prompt = format!("  选择要卸载的协议 [0-{}]: ", groups.len());
+        let Some(group) = input::choice(&prompt, |value| view::parse_group(value, groups.len()))?
+        else {
+            return Ok(());
+        };
+        let group = &groups[group];
+        let (targets, label) = match view::select_port(profiles, group, view::Purpose::Uninstall)? {
+            view::PortPick::Back => continue,
+            view::PortPick::One(index) => (
+                vec![index],
+                format!("{} (端口 {})", group.name, profiles[index].port),
+            ),
+            view::PortPick::All => (
+                group.members.clone(),
+                format!("{} (全部 {} 个端口)", group.name, group.members.len()),
+            ),
+        };
+        println!("  将卸载: {}", label.red());
+        if !input::confirm("确认卸载?", false)? {
+            return Ok(());
+        }
+        for index in targets {
+            let profile = &profiles[index];
+            ui::info(format!("卸载 {} 端口 {}...", group.name, profile.port));
+            deployment::delete_and_activate(profile.id).await?;
+        }
+        ui::ok(format!("已卸载: {label}"));
         return Ok(());
     }
-    deployment::delete_and_activate(profile.id).await?;
-    input::clear_screen()?;
-    println!("{}", "配置删除成功。".green());
-    Ok(())
 }
 
 /// 9) BBR 网络优化（原 9) 工具 → 6) 开启 BBR，流程不变）。
@@ -1293,7 +1319,9 @@ fn export_menu() -> Result<()> {
         println!("没有可导出的配置。");
         return Ok(());
     }
-    let Some(selected) = select_profile(&state.profiles)? else {
+    let Some(selected) =
+        view::pick_profile("导出客户端配置", view::Purpose::Export, &state.profiles)?
+    else {
         return Ok(());
     };
     let formats = ["Clash Meta", "sing-box", "Nekobox 分享链接"];
@@ -1439,7 +1467,6 @@ async fn fast_add_config_menu_once() -> Result<MenuControl> {
             } else {
                 server_name
             };
-            ensure_menu_shoes().await?;
             let server_address = resolve_menu_server_address().await?;
             let summary = install::Summary {
                 protocol,
@@ -1454,6 +1481,7 @@ async fn fast_add_config_menu_once() -> Result<MenuControl> {
             if !install::confirm_summary(&summary)? {
                 return Ok(MenuControl::Continue);
             }
+            ensure_menu_shoes().await?;
             ui::info("生成配置...");
             let result = fast_add::execute(fast_add::AddRequest {
                 interactive: true,
@@ -1783,7 +1811,6 @@ async fn deploy_fast_config(
     } else {
         Default::default()
     };
-    ensure_menu_shoes().await?;
     let server_name = if protocol.uses_reality(anytls_mode) {
         Some(prompt_probed_sni(crate::sni::Mode::Reality).await?)
     } else if shadowsocks_mode == config::ShadowsocksMode::ShadowTlsV3 {
@@ -1806,6 +1833,8 @@ async fn deploy_fast_config(
     if !install::confirm_summary(&summary)? {
         return Ok(MenuControl::Continue);
     }
+    // 确认安装之后才装 shoes，选 n 时不改动系统。
+    ensure_menu_shoes().await?;
     ui::info("生成配置...");
     let request = fast_add::AddRequest {
         interactive: true,
@@ -3189,30 +3218,6 @@ mod tests {
         assert_eq!(control_after_success(3), MenuControl::Continue);
         assert_eq!(control_after_success(2), MenuControl::Continue);
         assert_eq!(control_after_success(4), MenuControl::Continue);
-    }
-
-    #[test]
-    fn single_profile_is_selected_without_showing_a_choice_menu() {
-        let profile = config::ManagedProfile {
-            h2mux: Default::default(),
-            id: uuid::Uuid::new_v4(),
-            name: "only-profile".to_owned(),
-            port: 443,
-            server_address: None,
-            credentials: Credentials::Reality {
-                user_id: uuid::Uuid::new_v4(),
-                private_key: "private".to_owned(),
-                public_key: "public".to_owned(),
-                short_id: "0123456789abcdef".to_owned(),
-                server_name: config::DEFAULT_SNI.to_owned(),
-            },
-            certificate_path: None,
-            certificate_key_path: None,
-            self_signed_certificate: false,
-            naive_certificate_validity: None,
-        };
-
-        assert_eq!(select_profile(&[profile]).unwrap(), Some(0));
     }
 
     #[test]

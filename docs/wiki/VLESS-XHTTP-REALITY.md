@@ -9,7 +9,7 @@ sudo prs add vless-xhttp-reality --port 443 --xhttp-path /my-path
 
 也可进入 `1) 安装新协议 → 4) VLESS-XHTTP-REALITY` 或 `1) 安装新协议 → a) 高级安装 (自定义参数) → 4) VLESS-XHTTP-REALITY`。快速和高级添加使用相同的 16 项协议顺序，主菜单不变。`generate vless-xhttp-reality` 同样接受 `--xhttp-path`。
 
-默认 path 为 `/` 加 16 位安全随机小写十六进制；自定义 path 必须以 `/` 开头，只接受 ASCII 字母、数字、`/ - . _ ~`，拒绝空格、查询参数、片段和百分号编码。服务端固定 `mode: auto`。`2) 更改配置` 支持端口、SNI 和 path；更改 path 会使旧链接失效，确认默认 N，输入 `0` 返回。修改遵循 dry-run、原子提交、热重载或受控重启、失败回滚流程。
+默认 path 为 `/` 加 16 位安全随机小写十六进制；自定义 path 必须以 `/` 开头，只接受 ASCII 字母、数字、`/ - . _ ~`，拒绝空格、查询参数、片段和百分号编码。服务端固定 `mode: auto`。`6) 更改协议配置` 支持端口、SNI 和 path；更改 path 会使旧链接失效，确认默认 N，输入 `0` 返回。修改遵循 dry-run、原子提交、热重载或受控重启、失败回滚流程。
 
 只支持 **v2rayN / Xray** 客户端。复制 `prs url` 的分享链接导入，或扫描 `prs qr` 的二维码，两者内容相同。`prs info` 显示 path 与 mode。链接包含 `security=reality`、`type=xhttp`、URL 编码的 path、`mode=auto` 和 REALITY 公钥/short_id，不含 `flow`。
 

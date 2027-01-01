@@ -309,6 +309,43 @@ fn check_install_screens(directory: &Path, original: &BTreeMap<std::path::PathBu
     assert!(snapshot(directory) == *original, "安装画面截屏改动了配置");
 }
 
+/// 主菜单 5) 查看协议配置、3) 卸载、6) 更改、5 → b 导出各屏的真实文字打进 CI 日志。
+/// 卸载处回答 n，前后配置逐字节不变；凭据和分享链接在脚本里换成占位文字。
+fn check_view_screens(directory: &Path, original: &BTreeMap<std::path::PathBuf, Vec<u8>>) {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/view_screens.exp");
+    let output = Command::new("expect")
+        .arg(&script)
+        .arg(env!("CARGO_BIN_EXE_ping-rust"))
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("运行 view_screens.exp");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    println!("{stdout}");
+    assert!(
+        output.status.success(),
+        "view_screens.exp 失败：{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for expected in [
+        "已安装协议配置",
+        "shoes 协议 (shoes 服务):",
+        "输入序号查看详细配置/链接/二维码",
+        "配置详情",
+        "所有协议分享链接",
+        "卸载指定协议",
+        "已安装的协议:",
+        "确认卸载? [y/N]",
+        "更改协议配置",
+    ] {
+        assert!(
+            stdout.contains(expected),
+            "查看画面缺少 {expected}\n{stdout}"
+        );
+    }
+    assert!(snapshot(directory) == *original, "查看画面截屏改动了配置");
+}
+
 #[test]
 fn menu_input_returns_retries_defaults_to_no_and_handles_eof() {
     if std::env::var("PING_RUST_MENU_E2E").as_deref() != Ok("1") {
@@ -343,6 +380,7 @@ fn menu_input_returns_retries_defaults_to_no_and_handles_eof() {
     assert!(snapshot(directory) == before, "清屏测试文件未完整恢复");
     check_main_screens(directory, &before);
     check_install_screens(directory, &before);
+    check_view_screens(directory, &before);
     let output = Command::new("expect")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/menu_input.exp"))
         .arg(env!("CARGO_BIN_EXE_ping-rust"))

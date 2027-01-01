@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pexpect
 from acceptance_diagnostics import failure_summary, preserve_failure_stderr
+from menu_pick import menu_profiles, pick as menu_pick
 
 spec = importlib.util.spec_from_file_location("h2mux_fixture", Path(__file__).with_name("validate-h2mux.py"))
 h2 = importlib.util.module_from_spec(spec)
@@ -68,19 +69,34 @@ def notice(output):
 
 
 def assert_connection_result(output, port=None, sudoku=False, share=True):
-    """Check private PTY output without including credentials in assertion errors."""
-    assert re.search(r"地址(?: \(address\)[^\r\n]*=|：)", output), "result missing address"
+    """Check private PTY output without including credentials in assertion errors.
+
+    菜单详情照 vless-all-in-one 排版：IPv4/IPv6/域名、端口、各字段，再是“分享链接:”和“二维码:”。
+    """
+    output = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", output)
+    if share:
+        assert re.search(r"(?:IPv4|IPv6|域名): ", output), "result missing address"
     if port is not None:
-        assert re.search(rf"端口(?: \(port\)[^\r\n]*= |：){port}(?:\r?\n)", output), "result missing current port"
+        assert re.search(rf"端口: {port}(?:\r?\n)", output), "result missing current port"
     if not share:
-        assert "链接 (URL)" not in output and "二维码 (QR)" not in output, "result invented unsaved server address"
+        assert "分享链接:" not in output and "二维码:" not in output, "result invented unsaved server address"
         return
-    assert "链接 (URL)" in output, "result missing share heading"
+    assert "分享链接:" in output, "result missing share heading"
     assert re.search(r"(?:vless|socks5|trojan)://", output), "result missing share URI"
-    assert "二维码 (QR)" in output and any(c in output for c in "▀▄█"), "result missing QR"
+    assert "二维码:" in output and any(c in output for c in "▀▄█"), "result missing QR"
     if sudoku:
-        assert "UUID：" in output and "外观：Sudoku（prefer_entropy、padding 0–0%）" in output, "result missing Sudoku fields"
+        assert "UUID: " in output and "ascii: prefer_entropy  padding: 0-0" in output, "result missing Sudoku fields"
         assert "fm=" in output, "result URI missing Sudoku"
+
+
+def choose_menu_profile(child, port):
+    """协议列表按协议分组：先选协议，同一协议多个节点时再在端口页选端口。"""
+    group, index = menu_pick(menu_profiles(state()), port)
+    child.sendline(str(group))
+    if index:
+        child.expect("端口实例")
+        child.expect(r"请选择要[^\[]*\[")
+        child.sendline(str(index))
 
 
 def finish_menu_add(child):
@@ -132,7 +148,7 @@ def menu_add_sudoku(flow, protocol, port):
         child.expect("按回车继续...")
         assert_connection_result(child.before, port, sudoku=True)
         if protocol == "vless-enc":
-            assert "Encryption：" in child.before and "模式：native / x25519 / Vision=false" in child.before
+            assert "Encryption: " in child.before and "VLESS+Encryption (native / x25519 / Vision=false)" in child.before
         child.sendline("")
         child.expect(MAIN_MENU)
         child.sendline("0")
@@ -151,9 +167,9 @@ def menu_edit(profile_index, h2mux=False, port=None, sudoku=False):
     try:
         child.expect(MAIN_MENU)
         child.sendline("6")
-        child.expect("请选择配置")
+        child.expect("更改协议配置")
         child.expect(r"请选择 \[")
-        child.sendline(str(profile_index + 1))
+        choose_menu_profile(child, menu_profiles(state())[profile_index]["port"])
         child.expect("选择更改项目")
         child.expect(r"请选择 \[")
         choices = child.before
@@ -221,12 +237,12 @@ def menu_delete(profile_index):
     try:
         child.expect(MAIN_MENU)
         child.sendline("3")
-        child.expect("请选择配置")
-        child.expect(r"请选择 \[")
-        child.sendline(str(profile_index + 1))
-        child.expect("确认删除")
+        child.expect("卸载指定协议")
+        child.expect(r"选择要卸载的协议 \[")
+        choose_menu_profile(child, menu_profiles(state())[profile_index]["port"])
+        child.expect(r"确认卸载\? \[y/N\]")
         child.sendline("y")
-        child.expect("配置删除成功。")
+        child.expect("已卸载")
         notice(child.before)
         child.expect("按回车继续...")
         child.sendline("")

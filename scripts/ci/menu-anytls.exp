@@ -92,7 +92,8 @@ expect {
         record_result $expect_out(buffer)
         if {!$activated} { puts stderr "AnyTLS result page preceded activation"; exit 1 }
         set details [regsub -all {\x1b\[[0-9;?]*[A-Za-z]} $result_output {}]
-        foreach pattern [list {地址 \(address\)[^\r\n]*= } [format {端口 \(port\)[^\r\n]*= %s} $port] {密码 \(password\)[^\r\n]*= }] {
+        # 详情照 vless-all-in-one 排版：地址、端口、密码各一行“名称: 值”。
+        foreach pattern [list {(?:IPv4|IPv6|域名): } [format {端口: %s\r?\n} $port] {密码: }] {
             if {![regexp $pattern $details]} {
                 puts stderr "AnyTLS add result lost connection parameters"
                 exit 1
@@ -104,7 +105,7 @@ expect {
                 puts stderr "AnyTLS TLS add result did not show a pinned URI"
                 exit 1
             }
-        } elseif {$uri || !$unsupported || [regexp {二维码 \(QR\)} $details] || ![regexp {传输层安全 \(TLS\)[^\r\n]*= reality} $details]} {
+        } elseif {$uri || !$unsupported || [regexp {二维码:} $details] || ![regexp {公钥: } $details]} {
             puts stderr "AnyTLS REALITY add result lost metadata or unsupported-sharing explanation"
             exit 1
         }
@@ -130,8 +131,8 @@ if {[lindex $result 2] != 0 || [lindex $result 3] != 0 || $selected != 1 || !$ac
 }
 # 添加结果页与菜单 5「查看协议配置」均须展示详情；info CLI 保持与 v0.2.1 兼容。
 # 结果页输出只写入临时文件用于断言，读取后立即删除，不进入日志。
-set profile_number [exec python3 -c {import json,sys; from pathlib import Path; print(next(i for i, p in enumerate(json.loads(Path('/etc/shoes/ping-rust-state.json').read_text())['profiles'], 1) if p['port'] == int(sys.argv[1])))} $port]
-set profile_count [exec python3 -c {import json; from pathlib import Path; print(len(json.loads(Path('/etc/shoes/ping-rust-state.json').read_text())['profiles']))}]
+# 菜单 5 按协议分组：先选协议，同一协议多个节点再选端口（menu_pick.py 给出两个序号）。
+lassign [exec python3 [file join [file dirname [info script]] menu_pick.py] $port] profile_group port_index
 set view_log [exec mktemp]
 spawn $binary
 wait_for {服务端管理.*?  请选择: } view-main-menu
@@ -141,10 +142,16 @@ wait_for {已安装协议配置} view-profile-menu
 wait_for {返回} view-profile-back
 wait_for {请选择 \[0-[0-9]+/a/b\]} view-profile-prompt
 log_file -a -noappend $view_log
-send "$profile_number\r"
+send "$profile_group\r"
+if {$port_index} {
+    wait_for {端口实例} view-port-menu
+    send "$port_index\r"
+}
 wait_for {按回车继续} view-result-page
 log_file
 send "\r"
+wait_for {已安装协议配置} view-list-after
+send "0\r"
 wait_for {服务端管理.*?  请选择: } view-main-menu-after
 send "0\r"
 expect {
@@ -162,12 +169,12 @@ set details [regsub -all {\x1b\[[0-9;?]*[A-Za-z]} [read $view_file] {}]
 close $view_file
 file delete $view_log
 if {$mode == "1"} {
-    if {![regexp {anytls://} $details] || ![regexp {二维码 \(QR\)} $details] || ![regexp {[?&]hpkp=[0-9a-f]{64}#} $details] || [regexp -nocase {insecure=|--allow-insecure} $details] || [string first $tls_refusal $details] >= 0 || $sni != 0} {
+    if {![regexp {anytls://} $details] || ![regexp {二维码:} $details] || ![regexp {[?&]hpkp=[0-9a-f]{64}#} $details] || [regexp -nocase {insecure=|--allow-insecure} $details] || [string first $tls_refusal $details] >= 0 || $sni != 0} {
         puts stderr "AnyTLS TLS view did not show a pinned URI and QR or used Reality SNI"
         exit 1
     }
 } else {
-    if {[regexp {anytls://} $details] || ![regexp {传输层安全 \(TLS\)[^\r\n]*= reality} $details] || $sni != 1} {
+    if {[regexp {anytls://} $details] || ![regexp {公钥: } $details] || $sni != 1} {
         puts stderr "AnyTLS REALITY view lost metadata or emitted a lossy URI"
         exit 1
     }

@@ -1776,6 +1776,14 @@ fn terminal_qr_or_url_text(
     }
 }
 
+/// 菜单详情页的二维码：按终端宽度画，太窄或编码失败时返回说明（链接已在上面）。
+pub(crate) fn menu_qr(uri: &str) -> std::result::Result<String, String> {
+    terminal_qr_text(uri, QrTerminal::stdout).map_err(|error| match error {
+        QrError::TooNarrow(notice) => notice,
+        QrError::Encoding(error) => format!("二维码生成失败：{error:#}；请复制上面的分享链接。"),
+    })
+}
+
 #[cfg(test)]
 pub(crate) fn share_uri_with_qr_text(uri: &str) -> Result<String> {
     let qr = terminal_qr_text(uri, QrTerminal::default).map_err(|error| match error {
