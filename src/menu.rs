@@ -1,7 +1,6 @@
 use std::{
     io::{self, IsTerminal, Write},
     path::PathBuf,
-    time::Duration,
 };
 
 use anyhow::{bail, Context, Result};
@@ -9,7 +8,6 @@ use colored::Colorize;
 use input::MenuEof;
 
 use crate::{
-    chain_proxy::{self, ChainNode, ChainProxyChange},
     cli,
     client::{self, ClientFormat, TlsExport},
     config::{
@@ -34,7 +32,7 @@ const MAIN_MENU_ITEMS: &[(usize, &str)] = &[
     (5, "运行管理"),
     (6, "更新"),
     (7, "卸载"),
-    (8, "链式代理"),
+    (8, "分流管理"),
     (9, "工具"),
     (10, "帮助与关于"),
     (0, "退出"),
@@ -474,7 +472,7 @@ pub async fn run() -> Result<()> {
                         "  prs sni check [域名...]  检测 SNI（省略域名使用默认名单和现有节点）"
                     );
                     println!("  prs sni scan  扫描 SNI");
-                    println!("链式代理：prs → 8) 链式代理（节点、Pool、Chain、路由和测试）");
+                    println!("分流管理：prs → 8) 分流管理（链式代理节点、负载均衡组、分流规则和测试）");
                     println!("高级帮助：ping-rust --help");
                     Ok(MenuControl::Continue)
                 }
@@ -1346,147 +1344,6 @@ async fn chain_proxy_menu() -> Result<()> {
     chain::menu().await
 }
 
-async fn add_chain_node() -> Result<()> {
-    let (parsed, notices) = input::validated_text(
-        "粘贴分享链接",
-        None,
-        false,
-        chain_proxy::parse_share_uri_with_notices,
-    )?;
-    save_imported_chain_node(parsed, &notices, false).await
-}
-
-/// 节点管理第 8 项：读取 wg-quick `.conf`，列出忽略的内容，确认后添加。
-async fn import_wireguard_chain_node() -> Result<()> {
-    let (parsed, notices) = input::validated_text(
-        "WireGuard 配置文件路径（wg-quick .conf，例如 /root/wg0.conf）",
-        None,
-        false,
-        |path| chain_proxy::read_wireguard_conf(std::path::Path::new(path.trim())),
-    )?;
-    save_imported_chain_node(parsed, &notices, true).await
-}
-
-async fn save_imported_chain_node(
-    parsed: ChainNode,
-    notices: &[String],
-    confirm_notices: bool,
-) -> Result<()> {
-    println!(
-        "识别结果：{} | {} | {}",
-        parsed.name,
-        parsed.protocol_name(),
-        parsed.address()
-    );
-    for notice in notices {
-        println!("{} {notice}", "注意：".yellow());
-    }
-    if parsed.first_hop_only() {
-        println!(
-            "{} 只能作为 Chain 的第一跳，不能放在其他节点之后。",
-            parsed.protocol_name()
-        );
-    }
-    if confirm_notices && !notices.is_empty() && !input::confirm("确认按上面的说明导入？", true)?
-    {
-        return Ok(());
-    }
-    let name = input::checked_text(
-        "节点名称",
-        Some(&parsed.name),
-        false,
-        chain_proxy::validate_node_name,
-    )?;
-    let node = parsed.with_name(name)?;
-    deployment::update_chain_proxy(ChainProxyChange::Add(node.clone())).await?;
-    println!("{} {}", "节点已添加：".green(), node.name);
-    Ok(())
-}
-
-fn select_chain_node(nodes: &[ChainNode], prompt: &str) -> Result<Option<usize>> {
-    let labels = nodes
-        .iter()
-        .map(|node| {
-            format!(
-                "{} | {} | {}",
-                node.name,
-                node.protocol_name(),
-                node.address()
-            )
-        })
-        .collect::<Vec<_>>();
-    select_numbered(prompt, &labels)
-}
-
-async fn select_chain_exit() -> Result<()> {
-    let state = config::load_state()?;
-    if state.chain_proxy.nodes.is_empty() {
-        println!("没有可选择的链式代理节点。");
-        return Ok(());
-    }
-    let Some(index) = select_chain_node(&state.chain_proxy.nodes, "选择出口节点")? else {
-        return Ok(());
-    };
-    let node = &state.chain_proxy.nodes[index];
-    if state.chain_proxy.enabled
-        && !node.supports_udp_over_tcp()
-        && !input::confirm(
-            "所选出口不支持 UDP-over-TCP，UDP 请求将失败；仍要切换？",
-            false,
-        )?
-    {
-        return Ok(());
-    }
-    deployment::update_chain_proxy(ChainProxyChange::Select(node.id)).await?;
-    println!("{} {}", "当前出口已切换为：".green(), node.name);
-    Ok(())
-}
-
-async fn test_chain_node() -> Result<()> {
-    let state = config::load_state()?;
-    if state.chain_proxy.nodes.is_empty() {
-        println!("没有可测试的链式代理节点。");
-        return Ok(());
-    }
-    let Some(index) = select_chain_node(&state.chain_proxy.nodes, "选择测试节点")? else {
-        return Ok(());
-    };
-    let node = state.chain_proxy.nodes[index].clone();
-    println!("正在通过该节点执行协议握手和 HTTP 出口测试...");
-    let elapsed = chain_proxy::test_proxy_handshake(&node, Duration::from_secs(10)).await?;
-    println!(
-        "{} {}（完整代理 {} ms）",
-        "节点可用：".green(),
-        node.name,
-        elapsed.as_millis()
-    );
-    Ok(())
-}
-
-fn print_chain_nodes(nodes: &[ChainNode], active: Option<uuid::Uuid>) {
-    if nodes.is_empty() {
-        println!("没有链式代理节点。");
-        return;
-    }
-    println!("\n链式代理节点:\n");
-    for (index, node) in nodes.iter().enumerate() {
-        let marker = if active == Some(node.id) {
-            "●"
-        } else {
-            "○"
-        };
-        println!(
-            "{}) {} {} | {} | {}",
-            index + 1,
-            marker,
-            node.name,
-            node.protocol_name(),
-            node.address()
-        );
-        println!("    H2MUX: {}", h2mux_status(&node.h2mux));
-    }
-}
-
 fn h2mux_status(options: &H2MuxOptions) -> String {
     if !options.enabled {
         return "off".to_owned();
@@ -1528,27 +1385,6 @@ fn prompt_h2mux_options(current: &H2MuxOptions) -> Result<Option<H2MuxOptions>> 
         }
         return Ok(Some(options));
     }
-}
-
-async fn delete_chain_node() -> Result<()> {
-    let state = config::load_state()?;
-    if state.chain_proxy.nodes.is_empty() {
-        println!("没有可删除的链式代理节点。");
-        return Ok(());
-    }
-    let Some(index) = select_chain_node(&state.chain_proxy.nodes, "选择删除节点")? else {
-        return Ok(());
-    };
-    let node = &state.chain_proxy.nodes[index];
-    if !input::confirm(format!("确认删除链式节点 {}？", node.name), false)? {
-        return Ok(());
-    }
-    deployment::update_chain_proxy(ChainProxyChange::Delete(node.id)).await?;
-    println!("{} {}", "节点已删除：".green(), node.name);
-    if state.chain_proxy.active_node == Some(node.id) && state.chain_proxy.enabled {
-        println!("被删除节点原为当前出口，链式代理已自动关闭并恢复直连。");
-    }
-    Ok(())
 }
 
 fn export_menu() -> Result<()> {
@@ -3288,7 +3124,7 @@ mod tests {
                 (5, "运行管理"),
                 (6, "更新"),
                 (7, "卸载"),
-                (8, "链式代理"),
+                (8, "分流管理"),
                 (9, "工具"),
                 (10, "帮助与关于"),
                 (0, "退出"),

@@ -282,14 +282,43 @@ impl ChainProxyState {
     }
 
     pub fn apply(&mut self, change: ChainProxyChange) -> Result<()> {
-        let preserve_legacy_layout = matches!(
-            &change,
-            ChainProxyChange::Select(_) | ChainProxyChange::SetEnabled(_)
-        ) && self.pools.is_empty()
+        let preserve_legacy_layout = preserves_legacy_layout(&change)
+            && self.pools.is_empty()
             && self.rules.is_empty()
             && (self.chains.is_empty()
                 || (self.chains.len() == 1 && self.chains[0].name == "Legacy Default"));
+        self.apply_change(change)?;
+        if !preserve_legacy_layout {
+            self.legacy_layout = false;
+        }
+        self.validate()
+    }
+
+    /// 只改对象，不做整体校验；`Batch` 里的每一步按顺序执行，全部完成后由 `apply` 统一校验一次。
+    fn apply_change(&mut self, change: ChainProxyChange) -> Result<()> {
         match change {
+            ChainProxyChange::Batch(changes) => {
+                for change in changes {
+                    if matches!(change, ChainProxyChange::Batch(_)) {
+                        bail!("链式代理批量修改不能嵌套");
+                    }
+                    self.apply_change(change)?;
+                }
+            }
+            ChainProxyChange::ReplaceNode(node) => {
+                validate_node_name(&node.name)?;
+                if self.nodes.iter().any(|existing| {
+                    existing.id != node.id && existing.name.eq_ignore_ascii_case(&node.name)
+                }) {
+                    bail!("链式节点名称已存在：{}", node.name);
+                }
+                let current = self
+                    .nodes
+                    .iter_mut()
+                    .find(|current| current.id == node.id)
+                    .ok_or_else(|| anyhow!("未找到链式节点 {}", node.id))?;
+                *current = node;
+            }
             ChainProxyChange::Add(node) => {
                 validate_node_name(&node.name)?;
                 if self.nodes.iter().any(|existing| {
@@ -438,10 +467,7 @@ impl ChainProxyState {
             ChainProxyChange::SetDefault(target) => self.default_route = target,
             ChainProxyChange::SetRules(rules) => self.rules = rules,
         }
-        if !preserve_legacy_layout {
-            self.legacy_layout = false;
-        }
-        self.validate()
+        Ok(())
     }
 
     /// shoes 拒绝把原生 QUIC（Hysteria2）放在 client chain 第一跳之后；直接引用和经 Pool 引用都算。
@@ -548,9 +574,24 @@ fn target_contains(target: &RouteTarget, id: Uuid) -> bool {
     }
 }
 
+/// 只有 `Select`、`SetEnabled` 和只含这两种的 `Batch` 保留旧版兼容布局。
+fn preserves_legacy_layout(change: &ChainProxyChange) -> bool {
+    match change {
+        ChainProxyChange::Select(_) | ChainProxyChange::SetEnabled(_) => true,
+        ChainProxyChange::Batch(changes) => {
+            !changes.is_empty() && changes.iter().all(preserves_legacy_layout)
+        }
+        _ => false,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum ChainProxyChange {
     Add(ChainNode),
+    /// 用同一 ID 的新节点替换旧节点（分享链接覆盖同名节点），引用它的 Chain、Pool 保持不变。
+    ReplaceNode(ChainNode),
+    // 下面几项是旧菜单的单步操作；分流管理菜单改用 Batch，测试和兼容代码仍在用。
+    #[cfg_attr(not(test), allow(dead_code))]
     Select(Uuid),
     SetEnabled(bool),
     Delete(Uuid),
@@ -560,10 +601,14 @@ pub enum ChainProxyChange {
     UpdatePool(ChainPool),
     DeletePool(Uuid),
     AddChain(ChainDefinition),
+    #[cfg_attr(not(test), allow(dead_code))]
     UpdateChain(ChainDefinition),
     DeleteChain(Uuid),
+    #[cfg_attr(not(test), allow(dead_code))]
     AddRule(RoutingRule),
+    #[cfg_attr(not(test), allow(dead_code))]
     UpdateRule(RoutingRule),
+    #[cfg_attr(not(test), allow(dead_code))]
     UpdateRuleRouting {
         id: Uuid,
         masks: Vec<String>,
@@ -572,6 +617,8 @@ pub enum ChainProxyChange {
     DeleteRule(Uuid),
     SetDefault(RouteTarget),
     SetRules(Vec<RoutingRule>),
+    /// 一次用户操作里的多步修改：按顺序执行，结束后只校验、提交、重启一次。
+    Batch(Vec<ChainProxyChange>),
 }
 
 #[cfg(test)]
@@ -986,5 +1033,109 @@ mod tests {
         assert!(state.supports_udp_target(&state.default_route));
         state.pools[0].members.push(state.nodes[1].id);
         assert!(!state.supports_udp_target(&RouteTarget::Chain(first)));
+    }
+
+    #[test]
+    fn batch_validates_once_after_every_step_and_rolls_back_as_a_whole() {
+        let mut state = topology();
+        let chain = state.chains[0].clone();
+        let pool = state.pools[0].id;
+        // 单独删除会被引用检查拒绝；按顺序放进一个 Batch 就能一次完成。
+        state
+            .apply(ChainProxyChange::Batch(vec![
+                ChainProxyChange::SetDefault(RouteTarget::Direct),
+                ChainProxyChange::DeleteChain(chain.id),
+                ChainProxyChange::DeletePool(pool),
+            ]))
+            .unwrap();
+        assert!(state.pools.is_empty());
+        assert_eq!(state.chains.len(), 1);
+        assert_eq!(state.default_route, RouteTarget::Direct);
+
+        // 任一步失败时调用方丢弃整份修改（菜单在提交前用克隆预演，提交路径重新读取 state）。
+        let before = state.clone();
+        let mut candidate = state.clone();
+        assert!(candidate
+            .apply(ChainProxyChange::Batch(vec![
+                ChainProxyChange::SetEnabled(true),
+                ChainProxyChange::DeleteRule(Uuid::new_v4()),
+            ]))
+            .is_err());
+        assert_eq!(state, before);
+
+        // 最后一步之后才校验：中间出现的悬空引用只要最终消失就允许。
+        let mut candidate = state.clone();
+        let missing = Uuid::new_v4();
+        assert!(candidate
+            .apply(ChainProxyChange::Batch(vec![ChainProxyChange::SetDefault(
+                RouteTarget::Chain(missing)
+            )]))
+            .unwrap_err()
+            .to_string()
+            .contains("不存在的 Chain"));
+        assert!(state
+            .apply(ChainProxyChange::Batch(vec![ChainProxyChange::Batch(
+                Vec::new()
+            )]))
+            .unwrap_err()
+            .to_string()
+            .contains("不能嵌套"));
+    }
+
+    #[test]
+    fn batch_keeps_the_legacy_layout_only_for_select_and_enable() {
+        let node = parse_share_uri("socks5://127.0.0.1:10004#legacy").unwrap();
+        let mut state = ChainProxyState {
+            nodes: vec![node.clone()],
+            active_node: Some(node.id),
+            ..ChainProxyState::default()
+        };
+        state.migrate_legacy().unwrap();
+        let mut enabled = state.clone();
+        enabled
+            .apply(ChainProxyChange::Batch(vec![
+                ChainProxyChange::Select(node.id),
+                ChainProxyChange::SetEnabled(true),
+            ]))
+            .unwrap();
+        assert!(enabled.legacy_layout);
+        let mut changed = state.clone();
+        changed
+            .apply(ChainProxyChange::Batch(vec![
+                ChainProxyChange::SetEnabled(true),
+                ChainProxyChange::SetRules(Vec::new()),
+            ]))
+            .unwrap();
+        assert!(!changed.legacy_layout);
+    }
+
+    #[test]
+    fn replace_node_keeps_the_id_and_every_reference() {
+        let mut state = topology();
+        let old = state.nodes[0].clone();
+        let mut replacement =
+            parse_share_uri("ss://YWVzLTEyOC1nY206cGFzcw==@127.0.0.1:10009#first").unwrap();
+        replacement.id = old.id;
+        state
+            .apply(ChainProxyChange::ReplaceNode(replacement.clone()))
+            .unwrap();
+        assert_eq!(state.nodes[0], replacement);
+        assert!(state.pools[0].members.contains(&old.id));
+        assert_eq!(state.chains[1].hops, vec![ChainHop::Node(old.id)]);
+
+        let mut renamed = replacement.clone();
+        renamed.name = "second".to_owned();
+        assert!(state
+            .apply(ChainProxyChange::ReplaceNode(renamed))
+            .unwrap_err()
+            .to_string()
+            .contains("名称已存在"));
+        let mut unknown = replacement;
+        unknown.id = Uuid::new_v4();
+        assert!(state
+            .apply(ChainProxyChange::ReplaceNode(unknown))
+            .unwrap_err()
+            .to_string()
+            .contains("未找到"));
     }
 }

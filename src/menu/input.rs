@@ -246,6 +246,33 @@ pub(crate) fn read_menu_choice(
     }
 }
 
+/// 编号以外还接受字母（如 c、a、all）或回车默认值的菜单输入。`parse` 收到去掉首尾空白的输入，
+/// 返回 None 时提示无效并重新读取；空行不提示。输入 0 时同 `read_menu_choice` 一样标记返回上一级。
+pub(crate) fn read_choice<T>(
+    reader: &mut impl BufRead,
+    writer: &mut impl Write,
+    prompt: &str,
+    parse: impl Fn(&str) -> Option<T>,
+) -> Result<T> {
+    loop {
+        write!(writer, "{prompt}")?;
+        writer.flush().context("输出菜单提示失败")?;
+        let value = line(reader)?;
+        let value = value.trim();
+        if let Some(choice) = parse(value) {
+            RETURNED.with(|returned| returned.set(value == "0"));
+            return Ok(choice);
+        }
+        if !value.is_empty() {
+            writeln!(writer, "无效序号！")?;
+        }
+    }
+}
+
+pub(crate) fn choice<T>(prompt: &str, parse: impl Fn(&str) -> Option<T>) -> Result<T> {
+    read_choice(&mut io::stdin().lock(), &mut io::stdout(), prompt, parse)
+}
+
 pub(crate) fn text(
     prompt: impl AsRef<str>,
     default: Option<&str>,
@@ -416,6 +443,44 @@ mod tests {
             },
         );
         (result, String::from_utf8(output).unwrap())
+    }
+
+    #[test]
+    fn keyed_choice_accepts_letters_defaults_and_marks_return() {
+        let parse = |value: &str| match value {
+            "" => Some("default"),
+            "c" => Some("custom"),
+            "all" => Some("all"),
+            "0" => Some("back"),
+            _ => None,
+        };
+        let mut output = Vec::new();
+        assert_eq!(
+            read_choice(&mut Cursor::new("x\n  c \n"), &mut output, "请选择: ", parse).unwrap(),
+            "custom"
+        );
+        let output = String::from_utf8(output).unwrap();
+        assert_eq!(output.matches("无效序号！").count(), 1);
+        assert_eq!(output.matches("请选择: ").count(), 2);
+        assert!(!returned_to_parent());
+        let mut sink = Vec::new();
+        assert_eq!(
+            read_choice(&mut Cursor::new("\n"), &mut sink, "", parse).unwrap(),
+            "default"
+        );
+        assert_eq!(
+            read_choice(&mut Cursor::new("0\n"), &mut sink, "", parse).unwrap(),
+            "back"
+        );
+        assert!(returned_to_parent());
+        reset_navigation();
+        // 空行不算无效输入，也不提示；输入结束返回 EOF。
+        let strict = |value: &str| (value == "all").then_some(());
+        let mut output = Vec::new();
+        assert!(read_choice(&mut Cursor::new("\n"), &mut output, "> ", strict)
+            .unwrap_err()
+            .is::<MenuEof>());
+        assert!(!String::from_utf8(output).unwrap().contains("无效序号"));
     }
 
     #[test]

@@ -33,7 +33,7 @@ const DEFAULT_PROXY_PROBE_URL: &str = "https://www.gstatic.com/generate_204";
 const SHADOWSOCKS_USER_INFO: &AsciiSet = &NON_ALPHANUMERIC.remove(b':');
 const SHADOWSOCKS_SERVER_MISSING: &str = "Shadowsocks 链接缺少完整的 @主机:端口；如果密码包含 ? 或 #，请先对密码做百分号编码（? 写成 %3F，# 写成 %23），否则会与插件参数、节点名称混淆";
 
-fn validate_mask(mask: &str) -> Result<()> {
+pub(crate) fn validate_mask(mask: &str) -> Result<()> {
     if mask.is_empty() || mask.len() > 255 || mask.chars().any(char::is_control) {
         bail!("路由 mask 必须为 1..=255 字节且不能包含控制字符");
     }
@@ -453,7 +453,7 @@ pub fn parse_share_uri_with_notices(input: &str) -> Result<(ChainNode, Vec<Strin
         "tuic" => return parse_tuic(input),
         "anytls" => return parse_anytls(input),
         "wireguard" | "wg" | "warp" => {
-            bail!("WireGuard 没有统一的分享链接格式；请在节点管理里用“导入 WireGuard 配置文件”导入 wg-quick 的 .conf 文件")
+            bail!("WireGuard 没有统一的分享链接格式；请在“添加节点”里直接输入 wg-quick 配置文件（.conf）的路径")
         }
         "socks" | "socks5" => parse_url_proxy(input, ProxyKind::Socks),
         "http" => parse_url_proxy(input, ProxyKind::Http),
@@ -2903,7 +2903,7 @@ mod tests {
         let error = parse_share_uri("wireguard://example.com:51820")
             .unwrap_err()
             .to_string();
-        assert!(error.contains("导入 WireGuard 配置文件"), "{error}");
+        assert!(error.contains("配置文件（.conf）的路径"), "{error}");
     }
 
     #[test]
