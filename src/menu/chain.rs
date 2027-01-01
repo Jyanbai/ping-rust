@@ -66,6 +66,11 @@ fn load() -> Result<ChainProxyState> {
     Ok(config::load_state()?.chain_proxy)
 }
 
+/// 用户管理保存的单用户路由（用户节点 → 出口）。
+fn user_routes() -> Result<std::collections::BTreeMap<Uuid, config::ProfileRoute>> {
+    crate::users::profile_routes(std::path::Path::new(crate::utils::CONFIG_DIR))
+}
+
 /// 三级页面：照原版先 `_header` 清屏重画，再写标题和一条线。
 fn page(title: &str) -> Result<()> {
     ui::header(title)?;
@@ -347,11 +352,13 @@ async fn add_node() -> Result<()> {
     }
     let change = plan::add_node_change(&state, node.clone());
     // 覆盖正在被规则使用的节点会改 shoes 配置：和后面的规则合成一次提交。
+    let routes = user_routes()?;
     let in_use = existing.is_some_and(|existing| {
-        state
-            .chains
-            .iter()
-            .any(|chain| chain.hops.contains(&ChainHop::Node(existing.id)))
+        plan::node_used_by_user_routes(&state, existing.id, &routes)
+            || state
+                .chains
+                .iter()
+                .any(|chain| chain.hops.contains(&ChainHop::Node(existing.id)))
             || state
                 .pools
                 .iter()
@@ -1045,22 +1052,40 @@ fn pick_one_or_all(count: usize) -> Result<Pick> {
     picked.ok_or_else(input::back)
 }
 
-/// 删除前用原版的 ! 样式说明会连带删除哪些规则、这些流量之后走哪里；
-/// 只有规则受影响时才需要确认。
+/// 删除前用原版的 ! 样式先列出全部影响（连带删除的分流、负载均衡组少的成员、
+/// 改出口的轮流分流、一并删除的组和多跳），确认后才提交；没有影响时直接删除。
 async fn remove(label: &str, removal: plan::Removal) -> Result<()> {
-    if !removal.removed_routes.is_empty() {
+    // 单用户路由还用着要删的对象时提交一定失败：先说明，不进入确认。
+    let blocked = plan::blocked_user_routes(&removal, &user_routes()?);
+    if !blocked.is_empty() {
+        let profiles = config::load_state()?.profiles;
         println!();
-        ui::warn(format!("{label} 正在被分流规则使用，删除后:"));
+        ui::err(format!("{label} 正在被用户节点的单独路由使用，不能删除:"));
+        for id in blocked {
+            let name = profiles
+                .iter()
+                .find(|profile| profile.id == id)
+                .map_or_else(|| id.to_string(), |profile| profile.name.clone());
+            println!("    {} 用户节点 {name}", "•".cyan());
+        }
+        ui::text("  请先把这些用户节点的路由改回全局规则（prs users route <节点> global），再删除");
+        return Ok(());
+    }
+    if !removal.removed_routes.is_empty() || !removal.notes.is_empty() {
+        println!();
+        ui::warn(format!("删除 {label} 会同时:"));
         for route in &removal.removed_routes {
-            println!("    {} 删除规则 {route}", "•".cyan());
+            println!("    {} 删除分流 {route}", "•".cyan());
         }
         for note in &removal.notes {
             println!("    {} {note}", "•".cyan());
         }
-        ui::text(format!(
-            "  这些流量改按其余规则分流，没有匹配的走 {}",
-            removal.fallback
-        ));
+        if !removal.removed_routes.is_empty() {
+            ui::text(format!(
+                "  这些流量改按其余规则分流，没有匹配的走 {}",
+                removal.fallback
+            ));
+        }
         if !input::confirm("确认删除?", false)? {
             ui::info("已取消");
             return Ok(());
@@ -1068,11 +1093,7 @@ async fn remove(label: &str, removal: plan::Removal) -> Result<()> {
     }
     commit(removal.changes).await?;
     ui::ok(format!("已删除: {label}"));
-    if removal.removed_routes.is_empty() {
-        for note in &removal.notes {
-            ui::text(note);
-        }
-    } else {
+    if !removal.removed_routes.is_empty() {
         ui::ok("已清理相关分流规则");
     }
     Ok(())

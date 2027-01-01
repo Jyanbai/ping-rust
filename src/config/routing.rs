@@ -121,6 +121,71 @@ pub(super) fn render_rules(state: &ChainProxyState) -> Vec<ServerRule> {
     rules
 }
 
+/// 用户管理里的单用户路由，优先于全局分流规则。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ProfileRoute {
+    Direct,
+    /// 一个链式代理节点。
+    Node(Uuid),
+    /// 一条 Chain（可以多跳）。
+    Chain(Uuid),
+    /// 一个 Pool（负载均衡组）。
+    Pool(Uuid),
+}
+
+fn node_shoes_value(state: &ChainProxyState, id: Uuid) -> Option<Value> {
+    state
+        .nodes
+        .iter()
+        .find(|node| node.id == id)
+        .map(|node| node.shoes_value().expect("validated client serializes"))
+}
+
+fn catch_all(client: Value) -> Vec<ServerRule> {
+    ["0.0.0.0/0", "::/0"]
+        .into_iter()
+        .map(|mask| {
+            ServerRule::Inline(ChainRule {
+                masks: RuleMasks::One(RuleMask::Legacy(mask.to_owned())),
+                action: "allow".to_owned(),
+                client_chains: Some(client.clone()),
+            })
+        })
+        .collect()
+}
+
+/// 把单用户路由渲染成这个节点的全部规则：所有流量走同一个出口，不再套用全局分流规则。
+/// 路由指向的链式节点、Chain 或 Pool 已不存在时返回错误。
+pub(crate) fn render_profile_route(
+    state: &ChainProxyState,
+    route: &ProfileRoute,
+) -> Option<Vec<ServerRule>> {
+    let client = match route {
+        ProfileRoute::Direct => {
+            return Some(vec![ServerRule::Group("allow-all-direct".to_owned())]);
+        }
+        ProfileRoute::Node(id) => {
+            let node = node_shoes_value(state, *id)?;
+            crate::yaml::to_value(ChainYaml { chain: vec![node] }).expect("chain serializes")
+        }
+        ProfileRoute::Chain(id) => {
+            state.chains.iter().find(|chain| chain.id == *id)?;
+            chain_value(state, *id)
+        }
+        ProfileRoute::Pool(id) => {
+            let pool = state.pools.iter().find(|pool| pool.id == *id)?;
+            let members = pool
+                .members
+                .iter()
+                .map(|member| node_shoes_value(state, *member))
+                .collect::<Option<Vec<_>>>()?;
+            let pool = crate::yaml::to_value(PoolYaml { pool: members }).expect("pool serializes");
+            crate::yaml::to_value(ChainYaml { chain: vec![pool] }).expect("chain serializes")
+        }
+    };
+    Some(catch_all(client))
+}
+
 /// Render the v0.2.x spelling of the v2 rules. This is used only while reading
 /// a configuration written before shoes gained the typed `domain_pattern`
 /// mask. The state remains authoritative and callers must immediately rewrite
@@ -304,6 +369,32 @@ mod tests {
             "config::routing::tests::pinned_schema_accepts_both_h2mux_modes_in_chain_and_pool",
             render_rules(&state),
         );
+    }
+
+    #[test]
+    fn profile_routes_send_all_traffic_to_one_exit_and_are_recognized() {
+        let state = fixture();
+        let routes = [
+            ProfileRoute::Direct,
+            ProfileRoute::Node(state.nodes[0].id),
+            ProfileRoute::Chain(state.chains[0].id),
+            ProfileRoute::Pool(state.pools[0].id),
+        ];
+        for route in &routes {
+            let rules = render_profile_route(&state, route).unwrap();
+            assert_dry_run_accepts(
+                "config::routing::tests::profile_routes_send_all_traffic_to_one_exit_and_are_recognized",
+                rules,
+            );
+        }
+        let chain = render_profile_route(&state, &routes[2]).unwrap();
+        assert_eq!(chain.len(), 2);
+        assert_eq!(
+            crate::yaml::to_value(&chain).unwrap()[0]["client_chains"],
+            chain_value(&state, state.chains[0].id)
+        );
+        assert!(render_profile_route(&state, &ProfileRoute::Node(Uuid::new_v4())).is_none());
+        assert!(render_profile_route(&state, &ProfileRoute::Pool(Uuid::new_v4())).is_none());
     }
 
     fn assert_dry_run_accepts(test: &str, rules: Vec<ServerRule>) {
