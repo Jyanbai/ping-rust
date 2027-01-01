@@ -245,6 +245,61 @@ class GateTests(unittest.TestCase):
                 api.status('a' * 40, 'failure', 'blocked')
             self.assertEqual(len(api.history), 4)
 
+    def test_checks_only_queued_or_running_publish_pending_not_failure(self):
+        """必需检查只是还在排队或运行、其他条件都满足时发 pending，不发 failure，免得叫醒订阅 PR 的会话。"""
+        class RecordingAPI(CollectorAPI):
+            def status(self, sha, state, description):
+                self.statuses.append(state)
+                self.descriptions = getattr(self, 'descriptions', []) + [description]
+
+        for status in ['queued', 'in_progress', 'requested', 'waiting', 'pending']:
+            with self.subTest(status=status):
+                api = RecordingAPI(self)
+                api.run.update(status=status, conclusion=None)
+                errors = inspect_pr(api, 7, self.policy)
+                # 仍然不是通过：返回未满足项，状态不是 success。
+                self.assertTrue(errors)
+                self.assertEqual(api.statuses, ['pending', 'pending'])
+                self.assertNotIn('未满足', api.descriptions[-1])
+                # 还在运行的套件不读取 jobs。
+                self.assertFalse([c for c in api.calls if '/attempts/' in c])
+
+    def test_running_checks_still_fail_when_anything_else_is_unmet(self):
+        """有检查失败、审查有 P0/P1、缺审查结论或缺运行时，即使还有检查在跑也发 failure。"""
+        class TwoSuites(CollectorAPI):
+            def __init__(self, case, other):
+                super().__init__(case)
+                self.other = other
+
+            def pages(self, path, key=None):
+                rows = super().pages(path, key)
+                if path.startswith('actions/runs?') and self.other:
+                    rows.append(dict(copy.deepcopy(self.run), id=2, path='.github/workflows/other.yml', **self.other))
+                return rows
+
+            def request(self, path):
+                if path == 'actions/runs/2':
+                    return dict(copy.deepcopy(self.run), id=2, path='.github/workflows/other.yml', **self.other)
+                return super().request(path)
+
+        policy = {'ci.yml': {'unit': ['Test']}, 'other.yml': {'unit': ['Test']}}
+        running = {'status': 'in_progress', 'conclusion': None}
+        for name, other, comments in [
+            ('another suite failed', {'status': 'completed', 'conclusion': 'failure'}, None),
+            ('another suite cancelled', {'status': 'completed', 'conclusion': 'cancelled'}, None),
+            ('review has P1', running, [verdict_comment('a' * 40, 'b' * 40, findings=1, blocking=1)]),
+            ('review missing', running, []),
+            ('suite missing', None, None),
+        ]:
+            with self.subTest(name=name):
+                api = TwoSuites(self, other)
+                if other is not running:
+                    api.run.update(status='in_progress', conclusion=None)
+                if comments is not None:
+                    api.comments = comments
+                self.assertTrue(inspect_pr(api, 7, policy))
+                self.assertEqual(api.statuses[-1], 'failure')
+
     def setUp(self):
         self.sha = "a" * 40
         self.policy = {"ci.yml": {"unit": ["Test"]}}
@@ -661,8 +716,10 @@ class GateWorkflowTests(unittest.TestCase):
         return 'issue_comment', {'issue': issue, 'comment': {'body': body, 'author_association': association}, **changes}
 
     @staticmethod
-    def run_of(*numbers, trigger='pull_request', sha='a' * 40):
-        return 'workflow_run', {'workflow_run': {'event': trigger, 'head_sha': sha, 'pull_requests': [{'number': n} for n in numbers]}}
+    def run_of(*numbers, trigger='pull_request', sha='a' * 40, pr_head=None):
+        """workflow_run 事件；pull_requests 和接口一样带 PR 当前的 head，默认就是这次运行的提交。"""
+        prs = [{'number': n, 'head': {'sha': pr_head or sha}} for n in numbers]
+        return 'workflow_run', {'workflow_run': {'event': trigger, 'head_sha': sha, 'pull_requests': prs}}
 
     def test_other_prs_cannot_displace_a_queued_check(self):
         """同一并发组里新的运行会取消排队中的那个，所以一个 PR 的事件只能和自己的事件排队。"""
@@ -692,6 +749,60 @@ class GateWorkflowTests(unittest.TestCase):
         decisions = [self.decide('workflow_dispatch', {}, run_id=n, ref='refs/heads/feature', pr='7') for n in (101, 102)]
         self.assertEqual({runs for _, runs in decisions}, {False})
         self.assertEqual(len({group for group, _ in decisions}), 2)
+
+
+    def test_old_commit_runs_neither_run_nor_displace_a_queued_check(self):
+        """推送新提交后，旧提交的运行事件仍带着 PR 编号，但 PR 的 head 已经换了：单独成组，也不运行。"""
+        own_group, runs = self.decide(*self.run_of(7))
+        self.assertTrue(runs)
+        old = self.run_of(7, sha='c' * 40, pr_head='a' * 40)
+        (first, runs), (second, _) = self.decide(*old, run_id=101), self.decide(*old, run_id=102)
+        self.assertFalse(runs)
+        self.assertNotEqual(first, second)
+        self.assertNotIn(own_group, (first, second))
+        # 来自 fork 的 PR 在事件里没有 pull_requests，不能当成提交对不上。
+        group, runs = self.decide(*self.run_of(sha='c' * 40))
+        self.assertTrue(runs)
+        self.assertEqual(self.decide(*self.run_of(sha='c' * 40), run_id=2)[0], group)
+
+    def test_pull_request_target_trigger_is_removed(self):
+        """public 仓库默认不再放行 pull_request_target，这个入口每次都 startup_failure；靠 workflow_run 的 requested/in_progress。"""
+        on = self.section('\non:\n', '\npermissions:\n')
+        self.assertNotIn('pull_request_target', self.TEXT)
+        self.assertNotIn('github.event.pull_request', self.TEXT)
+        self.assertIn('    types: [requested, in_progress, completed]\n', on)
+        self.assertIn('  schedule:\n', on)
+        self.assertIn('  workflow_dispatch:\n', on)
+        # 文档写明只有定时检查能发现的情况和手动触发方法。
+        doc = (ROOT / 'docs/PR_MERGE_GATE.md').read_text(encoding='utf-8')
+        self.assertNotIn('pull_request_target', doc)
+        self.assertIn('actions/workflows/pr-merge-gate.yml/dispatches', doc)
+
+    def test_pull_request_shaped_event_is_not_a_separate_entry(self):
+        """脚本不再有 pull_request 事件入口：这种事件和定时检查一样扫描全部打开的 PR。"""
+        from unittest.mock import patch
+        import os
+
+        class ScanAPI:
+            def __init__(self):
+                self.calls, self.statuses = [], []
+
+            def pages(self, path, key=None):
+                self.calls.append(path)
+                return []
+
+            def request(self, path):
+                self.calls.append(path)
+                raise AssertionError(path)
+
+            def status(self, sha, state, description):
+                self.statuses.append((sha, state))
+
+        api = ScanAPI()
+        event = {'pull_request': {'number': 7, 'head': {'sha': 'a' * 40}}}
+        with patch.dict(os.environ, {'PR_NUMBER': '', 'DRY_RUN': 'false'}):
+            run_event(api, event, {})
+        self.assertEqual((api.calls, api.statuses), (['pulls?state=open&base=main'], []))
 
 
 class CodexEvidenceTests(unittest.TestCase):
