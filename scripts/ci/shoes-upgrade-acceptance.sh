@@ -187,7 +187,7 @@ for _ in $(seq 1 50); do
   sleep 0.1
 done
 export PING_RUST_CHAIN_TEST_URL=http://127.0.0.1:18082/
-expect "$(dirname "$0")/migrated-chain-probe.exp" "$NEW" \
+LC_ALL=C.UTF-8 expect "$(dirname "$0")/migrated-chain-probe.exp" "$NEW" \
   >"$WORK/records/migrated-chain-probe.txt" 2>&1
 grep -Eq '\[[0-9]+ ms\] legacy-reality-hop \(' "$WORK/records/migrated-chain-probe.txt"
 grep -Eq '可用 \([0-9]+ ms\)' "$WORK/records/migrated-chain-probe.txt"

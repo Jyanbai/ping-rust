@@ -24,7 +24,7 @@ socks_uri="$(grep -Eo -m 1 'socks5?://[^[:space:]]+' <<< "$socks_uri")"
 test -n "$socks_uri"
 # 添加节点时直接把所有流量交给它（旧菜单的 add + enable），节点名取链接的 # 部分。
 socks_name="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.unquote(sys.argv[1].rsplit("#", 1)[1]))' "$socks_uri")"
-expect "$EXPECT_SCRIPT" "$NEW" add_and_route "$socks_uri" a "$socks_name"
+LC_ALL=C.UTF-8 expect "$EXPECT_SCRIPT" "$NEW" add_and_route "$socks_uri" a "$socks_name"
 
 ls -la /etc/shoes /etc/shoes/profiles
 for f in /etc/shoes/config.yaml /etc/shoes/ping-rust-state.json; do test -s "$f"; done
@@ -76,7 +76,7 @@ grep -H -v '^exit=0$' -x "$WORK"/new/* /dev/null | grep 'exit=' || true
 echo "backward compatibility: PASS"
 
 echo "== read state with a Netflix routing preset using $OLD_TAG"
-expect "$EXPECT_SCRIPT" "$NEW" route 2 直连
+LC_ALL=C.UTF-8 expect "$EXPECT_SCRIPT" "$NEW" route 2 直连
 jq -e '.chain_proxy.rules[0] | .name == "预设：Netflix" and .enabled == true
   and .target == "Direct" and (.masks | index("netflix.com") != null)' \
   /etc/shoes/ping-rust-state.json >/dev/null
@@ -328,7 +328,7 @@ hy2_uri='hysteria2://compat-password@192.0.2.20:8443?sni=hy2.example.com&alpn=h3
 tuic_uri='tuic://01234567-89ab-4def-8123-456789abcdef:compat-password@192.0.2.21:8443?sni=tuic.example.com&alpn=h3#compat-tuic'
 anytls_uri='anytls://compat-password@192.0.2.22:443?sni=anytls.example.com#compat-anytls'
 for uri in "$hy2_uri" "$tuic_uri" "$anytls_uri"; do
-  expect "$EXPECT_SCRIPT" "$NEW" add "$uri"
+  LC_ALL=C.UTF-8 expect "$EXPECT_SCRIPT" "$NEW" add "$uri"
 done
 # WireGuard comes from a wg-quick .conf path typed into the same “添加节点” input. The keys are fixed
 # test values (private key: 32 bytes of 0x29; peer: public key of 32 bytes of 0x2a).
@@ -345,8 +345,8 @@ AllowedIPs = 0.0.0.0/0, ::/0
 Endpoint = 192.0.2.23:51820
 CONF
 chmod 600 "$wg_conf"
-expect "$EXPECT_SCRIPT" "$NEW" import_wireguard_back
-expect "$EXPECT_SCRIPT" "$NEW" import_wireguard "$wg_conf"
+LC_ALL=C.UTF-8 expect "$EXPECT_SCRIPT" "$NEW" import_wireguard_back
+LC_ALL=C.UTF-8 expect "$EXPECT_SCRIPT" "$NEW" import_wireguard "$wg_conf"
 python3 - "$WORK/before-hy2-state.json" /etc/shoes/ping-rust-state.json <<'PY'
 import json
 import sys
