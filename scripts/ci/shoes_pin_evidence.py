@@ -15,9 +15,9 @@ import tempfile
 
 REPOSITORY = "https://github.com/cfal/shoes"
 API = "https://api.github.com/repos/cfal/shoes"
-BASELINE = "v0.3.8"
-BASELINE_COMMIT = "7680938b96a245a21d9e481ad009205b956e4436"
-BASELINE_MUSL_SHA256 = "83a31e39a622b0a28d74b8c73488bb8aa42b1758251b355685f65c80f484e5a6"
+BASELINE = "v0.4.0"
+BASELINE_COMMIT = "9ca63e8082c74b902dd521f8b4307ede962ceac1"
+BASELINE_MUSL_SHA256 = "357423050bd798caf7d1c1fc0411011f27cf8fbed6c2943372a03fc423b8bbcb"
 LIMIT = 128 * 1024 * 1024
 SUPPORTED_ASSETS = {
     f"shoes-{arch}-unknown-linux-{libc}.tar.gz": (arch, libc)

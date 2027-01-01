@@ -20,7 +20,11 @@ const RESET_FAILED_COMMAND: &[&str] = &["reset-failed", SERVICE_NAME];
 const ENABLE_NOW_COMMAND: &[&str] = &["enable", "--now", SERVICE_NAME];
 const START_COMMAND: &[&str] = &["start", SERVICE_NAME];
 const RESTART_COMMAND: &[&str] = &["restart", SERVICE_NAME];
-const SHOES_V037_HOT_RELOAD_REVISION: &str = "ee44a397e6850193e86a1ae66639f037f963822d";
+/// 之前的 pin：ping-rust 换 pin 后，仍装着这些源码版本的节点继续使用热重载。
+const PREVIOUS_PIN_HOT_RELOAD_REVISIONS: &[&str] = &[
+    "ee44a397e6850193e86a1ae66639f037f963822d", // v0.3.7
+    "7680938b96a245a21d9e481ad009205b956e4436", // v0.3.8
+];
 
 pub struct ServiceSnapshot {
     unit_contents: Option<Vec<u8>>,
@@ -115,7 +119,8 @@ impl HotReloadReadiness {
 fn hot_reload_supported(shoes: &installer::ShoesProvenance) -> bool {
     shoes.source == "verified-pin"
         && shoes.revision.as_deref().is_some_and(|revision| {
-            revision == installer::verified_pin() || revision == SHOES_V037_HOT_RELOAD_REVISION
+            revision == installer::verified_pin()
+                || PREVIOUS_PIN_HOT_RELOAD_REVISIONS.contains(&revision)
         })
 }
 

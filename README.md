@@ -52,7 +52,7 @@ bash <(curl --proto '=https' --tlsv1.2 -fsSL \
 
 ## 功能
 
-- 默认安装固定的 shoes Release（当前源码为 `v0.3.8`，见 `src/installer.rs` 的 `SHOES_RELEASE_TAG`），不跟随上游 latest；上游有更新 Release 时 Update Center 仅提示“未经验证”，不会自动安装
+- 默认安装固定的 shoes Release（当前源码为 `v0.4.0`，见 `src/installer.rs` 的 `SHOES_RELEASE_TAG`），不跟随上游 latest；上游有更新 Release 时 Update Center 仅提示“未经验证”，不会自动安装
 - 从 GitHub Release 下载 shoes，自动匹配 x86_64/aarch64 与 GNU/musl，强制校验官方 SHA-256 digest；GNU 资产不兼容时安全回退 static musl
 - 使用 cargo 从与 schema CI 相同的 cfal/shoes 固定源码提交编译安装；低于 1 GiB 内存时自动单任务并关闭 LTO，避免换页风暴
 - 生成经过固定 shoes schema 验证的协议预设；每项均是可直接部署的完整协议栈
@@ -294,7 +294,7 @@ shoes: • running
 
 ### Hot Reload
 
-热重载要求 shoes 来源为 `verified-pin`，revision 等于 `7680938b96a245a21d9e481ad009205b956e4436`（v0.3.8）或 `ee44a397e6850193e86a1ae66639f037f963822d`（v0.3.7）。只更新 ping-rust 不会使已装的 v0.3.7 源码构建失去热重载资格。热重载仍要求服务已运行、unit 内容与加载路径未被修改、没有 drop-in。默认一键安装使用 GitHub Release 来源，因此不启用 Verified Hot Reload。watcher 的行为以[固定 pin 的热重载验收](docs/SHOES_PIN_UPGRADE.md)为准。
+热重载要求 shoes 来源为 `verified-pin`，revision 等于 `9ca63e8082c74b902dd521f8b4307ede962ceac1`（v0.4.0）、`7680938b96a245a21d9e481ad009205b956e4436`（v0.3.8）或 `ee44a397e6850193e86a1ae66639f037f963822d`（v0.3.7）。只更新 ping-rust 不会使已装的 v0.3.7 或 v0.3.8 源码构建失去热重载资格。热重载仍要求服务已运行、unit 内容与加载路径未被修改、没有 drop-in。默认一键安装使用 GitHub Release 来源，因此不启用 Verified Hot Reload。watcher 的行为以[固定 pin 的热重载验收](docs/SHOES_PIN_UPGRADE.md)为准。
 
 在 `prs → 6) 更新 → shoes 内核` 中选择已验证固定 pin，或执行：
 
@@ -669,7 +669,7 @@ TLS_ACCEPTANCE_RESULTS_DIR="$RUNNER_TEMP/tls-results" \
 
 两个目录须为绝对路径、互不包含且尚未创建。只上传结果目录的 `results.jsonl`，不要上传私有目录或 systemd 日志。全部 28 行用例通过才退出 `0`；准备失败、用例缺失、纯超时或拒绝证据不足均退出 `1`，可按 `phase` 排查。正例要求原样导出可通，且用 OpenSSL 独立核对公钥指纹。错误凭据用例中，TUIC 的密码和 UUID 两种独立变体都必须被拒；未知证书用例移除固定字段且不提供信任材料；异钥用例保留原始导出、SNI 和凭据，仅替换服务端自签证书及密钥，要求因公钥不匹配被拒。任一负例收到 marker 或命中 HTTP 源站都是失败。
 
-验收固定 shoes v0.3.8（x86_64 Linux musl）和 sing-box v1.14.2（Linux amd64），下载有限时和重试，提取前校验 SHA-256。更新版本时同步更新脚本中的摘要、拒绝预期和本节说明。
+验收固定 shoes v0.4.0（x86_64 Linux musl）和 sing-box v1.14.2（Linux amd64），下载有限时和重试，提取前校验 SHA-256。更新版本时同步更新脚本中的摘要、拒绝预期和本节说明。
 
 ## 仓库结构
 
@@ -789,9 +789,13 @@ ping-rust/
 
 
 
-### shoes v0.3.8 pin
+### shoes v0.4.0 pin
 
-当前源码默认使用 shoes v0.3.8 的 GitHub Release，源码安装固定到 commit `7680938b96a245a21d9e481ad009205b956e4436`。`shoes --version` 仍为版本、`target:`、`compiler:` 三行，ping-rust 只读取首行。取证范围和兼容验收要求见 [shoes pin 升级检查清单](docs/SHOES_PIN_UPGRADE.md)。
+当前源码默认使用 shoes v0.4.0 的 GitHub Release，源码安装固定到 commit `9ca63e8082c74b902dd521f8b4307ede962ceac1`（上一个 pin 为 v0.3.8，`7680938b96a245a21d9e481ad009205b956e4436`）。`shoes --version` 仍为版本、`target:`、`compiler:` 三行，ping-rust 只读取首行。取证范围和兼容验收要求见 [shoes pin 升级检查清单](docs/SHOES_PIN_UPGRADE.md)。
+
+v0.4.0 起 shoes 拒绝配置里的未知字段和已删除的旧字段（`global_limits`、`client_proxy`、`client_proxies`、TLS 客户端的 `shadowtls_password`、VMess 的 `aead`/`force_aead`、TLS 服务端的 `sni_targets`/`targets`/`default_target`）。ping-rust 生成的配置不含这些字段，v0.3.x 与 v0.4.0 都能读取，已有节点无需迁移。手工改过 `/etc/shoes/config.yaml` 的节点，升级 shoes 前先用新版二进制执行 `shoes check /etc/shoes/config.yaml`；Update Center 在新版 shoes 无法加载现有配置时会恢复旧二进制。请先升级 ping-rust，再升级 shoes：早于 H2MUX 写法修正的 ping-rust 写出的链式 H2MUX 配置（最大 streams 模式）不被 v0.4.0 接受。
+
+v0.4.0 的 VLESS/VMess 入站对 XUDP 先按主机名匹配规则。链式代理的域名规则（含内置预设）因此也作用于经 XUDP 的 UDP：命中的 UDP 走对应 Chain，由出口解析域名；出口不支持 UDP（如 Trojan）时请求失败，不再像 v0.3.8 那样先按本机 DNS 解析后落到其他规则。
 
 ### shoes v0.3.7 升级记录
 

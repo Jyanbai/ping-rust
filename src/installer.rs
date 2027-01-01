@@ -24,10 +24,10 @@ use crate::{config, performance, utils};
 
 const RELEASE_TAG_API_PREFIX: &str = "https://api.github.com/repos/cfal/shoes/releases/tags/";
 /// 经过验收的 shoes GitHub Release；默认安装、bootstrap 与 `update --method release` 只安装此 tag。
-pub const SHOES_RELEASE_TAG: &str = "v0.3.8";
+pub const SHOES_RELEASE_TAG: &str = "v0.4.0";
 const SHOES_GIT_REPOSITORY: &str = "https://github.com/cfal/shoes";
-const SHOES_SCHEMA_REVISION: &str = "7680938b96a245a21d9e481ad009205b956e4436";
-const SHOES_SCHEMA_VERSION: &str = "0.3.8";
+const SHOES_SCHEMA_REVISION: &str = "9ca63e8082c74b902dd521f8b4307ede962ceac1";
+const SHOES_SCHEMA_VERSION: &str = "0.4.0";
 const MAX_ARCHIVE_SIZE: u64 = 128 * 1024 * 1024;
 const MAX_BINARY_SIZE: u64 = 128 * 1024 * 1024;
 const LOW_MEMORY_THRESHOLD_KIB: u64 = 1024 * 1024;

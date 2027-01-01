@@ -50,6 +50,8 @@ class Thresholds:
 # 余量规则：success 取最小值减 100bp（允许约 4 个请求失败）；p95 取最大值约 6.7 倍并向上取整到 100 ms
 # （吸收共享 runner 抖动，仍能发现数量级恶化）；RSS 取最大值 4 倍向上取整到 16 MiB；FD 取最大值 +4。
 # 负载档位、客户端或 shoes 版本变化时必须重新校准；v0.3.7 不借用本组门槛。
+SHOES_VERSIONS = ("v0.3.7", "v0.3.8", "v0.4.0")
+DEFAULT_SHOES_VERSION = "v0.4.0"
 FROZEN = {"v0.3.8": Thresholds(success_bp=9900, p95_ms=100, rss_delta_kib=16384, fd_delta=4)}
 
 REASONS = frozenset(("arguments calibration_required dependencies prepare binary_mismatch isolation generation "
@@ -166,7 +168,7 @@ class Runner:
     def __init__(self, output, calibrate):
         self.output, self.result, self.calibrate = output, None, calibrate
         self.started = time.monotonic()
-        self.version = os.environ.get("XHTTP_SHOES_VERSION", "v0.3.8")
+        self.version = os.environ.get("XHTTP_SHOES_VERSION", DEFAULT_SHOES_VERSION)
         self.thresholds = None if calibrate else (FROZEN or {}).get(self.version)
         self.scenario, self.active, self.progress, self.interrupted = "run", None, {}, False
 
@@ -180,7 +182,7 @@ class Runner:
         reason = reason if reason is None or reason in REASONS else "internal"
         record = dict(scenario=scenario, phase=phase, status=status or ("failed" if reason else "observed"),
                       reason=reason, mode="calibrate" if self.calibrate else "regression",
-                      shoes_version=self.version if self.version in ("v0.3.7", "v0.3.8") else None,
+                      shoes_version=self.version if self.version in SHOES_VERSIONS else None,
                       xray_version=XRAY_VERSION, elapsed_ms=int((time.monotonic() - self.started) * 1000),
                       load=dict(xhttp_mode="packet-up", slots=SLOTS, waves=WAVES, per_wave=PER_WAVE,
                                 request_seconds=REQUEST_SECONDS, body_bytes=BODY_BYTES, hold_slots=4,
@@ -755,7 +757,7 @@ def main(args, output=sys.stdout, exercise=execute):
             except OSError:
                 raise Failure("result_write") from None
             try:
-                require(args in ([], ["--calibrate"]) and runner.version in ("v0.3.7", "v0.3.8"), "arguments")
+                require(args in ([], ["--calibrate"]) and runner.version in SHOES_VERSIONS, "arguments")
                 require(runner.calibrate or runner.thresholds is not None, "calibration_required")
                 with ExitStack() as cleanup:
                     exercise(runner, cleanup)
