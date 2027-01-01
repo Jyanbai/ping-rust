@@ -242,11 +242,11 @@ send -- "$action\r"
 if {$env(SOCKS5_EDIT_ACTION) eq "authentication"} {
     expect_or_fail {启用用户名 \+ 密码认证？}
 } else {
-    expect_or_fail {VPS 公网域名或 IP（默认：自动检测）（输入 0 返回）：}
+    expect_or_fail {VPS 公网域名或 IP \(直接回车自动检测\): }
 }
 send -- "$env(SOCKS5_EDIT_INPUT)\r"
 expect_or_fail $env(SOCKS5_EDIT_RESULT)
-expect_or_fail {按回车返回主菜单}
+expect_or_fail {按回车继续}
 send -- "\r"
 expect_or_fail {请选择 \[0-10\]: }
 send -- "0\r"

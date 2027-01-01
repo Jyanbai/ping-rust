@@ -21,7 +21,7 @@ proc wait_for {pattern stage} {
 }
 proc choice {value} { send -- "$value\r" }
 proc pause_then {prompt stage} {
-    wait_for {按回车返回[^\r\n.]+\.\.\.} "$stage result page"
+    wait_for {按回车继续\.\.\.} "$stage result page"
     choice ""
     wait_for $prompt "$stage redraw"
 }
@@ -50,15 +50,15 @@ wait_for $chain "chain menu"
 
 puts "\n===== 添加节点并立即用于分流 ====="
 choice 1
-wait_for {链接（输入 0 返回）：} "share link"
+wait_for {链接: } "share link"
 choice $link
-wait_for {自定义名称（默认：[^\r\n]+，输入 0 返回）：} "node name"
+wait_for {自定义名称 \[[^\r\n]+\]: } "node name"
 choice ""
-wait_for {是否立即将此节点用于分流\? \[y/N\]（输入 0 返回）：} "use now"
+wait_for {是否立即将此节点用于分流\? \[y/N\]: } "use now"
 choice y
 wait_for {请选择 \[0-6/c/a\]: } "rule type"
 choice c
-wait_for {匹配规则（输入 0 返回）：} "custom masks"
+wait_for {匹配规则: } "custom masks"
 choice walk.example.com
 set exits [wait_for {选择出口 \[1\]: } "exit list"]
 choice [number_of $exits "invalid-auth (" "exit list"]
@@ -69,7 +69,7 @@ puts "\n===== 创建负载均衡组 ====="
 choice 2
 wait_for {请选择 \[0-2\]: } "group nodes"
 choice 1
-wait_for {负载均衡组名称（默认：[^\r\n]+，输入 0 返回）：} "group name"
+wait_for {负载均衡组名称 \[[^\r\n]+\]: } "group name"
 choice ""
 wait_for {负载均衡组创建成功} "group created"
 pause_then $chain "create group"
@@ -90,7 +90,7 @@ puts "\n===== 多跳链路 ====="
 choice 1
 wait_for {请选择 \[0-2\]: } "multi-hop menu"
 choice 1
-wait_for {按顺序输入编号[^\r\n]*（输入 0 返回）：} "multi-hop hops"
+wait_for {按顺序输入编号[^\r\n]*: } "multi-hop hops"
 choice 2,1
 wait_for {已创建多跳} "multi-hop created"
 pause_then {请选择 \[0-2\]: } "create multi-hop"
@@ -116,7 +116,7 @@ puts "\n===== 删除节点（被规则使用） ====="
 choice 5
 set nodes [wait_for {选择编号: } "node list"]
 choice [number_of $nodes "invalid-auth" "node list"]
-wait_for {确认删除\? \[y/N\]（输入 0 返回）：} "delete confirmation"
+wait_for {确认删除\? \[y/N\]: } "delete confirmation"
 choice y
 wait_for {已删除:} "node deleted"
 pause_then $chain "delete node"
@@ -141,7 +141,7 @@ choice 0
 wait_for $rules "rules menu after delete list"
 puts "\n===== 清空所有规则 ====="
 choice 3
-wait_for {确认清空所有分流规则\? \[y/N\]（输入 0 返回）：} "clear confirmation"
+wait_for {确认清空所有分流规则\? \[y/N\]: } "clear confirmation"
 choice n
 pause_then $rules "clear declined"
 puts "\n===== 测试分流效果 ====="
@@ -160,7 +160,7 @@ wait_for $chain "chain menu for group deletion"
 choice 6
 wait_for {选择编号: } "group list"
 choice 1
-wait_for {确认删除\? \[y/N\]（输入 0 返回）：} "group delete confirmation"
+wait_for {确认删除\? \[y/N\]: } "group delete confirmation"
 choice y
 wait_for {已删除:} "group deleted"
 pause_then $chain "delete group"

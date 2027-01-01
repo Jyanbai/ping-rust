@@ -77,7 +77,7 @@ proc back_to_main {} {
 
 # 操作完成后的结果页：按回车回到当前子菜单，再返回主菜单。
 proc finish {} {
-    expect_or_fail {按回车返回[^\r\n.]+\.\.\.} "result page"
+    expect_or_fail {按回车继续\.\.\.} "result page"
     send_choice ""
     back_to_main
 }
@@ -114,18 +114,18 @@ proc answer_rule {key masks exit overwrite reactivate {between ""}} {
     expect_or_fail {请选择 \[0-[0-9]+/c/a\]: } "rule type"
     send_choice $key
     if {$key eq "c"} {
-        expect_or_fail {匹配规则（输入 0 返回）：} "custom masks"
+        expect_or_fail {匹配规则: } "custom masks"
         send_choice $masks
     }
     choose_exit $exit
     expect {
-        -re {仍要使用？ \[y/N\]（输入 0 返回）：} { send_choice y; exp_continue }
-        -re {是否覆盖\? \[y/N\]（输入 0 返回）：} {
+        -re {仍要使用？ \[y/N\]: } { send_choice y; exp_continue }
+        -re {是否覆盖\? \[y/N\]: } {
             if {$between ne ""} { eval $between }
             send_choice $overwrite
             exp_continue
         }
-        -re {仍要添加并启用分流？ \[y/N\]（输入 0 返回）：} { send_choice $reactivate; exp_continue }
+        -re {仍要添加并启用分流？ \[y/N\]: } { send_choice $reactivate; exp_continue }
         -re {已添加规则:} {
             global added_output
             set added_output $expect_out(buffer)
@@ -141,15 +141,15 @@ proc answer_rule {key masks exit overwrite reactivate {between ""}} {
 # 链式代理管理里的“添加节点”，停在“是否立即将此节点用于分流”。
 proc add_node {link {review y}} {
     send_choice 1
-    expect_or_fail {链接（输入 0 返回）：} "share link prompt"
+    expect_or_fail {链接: } "share link prompt"
     send_choice $link
-    set prompt [expect_or_fail {(确认按上面的说明导入？ \[Y/n\]（输入 0 返回）：|自定义名称（默认：[^\r\n]+，输入 0 返回）：)} "node review"]
+    set prompt [expect_or_fail {(确认按上面的说明导入？ \[Y/n\]: |自定义名称 \[[^\r\n]+\]: )} "node review"]
     if {[string first "确认按上面的说明导入" $prompt] >= 0} {
         send_choice $review
-        expect_or_fail {自定义名称（默认：[^\r\n]+，输入 0 返回）：} "node name prompt"
+        expect_or_fail {自定义名称 \[[^\r\n]+\]: } "node name prompt"
     }
     send_choice ""
-    expect_or_fail {是否立即将此节点用于分流\? \[y/N\]（输入 0 返回）：} "use now prompt"
+    expect_or_fail {是否立即将此节点用于分流\? \[y/N\]: } "use now prompt"
 }
 
 set result_page 1
@@ -179,10 +179,10 @@ switch -- $action {
     import_wireguard_back {
         open_chain
         send_choice 1
-        expect_or_fail {链接（输入 0 返回）：} "share link prompt"
+        expect_or_fail {链接: } "share link prompt"
         send_choice "/nonexistent/ping-rust-compat-wg.conf"
-        expect_or_fail {错误！无法读取} "missing wireguard file"
-        expect_or_fail {链接（输入 0 返回）：} "share link retry"
+        expect_or_fail {✗ 无法读取} "missing wireguard file"
+        expect_or_fail {链接: } "share link retry"
         send_choice 0
         expect_or_fail {------------- 链式代理管理} "return to chain menu"
         back_to_main
@@ -227,7 +227,7 @@ switch -- $action {
         send_choice 1
         expect_or_fail {请选择 \[0-6/c/a\]: } "rule type"
         send_choice 7
-        expect_or_fail {无效序号！} "invalid rule type"
+        expect_or_fail {✗ 无效选择} "invalid rule type"
         expect_or_fail {请选择 \[0-6/c/a\]: } "retry rule type"
         send_choice 0
         expect_or_fail {------------- 配置分流规则} "return from rule type"
@@ -256,7 +256,7 @@ switch -- $action {
     clear {
         open_rules
         send_choice 3
-        expect_or_fail {确认清空所有分流规则\? \[y/N\]（输入 0 返回）：} "clear confirmation"
+        expect_or_fail {确认清空所有分流规则\? \[y/N\]: } "clear confirmation"
         send_choice y
         expect_or_fail {已清空所有分流规则} "rules cleared"
     }
@@ -288,9 +288,9 @@ switch -- $action {
         send_choice 2
         expect_or_fail {请选择 \[0-2\]: } "group node choice"
         send_choice 2
-        expect_or_fail {输入节点编号[^\r\n]*（输入 0 返回）：} "group member prompt"
+        expect_or_fail {输入节点编号[^\r\n]*: } "group member prompt"
         send_choice [arg 1]
-        expect_or_fail {负载均衡组名称（默认：[^\r\n]+，输入 0 返回）：} "group name prompt"
+        expect_or_fail {负载均衡组名称 \[[^\r\n]+\]: } "group name prompt"
         send_choice [arg 0]
         expect_or_fail {负载均衡组创建成功} "group created"
     }
@@ -302,7 +302,7 @@ switch -- $action {
         expect_or_fail {选择编号: } "delete selector"
         send_choice [arg 0]
         expect {
-            -re {确认删除\? \[y/N\]（输入 0 返回）：} { send_choice y; exp_continue }
+            -re {确认删除\? \[y/N\]: } { send_choice y; exp_continue }
             -re {已删除:} {}
             -re {错误：([^\r\n]*)} { fail "node deletion failed: $expect_out(1,string)" }
             eof { fail "routing menu ended during node deletion" }

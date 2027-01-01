@@ -41,9 +41,9 @@ proc enter_protocol_menu {advanced} {
     protocol_menu
 }
 proc advanced_name_port {slug} {
-    expect_or_fail "配置名称（默认：$slug，输入 0 返回）：" "advanced protocol mapping: $slug"
+    expect_or_fail "配置名称 \\\[$slug\\\]: " "advanced protocol mapping: $slug"
     send_choice "menu-cancel-$slug"
-    expect_or_fail {监听端口（默认：443，输入 0 返回）：} "advanced port"
+    expect_or_fail {监听端口 \[443\]: } "advanced port"
     send_choice 25464
 }
 proc anytls_modes {} {
@@ -73,7 +73,7 @@ proc change_menu {} {
 }
 proc port_prompt {} {
     global port
-    expect_or_fail "输入新端口（输入 r 随机分配）（默认：$port，输入 0 返回）：" "port prompt"
+    expect_or_fail "输入新端口（输入 r 随机分配） \\\[$port\\\]: " "port prompt"
 }
 proc successful_exit {} {
     expect {
@@ -93,14 +93,14 @@ proc successful_exit {} {
 proc empty_stays {max} {
     send_choice ""
     expect {
-        -re {无效序号|配置名称|请输入端口} { puts stderr "empty input changed menu"; exit 1 }
+        -re {无效选择|配置名称|请输入端口} { puts stderr "empty input changed menu"; exit 1 }
         -re [format {请选择 \[0-%s\]: } $max] {}
         eof { exit 1 }
         timeout { exit 1 }
     }
 }
 proc result_page {} {
-    expect_or_fail {按回车返回主菜单\.\.\.} "result page"
+    expect_or_fail {按回车继续\.\.\.} "result page"
     send_choice ""
     main_menu
 }
@@ -133,7 +133,7 @@ if {$port eq "--qr-width"} {
         send_choice 3
         choose_profile
         expect {
-            -re {按回车返回主菜单\.\.\.} { set details $expect_out(buffer) }
+            -re {按回车继续\.\.\.} { set details $expect_out(buffer) }
             eof { puts stderr "menu ended during QR result"; exit 1 }
             timeout { puts stderr "menu timed out during QR result"; exit 1 }
         }
@@ -167,21 +167,21 @@ if {$argc == 3 && $port eq "--sni-retry"} {
     spawn $binary
     match_max 65536
     main_menu
-    expect_before -re {按回车返回主菜单\.\.\.} {
+    expect_before -re {按回车继续\.\.\.} {
         puts stderr "添加完成前错误地返回主菜单"
         exit 1
     }
     enter_protocol_menu 1
     send_choice 1
-    expect_or_fail {配置名称（默认：reality，输入 0 返回）：} "SNI retry name"
+    expect_or_fail {配置名称 \[reality\]: } "SNI retry name"
     send_choice menu-sni-retry
-    expect_or_fail {监听端口（默认：443，输入 0 返回）：} "SNI retry port"
+    expect_or_fail {监听端口 \[443\]: } "SNI retry port"
     send_choice $profile_count
     expect_or_fail {请选择 \[0-3\]: } "SNI method prompt"
     send_choice 2
     expect_or_fail {请选择 \[0-5\]: } "candidate sources"
     send_choice 4
-    expect_or_fail {CSV 文件路径（输入 0 返回）：} "CSV path"
+    expect_or_fail {CSV 文件路径: } "CSV path"
     send_choice /dev/null/nonexistent.csv
     expect_or_fail {错误：无法读取文件，请检查路径及权限.*请选择 \[0-5\]: } "candidate sources after CSV failure"
     send_choice 1
@@ -195,13 +195,13 @@ if {$argc == 3 && $port eq "--sni-retry"} {
     }
     expect_or_fail {输入通过条目的编号选择 SNI} "candidate selection"
     send_choice $candidate
-    expect_or_fail {Reality fallback（默认：[^\r\n]+，输入 0 返回）：} "original Reality flow"
+    expect_or_fail {Reality fallback \[[^\r\n]+\]: } "original Reality flow"
     expect_before
     send_choice ""
     expect {
-        -re {请输入 VPS 公网域名或 IP（输入 0 返回）：} { send_choice example.com; exp_continue }
+        -re {请输入 VPS 公网域名或 IP: } { send_choice example.com; exp_continue }
         -re {配置添加成功。} {}
-        -re {按回车返回主菜单\.\.\.} { puts stderr "添加完成前错误地返回主菜单"; exit 1 }
+        -re {按回车继续\.\.\.} { puts stderr "添加完成前错误地返回主菜单"; exit 1 }
         eof { puts stderr "添加配置时菜单提前退出"; exit 1 }
         timeout { puts stderr "添加配置未完成"; exit 1 }
     }
@@ -216,7 +216,7 @@ if {$argc == 2} {
         spawn $binary socks5 secure $selector --dry-run
         expect_or_fail {请选择 \[0-2\]: } "SOCKS5 secure mode prompt"
         send_choice 3
-        expect_or_fail {无效序号！\r?\n请选择 \[0-2\]: } "SOCKS5 invalid mode"
+        expect_or_fail {✗ 无效选择\r?\n请选择 \[0-2\]: } "SOCKS5 invalid mode"
         send -- $cancel
         expect_or_fail {已取消 SOCKS5 加固。} "SOCKS5 secure cancellation"
         successful_exit
@@ -231,12 +231,12 @@ expect_or_fail "• VLESS-Reality-Vision - 端口: $port" "node protocol and por
 main_menu
 empty_stays 10
 send_choice abc
-expect_or_fail {无效序号！\r?\n请选择 \[0-10\]: } "exact invalid main number"
+expect_or_fail {✗ 无效选择\r?\n请选择 \[0-10\]: } "exact invalid main number"
 foreach advanced {0 1} {
     enter_protocol_menu $advanced
     empty_stays 16
     send_choice 17
-    expect_or_fail {无效序号！\r?\n请选择 \[0-16\]: } "exact invalid protocol number"
+    expect_or_fail {✗ 无效选择\r?\n请选择 \[0-16\]: } "exact invalid protocol number"
     send_choice 0
     back_to_main $advanced
 }
@@ -247,7 +247,7 @@ foreach slug $slugs {
     incr number
     enter_protocol_menu 1
     send_choice $number
-    expect_or_fail "配置名称（默认：$slug，输入 0 返回）：" "advanced mapping $number"
+    expect_or_fail "配置名称 \\\[$slug\\\]: " "advanced mapping $number"
     send_choice 0
     protocol_menu
     send_choice 0
@@ -263,7 +263,7 @@ foreach advanced {0 1} {
     anytls_modes
     empty_stays 2
     send_choice 3
-    expect_or_fail {无效序号！\r?\n请选择 \[0-2\]: } "AnyTLS invalid mode"
+    expect_or_fail {✗ 无效选择\r?\n请选择 \[0-2\]: } "AnyTLS invalid mode"
     send_choice 0
     protocol_menu
     send_choice 0
@@ -275,9 +275,9 @@ foreach advanced {0 1} {
         anytls_modes
         send_choice $mode
         if {$advanced} {
-            expect_or_fail {AnyTLS 用户名（默认：default，输入 0 返回）：} "AnyTLS selected mode"
+            expect_or_fail {AnyTLS 用户名 \[default\]: } "AnyTLS selected mode"
         } else {
-            expect_or_fail {请输入端口（默认：随机，输入 0 返回）：} "AnyTLS selected port"
+            expect_or_fail {请输入端口 \[随机\]: } "AnyTLS selected port"
         }
         send_choice 0
         if {!$advanced} { anytls_modes; send_choice 0 }
@@ -295,7 +295,7 @@ foreach advanced {0 1} {
         empty_stays 2
         send_choice $mode
         if {!$advanced} {
-            expect_or_fail {请输入端口（默认：随机，输入 0 返回）：} "SS port"
+            expect_or_fail {请输入端口 \[随机\]: } "SS port"
             send_choice 25464
             if {$mode == 1} {
                 expect_or_fail {1\) aes-128-gcm\r?\n2\) aes-256-gcm\r?\n3\) chacha20-ietf-poly1305\r?\n4\) 2022-blake3-aes-128-gcm\r?\n5\) 2022-blake3-aes-256-gcm\r?\n6\) 2022-blake3-chacha20-ietf-poly1305\r?\n0\) 返回} "all fast SS ciphers"
@@ -325,7 +325,7 @@ foreach advanced {0 1} {
     enter_protocol_menu $advanced
     send_choice 5
     if {$advanced} { advanced_name_port vless-enc } else {
-        expect_or_fail {请输入端口（默认：随机，输入 0 返回）：} "ENC port"
+        expect_or_fail {请输入端口 \[随机\]: } "ENC port"
         send_choice 25464
     }
     expect_or_fail {请选择 \[0-3\]: } "ENC mode"
@@ -338,15 +338,15 @@ foreach advanced {0 1} {
     send_choice 1
     expect_or_fail {请选择 \[0-2\]: } "auth again"
     send_choice 1
-    expect_or_fail {开启 Vision？ \[y/N\]（输入 0 返回）：} "Vision"
+    expect_or_fail {开启 Vision？ \[y/N\]: } "Vision"
     send_choice 0
     expect_or_fail {请选择 \[0-2\]: } "Vision returns to auth"
     send_choice 1
-    expect_or_fail {开启 Vision？ \[y/N\]（输入 0 返回）：} "Vision again"
+    expect_or_fail {开启 Vision？ \[y/N\]: } "Vision again"
     send_choice ""
-    expect_or_fail {启用 Sudoku 外观？ \[y/N\]（输入 0 返回）：} "Sudoku without cost warning"
+    expect_or_fail {启用 Sudoku 外观？ \[y/N\]: } "Sudoku without cost warning"
     send_choice 0
-    expect_or_fail {开启 Vision？ \[y/N\]（输入 0 返回）：} "Sudoku returns to Vision"
+    expect_or_fail {开启 Vision？ \[y/N\]: } "Sudoku returns to Vision"
     send_choice 0
     expect_or_fail {请选择 \[0-2\]: } "back to auth"
     send_choice 0
@@ -362,51 +362,51 @@ proc fast_certificate_sources {} {
     expect_or_fail {请选择 \[0-2\]: } "fast certificate source prompt"
 }
 proc certificate_domain_prompt {} {
-    expect_or_fail {已解析到本机的证书域名（输入 0 返回）：} "certificate domain"
+    expect_or_fail {已解析到本机的证书域名: } "certificate domain"
 }
 enter_protocol_menu 0
 send_choice 2
-expect_or_fail {请输入端口（默认：随机，输入 0 返回）：} "Hysteria2 port"
+expect_or_fail {请输入端口 \[随机\]: } "Hysteria2 port"
 send_choice 25464
 fast_certificate_sources
 empty_stays 2
 send_choice 3
-expect_or_fail {无效序号！\r?\n请选择 \[0-2\]: } "invalid certificate source"
+expect_or_fail {✗ 无效选择\r?\n请选择 \[0-2\]: } "invalid certificate source"
 send_choice 0
-expect_or_fail {请输入端口（默认：随机，输入 0 返回）：} "certificate source returns to port"
+expect_or_fail {请输入端口 \[随机\]: } "certificate source returns to port"
 send_choice 25464
 fast_certificate_sources
 send_choice 2
 certificate_domain_prompt
 send_choice 203.0.113.10
-expect_or_fail {错误！自动证书需要域名，不能直接用 IP 地址} "automatic certificate rejects IP"
+expect_or_fail {✗ 自动证书需要域名，不能直接用 IP 地址} "automatic certificate rejects IP"
 certificate_domain_prompt
 send_choice proxy
-expect_or_fail {错误！域名无效} "automatic certificate needs a full domain"
+expect_or_fail {✗ 域名无效} "automatic certificate needs a full domain"
 certificate_domain_prompt
 send_choice 0
 fast_certificate_sources
 send_choice 0
-expect_or_fail {请输入端口（默认：随机，输入 0 返回）：} "back to port again"
+expect_or_fail {请输入端口 \[随机\]: } "back to port again"
 send_choice 0
 protocol_menu
 # AnyTLS 的 TLS 模式同样需要证书；REALITY 模式不问。
 send_choice 7
 anytls_modes
 send_choice 1
-expect_or_fail {请输入端口（默认：随机，输入 0 返回）：} "AnyTLS TLS port"
+expect_or_fail {请输入端口 \[随机\]: } "AnyTLS TLS port"
 send_choice 25464
 fast_certificate_sources
 send_choice 0
-expect_or_fail {请输入端口（默认：随机，输入 0 返回）：} "AnyTLS certificate source returns to port"
+expect_or_fail {请输入端口 \[随机\]: } "AnyTLS certificate source returns to port"
 send_choice 0
 anytls_modes
 send_choice 0
 protocol_menu
 send_choice 6
-expect_or_fail {请输入端口（默认：随机，输入 0 返回）：} "NaiveProxy port"
+expect_or_fail {请输入端口 \[随机\]: } "NaiveProxy port"
 send_choice 25464
-expect_or_fail {请输入域名/SNI（输入 0 返回）：} "NaiveProxy domain"
+expect_or_fail {请输入域名/SNI: } "NaiveProxy domain"
 send_choice naive.example.com
 expect_or_fail {TLS 证书模式:\r?\n\r?\n1\) 已有受信任证书\r?\n2\) 自签名测试模式（仅供测试）\r?\n3\) 自动申请 Let's Encrypt 证书[^\r\n]*\r?\n0\) 返回} "NaiveProxy certificate modes"
 expect_or_fail {请选择 \[0-3\]: } "NaiveProxy certificate prompt"
@@ -435,7 +435,7 @@ back_to_main 1
 # Fast Sudoku now proceeds directly to its normal parameters, without substitute confirmation.
 enter_protocol_menu 0
 send_choice 16
-expect_or_fail {请输入端口（默认：随机，输入 0 返回）：} "Sudoku direct port"
+expect_or_fail {请输入端口 \[随机\]: } "Sudoku direct port"
 send_choice 0
 protocol_menu
 send_choice 0
@@ -447,12 +447,12 @@ change_menu
 send_choice 1
 port_prompt
 send_choice 65536
-expect_or_fail {错误！请输入 1 到 65535、r 或 0} "port validation kept"
+expect_or_fail {✗ 请输入 1 到 65535、r 或 0} "port validation kept"
 port_prompt
 send_choice 0
 change_menu
 send_choice 2
-expect_or_fail {新配置名称（默认：[^\r\n]+，输入 0 返回）：} "rename"
+expect_or_fail {新配置名称 \[[^\r\n]+\]: } "rename"
 send_choice 0
 change_menu
 send_choice 0
@@ -465,7 +465,7 @@ main_menu
 # Delete defaults to no; all bytes checked by the Rust harness after exit.
 send_choice 4
 choose_profile
-expect_or_fail {确认删除 [^\r\n]+？ \[y/N\]（输入 0 返回）：} "delete confirmation retained"
+expect_or_fail {确认删除 [^\r\n]+？ \[y/N\]: } "delete confirmation retained"
 send_choice ""
 result_page
 # Successful view/help return via one result page and keep the process alive.
@@ -485,7 +485,7 @@ result_page
 send_choice 9
 tools_menu
 send_choice 3
-expect_or_fail {输入 SNI 域名，空格分隔[^\r\n]*（输入 0 返回）：} "SNI input"
+expect_or_fail {输入 SNI 域名，空格分隔[^\r\n]*: } "SNI input"
 send_choice 0
 tools_menu
 send_choice 0
@@ -505,7 +505,7 @@ send_choice 8
 expect_or_fail {请选择 \[0-4\]: } "routing menu"
 send_choice 4
 expect_or_fail {当前分流配置} "routing configuration"
-expect_or_fail {按回车返回分流管理\.\.\.} "routing result page"
+expect_or_fail {按回车继续\.\.\.} "routing result page"
 send_choice ""
 expect_or_fail {请选择 \[0-4\]: } "routing menu after result page"
 send_choice 0
@@ -519,7 +519,7 @@ foreach choice {3 10} {
     main_menu
     send_choice $choice
     if {$choice == 3} { choose_profile }
-    expect_or_fail {按回车返回主菜单\.\.\.} "result page EOF"
+    expect_or_fail {按回车继续\.\.\.} "result page EOF"
     send -- "\004"
     successful_exit
     log_user 1
@@ -538,7 +538,7 @@ foreach depth {source domain} {
     main_menu
     enter_protocol_menu 0
     send_choice 2
-    expect_or_fail {请输入端口（默认：随机，输入 0 返回）：} "certificate EOF port"
+    expect_or_fail {请输入端口 \[随机\]: } "certificate EOF port"
     send_choice 25464
     fast_certificate_sources
     if {$depth eq "domain"} {
@@ -554,7 +554,7 @@ send_choice 2
 choose_profile
 change_menu
 send_choice 2
-expect_or_fail {新配置名称（默认：[^\r\n]+，输入 0 返回）：} "rename EOF"
+expect_or_fail {新配置名称 \[[^\r\n]+\]: } "rename EOF"
 send -- "\004"
 successful_exit
 spawn $binary
@@ -563,7 +563,7 @@ send_choice 2
 choose_profile
 change_menu
 send_choice 2
-expect_or_fail {新配置名称（默认：[^\r\n]+，输入 0 返回）：} "rename Ctrl+C"
+expect_or_fail {新配置名称 \[[^\r\n]+\]: } "rename Ctrl+C"
 send -- "\003"
 expect_or_fail {\x1b\[\?25h\r?\n} "cursor restoration"
 expect eof

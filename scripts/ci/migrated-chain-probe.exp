@@ -26,7 +26,7 @@ wait_for {请选择 \[0-7\]: } "chain prompt"
 choice 4
 wait_for {延迟检测完成} "node latency test"
 wait_for {\[[0-9]+ ms\] legacy-reality-hop \(} "Reality node probe"
-wait_for {按回车返回链式代理管理} "node probe result page"
+wait_for {按回车继续} "node probe result page"
 choice ""
 wait_for {请选择 \[0-7\]: } "chain menu after node probe"
 choice 0
@@ -34,7 +34,7 @@ wait_for {请选择 \[0-4\]: } "routing menu after node probe"
 choice 3
 wait_for {legacy-wildcard → 链路→legacy-reality-hop} "migrated rule"
 wait_for {可用 \([0-9]+ ms\)} "Chain probe"
-wait_for {按回车返回分流管理} "Chain probe result page"
+wait_for {按回车继续} "Chain probe result page"
 choice ""
 wait_for {请选择 \[0-4\]: } "routing menu after probes"
 choice 0

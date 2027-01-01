@@ -117,7 +117,7 @@ fn pick_number(prompt: &str, count: usize) -> Result<usize> {
 /// 输入结束和 Ctrl+C 交给上层退出。
 async fn run(destination: &str, action: impl Future<Output = Result<()>>) -> Result<()> {
     match action.await {
-        Ok(()) => input::pause_before_redraw(destination),
+        Ok(()) => input::pause_before_redraw(),
         Err(error) if input::is_back(&error) => Ok(()),
         Err(error)
             if crate::is_interrupted(&error)
@@ -127,7 +127,7 @@ async fn run(destination: &str, action: impl Future<Output = Result<()>>) -> Res
         }
         Err(error) => {
             eprintln!("{}", format!("错误：{error:#}").red());
-            input::pause_before_redraw(destination)
+            input::pause_before_redraw()
         }
     }
 }
