@@ -44,6 +44,9 @@ Codex Code Review 从 2026-12-31 起暂停，它的结论不影响门禁。
 
 专用套件的 PR 路径过滤移除，性能套件增加 PR 事件，保证文档或 workflow 改动也有
 当前 head 的完整证据。push 和定时测试范围、命令、断言与既有权限不变。
+CI 和 shoes schema compatibility 的 push 只在 main 和版本 tag 上运行，分支推送不再多跑一轮（门禁和 ruleset 只认 PR 运行）。
+主要的必需 workflow 在同一个 PR 推送新提交时会取消旧提交还没跑完的运行；门禁只看当前 head，旧提交的取消不影响结果。
+main、tag、定时和手动运行每次单独成组，不会被取消。
 常规 cargo 套件的 ignored/helper demo 不充当实际 E2E 证据，使用专用流量/systemd
 步骤证明必需 E2E。现有按平台不适用的步骤（Ubuntu 22 的 install-self、非指定平台的
 direct fallback）和失败诊断不列为必需；相应验收在 Ubuntu 24 / Debian 的必需步骤执行。

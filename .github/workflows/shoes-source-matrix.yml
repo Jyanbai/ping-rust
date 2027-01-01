@@ -16,6 +16,14 @@ on:
       - scripts/ci/naive_certificate_acceptance.py
       - .github/workflows/shoes-source-matrix.yml
 
+# 同一个 PR 连续推送时取消旧的运行，只测最新提交；push / 手动触发每次单独成组，互不取消。
+# 这个 workflow 也被 shoes-schema.yml 通过 workflow_call 调用，那时 github 上下文（包括 github.workflow、
+# event_name、run_id）都是调用方的：用固定前缀，且只在自己作为 PR 运行时按 PR 分组，
+# 否则会和调用方或自己的 PR 运行撞组互相取消。被调用时按调用方的 run_id 单独成组，由调用方负责取消。
+concurrency:
+  group: shoes-source-matrix-${{ github.workflow == 'shoes source compatibility' && github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
