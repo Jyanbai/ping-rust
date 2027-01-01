@@ -77,10 +77,19 @@ fn plan_replaces_expired_or_missing_certificates_before_going_online() {
         plan(Some(validity(90, -1)), false, NOW, false),
         Action::PlaceholderThenRenew
     );
-    assert_eq!(plan(Some(validity(90, 60)), false, NOW, false), Action::Keep);
-    assert_eq!(plan(Some(validity(90, 60)), false, NOW, true), Action::Renew);
+    assert_eq!(
+        plan(Some(validity(90, 60)), false, NOW, false),
+        Action::Keep
+    );
+    assert_eq!(
+        plan(Some(validity(90, 60)), false, NOW, true),
+        Action::Renew
+    );
     assert_eq!(plan(Some(validity(7, 6)), true, NOW, false), Action::Renew);
-    assert_eq!(plan(Some(validity(90, 10)), false, NOW, false), Action::Renew);
+    assert_eq!(
+        plan(Some(validity(90, 10)), false, NOW, false),
+        Action::Renew
+    );
 }
 
 #[test]
@@ -123,10 +132,16 @@ fn only_bundles_directly_under_the_store_belong_to_it() {
         domain_of("/etc/shoes/acme/proxy.example.com/bundle.pem").as_deref(),
         Some("proxy.example.com")
     );
-    assert_eq!(domain_of("/etc/shoes/acme/proxy.example.com/meta.json"), None);
+    assert_eq!(
+        domain_of("/etc/shoes/acme/proxy.example.com/meta.json"),
+        None
+    );
     assert_eq!(domain_of("/etc/shoes/acme/account.json"), None);
     assert_eq!(domain_of("/etc/shoes/acme/../cert-1234.pem"), None);
-    assert_eq!(domain_of("/etc/shoes/acme/Proxy.Example.com/bundle.pem"), None);
+    assert_eq!(
+        domain_of("/etc/shoes/acme/Proxy.Example.com/bundle.pem"),
+        None
+    );
     assert_eq!(domain_of("/etc/shoes/acme/a/b/bundle.pem"), None);
     assert_eq!(domain_of("/etc/shoes/cert-1234.pem"), None);
     assert!(is_managed_bundle(Path::new(
@@ -141,7 +156,10 @@ fn domains_in_use_come_from_certificate_paths() {
     let profiles = [
         profile("hy2", Some(shared.clone())),
         profile("trojan", Some(shared)),
-        profile("tuic", Some("/etc/shoes/acme/b.example.com/bundle.pem".into())),
+        profile(
+            "tuic",
+            Some("/etc/shoes/acme/b.example.com/bundle.pem".into()),
+        ),
         profile("self-signed", Some("/etc/shoes/cert-1234.pem".into())),
         profile("reality", None),
     ];
@@ -164,7 +182,13 @@ fn normalizes_domains_and_rejects_ip_addresses() {
         normalize_domain(" Proxy.Example.COM. ").unwrap(),
         "proxy.example.com"
     );
-    for invalid in ["203.0.113.10", "2001:db8::1", "localhost", "*.example.com", "a/b.com"] {
+    for invalid in [
+        "203.0.113.10",
+        "2001:db8::1",
+        "localhost",
+        "*.example.com",
+        "a/b.com",
+    ] {
         assert!(normalize_domain(invalid).is_err(), "{invalid}");
     }
 }
@@ -186,7 +210,10 @@ fn bundle_is_private_and_replaced_atomically() {
     assert_eq!(mode(bundle.parent().unwrap()), 0o700);
     assert_eq!(mode(&directory.path().join("acme")), 0o700);
     let entries = fs::read_dir(bundle.parent().unwrap()).unwrap().count();
-    assert_eq!(entries, 1, "atomic replacement must not leave temporary files");
+    assert_eq!(
+        entries, 1,
+        "atomic replacement must not leave temporary files"
+    );
 }
 
 struct FakeIssuer {
@@ -240,7 +267,10 @@ async fn renewal_keeps_fresh_certificates_and_renews_due_ones() {
     let fixture = fixture();
     let fresh = certificate("fresh.example.com", now - DAY, now + 80 * DAY);
     let due = certificate("due.example.com", now - 80 * DAY, now + 10 * DAY);
-    fixture.store.write_bundle("fresh.example.com", &fresh).unwrap();
+    fixture
+        .store
+        .write_bundle("fresh.example.com", &fresh)
+        .unwrap();
     fixture.store.write_bundle("due.example.com", &due).unwrap();
     let renewed = certificate("due.example.com", now, now + 90 * DAY);
     let mut issuer = FakeIssuer::new(vec![Ok(renewed.clone())]);
@@ -304,7 +334,10 @@ async fn failed_renewal_within_a_day_of_expiry_switches_to_a_placeholder() {
     let now = unix_now();
     let fixture = fixture();
     let expiring = certificate("due.example.com", now - 89 * DAY, now + 3600);
-    fixture.store.write_bundle("due.example.com", &expiring).unwrap();
+    fixture
+        .store
+        .write_bundle("due.example.com", &expiring)
+        .unwrap();
     let mut issuer = FakeIssuer::new(vec![Err(anyhow!("CA 不可用"))]);
     let outcome = renew_domains(
         &fixture.store,
@@ -319,7 +352,10 @@ async fn failed_renewal_within_a_day_of_expiry_switches_to_a_placeholder() {
     assert_eq!(outcome.placeholders, ["due.example.com"]);
     assert_eq!(outcome.failures.len(), 1);
     let current = fixture.store.current_validity("due.example.com").unwrap();
-    assert!(current.not_after > now + 6 * DAY, "placeholder must be valid");
+    assert!(
+        current.not_after > now + 6 * DAY,
+        "placeholder must be valid"
+    );
     let meta = fixture.store.read_meta("due.example.com").unwrap();
     assert!(meta.placeholder);
     assert!(meta.last_error.unwrap().contains("CA 不可用"));
@@ -342,7 +378,13 @@ async fn failed_renewal_within_a_day_of_expiry_switches_to_a_placeholder() {
         fs::read_to_string(fixture.store.bundle_path("due.example.com")).unwrap(),
         renewed
     );
-    assert!(!fixture.store.read_meta("due.example.com").unwrap().placeholder);
+    assert!(
+        !fixture
+            .store
+            .read_meta("due.example.com")
+            .unwrap()
+            .placeholder
+    );
 }
 
 #[tokio::test]
@@ -350,7 +392,10 @@ async fn expired_certificate_gets_a_placeholder_before_renewal() {
     let now = unix_now();
     let fixture = fixture();
     let expired = certificate("old.example.com", now - 91 * DAY, now - DAY);
-    fixture.store.write_bundle("old.example.com", &expired).unwrap();
+    fixture
+        .store
+        .write_bundle("old.example.com", &expired)
+        .unwrap();
     // 签发前 bundle 已经换成占位证书，签发失败也不会留下过期证书。
     let mut issuer = FakeIssuer::new(vec![Err(anyhow!("network down"))]);
     let outcome = renew_domains(
@@ -381,8 +426,14 @@ async fn unused_certificates_stay_until_they_expire() {
     let fixture = fixture();
     let valid = certificate("kept.example.com", now - DAY, now + 60 * DAY);
     let expired = certificate("gone.example.com", now - 91 * DAY, now - DAY);
-    fixture.store.write_bundle("kept.example.com", &valid).unwrap();
-    fixture.store.write_bundle("gone.example.com", &expired).unwrap();
+    fixture
+        .store
+        .write_bundle("kept.example.com", &valid)
+        .unwrap();
+    fixture
+        .store
+        .write_bundle("gone.example.com", &expired)
+        .unwrap();
     let mut issuer = FakeIssuer::new(Vec::new());
     let outcome = renew_domains(
         &fixture.store,
@@ -394,7 +445,10 @@ async fn unused_certificates_stay_until_they_expire() {
     )
     .await
     .unwrap();
-    assert!(issuer.requested.is_empty(), "unused domains are not renewed");
+    assert!(
+        issuer.requested.is_empty(),
+        "unused domains are not renewed"
+    );
     assert_eq!(outcome.removed, ["gone.example.com"]);
     assert_eq!(
         fixture.store.stored_domains().unwrap(),
@@ -447,11 +501,16 @@ fn directory_urls_are_checked_before_instant_acme_uses_them() {
 fn dns_mismatch_only_warns_when_the_domain_points_elsewhere() {
     let here: std::net::IpAddr = "203.0.113.10".parse().unwrap();
     let elsewhere: std::net::IpAddr = "198.51.100.7".parse().unwrap();
-    assert!(client::dns_mismatch("proxy.example.com", "203.0.113.10", &BTreeSet::from([here]))
-        .is_none());
-    let warning =
-        client::dns_mismatch("proxy.example.com", "203.0.113.10", &BTreeSet::from([elsewhere]))
-            .unwrap();
+    assert!(
+        client::dns_mismatch("proxy.example.com", "203.0.113.10", &BTreeSet::from([here]))
+            .is_none()
+    );
+    let warning = client::dns_mismatch(
+        "proxy.example.com",
+        "203.0.113.10",
+        &BTreeSet::from([elsewhere]),
+    )
+    .unwrap();
     assert!(warning.contains("198.51.100.7") && warning.contains("203.0.113.10"));
     // 客户端地址填的是域名时不比较。
     assert!(client::dns_mismatch(
@@ -480,7 +539,11 @@ fn challenge_requests_are_parsed_strictly() {
 
 fn http_get(address: std::net::SocketAddr, path: &str) -> String {
     let mut stream = TcpStream::connect(address).unwrap();
-    write!(stream, "GET {path} HTTP/1.1\r\nHost: proxy.example.com\r\n\r\n").unwrap();
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: proxy.example.com\r\n\r\n"
+    )
+    .unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
     response

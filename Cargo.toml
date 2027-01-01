@@ -37,6 +37,7 @@ fs2 = "0.4"
 futures-util = "0.3"
 hex = "0.4"
 http = "1"
+http-body-util = "0.1"
 indicatif = "0.18"
 # ACME（Let's Encrypt）客户端，shoes 也用它；只开 ring，HTTP 走现有的 reqwest。
 instant-acme = { version = "=0.8.5", default-features = false, features = ["ring"] }

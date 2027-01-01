@@ -107,8 +107,7 @@ async fn execute_inner(
         )
     };
     if let Some(options) = request.acme.take() {
-        attach_acme_certificate(&mut request, port, &server_name, &server_address, options)
-            .await?;
+        attach_acme_certificate(&mut request, port, &server_name, &server_address, options).await?;
     }
     let generation = add_activation_context(
         deployment::generate_and_activate(prepare_generation_request(
@@ -540,7 +539,10 @@ mod tests {
         assert!(check_acme_request(&reality, 443).is_err());
         let mut hysteria2 = anytls_request(AnyTlsMode::Tls);
         hysteria2.protocol = Protocol::Hysteria2;
-        assert!(check_acme_request(&hysteria2, 80).is_ok(), "QUIC 只用 UDP 80");
+        assert!(
+            check_acme_request(&hysteria2, 80).is_ok(),
+            "QUIC 只用 UDP 80"
+        );
         let mut external = anytls_request(AnyTlsMode::Tls);
         external.certificate = Some("/etc/ssl/cert.pem".into());
         assert!(check_acme_request(&external, 443).is_err());

@@ -72,8 +72,7 @@ impl Responder {
                 while let Ok((stream, _)) = listener.accept().await {
                     let tokens = tokens.clone();
                     tokio::spawn(async move {
-                        let _ =
-                            tokio::time::timeout(REQUEST_TIMEOUT, answer(stream, tokens)).await;
+                        let _ = tokio::time::timeout(REQUEST_TIMEOUT, answer(stream, tokens)).await;
                     });
                 }
             }));

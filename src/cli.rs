@@ -1046,7 +1046,9 @@ fn validate_acme_args(args: &AddArgs) -> Result<()> {
         return Ok(());
     }
     if !args.protocol.requires_certificate(AnyTlsMode::default()) {
-        bail!("--acme 只适用于需要 TLS 证书的协议；REALITY、Shadowsocks、Snell、SOCKS5 等不使用证书");
+        bail!(
+            "--acme 只适用于需要 TLS 证书的协议；REALITY、Shadowsocks、Snell、SOCKS5 等不使用证书"
+        );
     }
     if args.protocol != Protocol::NaiveProxy && args.server_name.is_none() {
         bail!("--acme 需要用 --server-name 指定已指向本机的域名，例如 --server-name proxy.example.com");
@@ -2962,11 +2964,31 @@ mod tests {
             };
             args
         };
-        let reality = parse(&["prs", "add", "reality", "--acme", "--server-name", "a.example.com"]);
-        assert!(validate_acme_args(&reality).unwrap_err().to_string().contains("REALITY"));
+        let reality = parse(&[
+            "prs",
+            "add",
+            "reality",
+            "--acme",
+            "--server-name",
+            "a.example.com",
+        ]);
+        assert!(validate_acme_args(&reality)
+            .unwrap_err()
+            .to_string()
+            .contains("REALITY"));
         let missing = parse(&["prs", "add", "trojan-tls", "--acme"]);
-        assert!(validate_acme_args(&missing).unwrap_err().to_string().contains("--server-name"));
-        let address = parse(&["prs", "add", "tuic", "--acme", "--server-name", "203.0.113.10"]);
+        assert!(validate_acme_args(&missing)
+            .unwrap_err()
+            .to_string()
+            .contains("--server-name"));
+        let address = parse(&[
+            "prs",
+            "add",
+            "tuic",
+            "--acme",
+            "--server-name",
+            "203.0.113.10",
+        ]);
         assert!(validate_acme_args(&address).is_err());
         // NaiveProxy 可以在终端里再输入域名。
         assert!(validate_acme_args(&parse(&["prs", "add", "naiveproxy", "--acme"])).is_ok());

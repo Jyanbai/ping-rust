@@ -6,9 +6,9 @@
 
 mod client;
 mod http01;
-pub(crate) mod timer;
 #[cfg(test)]
 mod tests;
+pub(crate) mod timer;
 
 use std::{
     collections::BTreeMap,
@@ -204,13 +204,16 @@ pub(crate) fn placeholder_bundle(domain: &str, now: i64) -> Result<(String, Vali
         CertificateParams::new(vec![domain.to_owned()]).context("生成占位证书参数失败")?;
     params.not_before = now - time::Duration::hours(1);
     params.not_after = now + time::Duration::days(PLACEHOLDER_VALIDITY_DAYS);
-    let key = KeyPair::generate().context("生成占位证书私钥失败")?;
-    let certificate = params.self_signed(&key).context("生成占位证书失败")?;
     let validity = Validity {
         not_before: params.not_before.unix_timestamp(),
         not_after: params.not_after.unix_timestamp(),
     };
-    Ok((join_bundle(&certificate.pem(), &key.serialize_pem()), validity))
+    let key = KeyPair::generate().context("生成占位证书私钥失败")?;
+    let certificate = params.self_signed(&key).context("生成占位证书失败")?;
+    Ok((
+        join_bundle(&certificate.pem(), &key.serialize_pem()),
+        validity,
+    ))
 }
 
 fn join_bundle(chain: &str, key: &str) -> String {
@@ -276,7 +279,10 @@ impl Store {
                 .as_deref()
                 .and_then(|path| self.domain_of(path));
             if let Some(domain) = domain {
-                domains.entry(domain).or_default().push(profile.name.clone());
+                domains
+                    .entry(domain)
+                    .or_default()
+                    .push(profile.name.clone());
             }
         }
         domains
@@ -348,8 +354,7 @@ impl Store {
         if directory.parent() != Some(self.root.as_path()) {
             bail!("内部安全检查失败：证书目录不在 {}", self.root.display());
         }
-        fs::remove_dir_all(&directory)
-            .with_context(|| format!("删除 {} 失败", directory.display()))
+        fs::remove_dir_all(&directory).with_context(|| format!("删除 {} 失败", directory.display()))
     }
 }
 
@@ -652,7 +657,9 @@ pub(crate) async fn obtain_for_add(
     let _acme_lock = utils::exclusive_lock(Path::new(ACME_LOCK_FILE))?;
     let now = unix_now();
     let bundle = store.bundle_path(&domain);
-    let placeholder = store.read_meta(&domain).is_some_and(|meta| meta.placeholder);
+    let placeholder = store
+        .read_meta(&domain)
+        .is_some_and(|meta| meta.placeholder);
     if let Some(validity) = store.current_validity(&domain) {
         if !placeholder && !validity.renewal_due(now) {
             eprintln!(
@@ -683,7 +690,9 @@ pub(crate) async fn obtain_for_add(
     let validity = inspect_bundle(issued.as_bytes(), &domain)
         .context("Let's Encrypt 返回的证书无法使用，配置没有改动")?;
     if validity.not_before > now + 300 {
-        eeprintln!("警告：新证书的生效时间晚于本机时间，服务器时间可能不准；请检查时间同步（timedatectl）");
+        eeprintln!(
+            "警告：新证书的生效时间晚于本机时间，服务器时间可能不准；请检查时间同步（timedatectl）"
+        );
     }
     let mut meta = store
         .read_meta(&domain)

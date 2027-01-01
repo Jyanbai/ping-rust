@@ -1241,6 +1241,7 @@ dependencies = [
  "futures-util",
  "hex",
  "http",
+ "http-body-util",
  "indicatif",
  "instant-acme",
  "libc",

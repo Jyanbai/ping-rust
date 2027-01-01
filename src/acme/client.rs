@@ -12,9 +12,10 @@ use std::{
 
 use anyhow::{anyhow, bail, Context, Result};
 use bytes::Bytes;
+use http_body_util::BodyExt;
 use instant_acme::{
-    Account, AccountCredentials, AuthorizationStatus, BodyWrapper, BytesBody, BytesResponse,
-    ChallengeType, HttpClient, Identifier, NewAccount, NewOrder, Order, OrderStatus, RetryPolicy,
+    Account, AccountCredentials, AuthorizationStatus, BodyWrapper, BytesResponse, ChallengeType,
+    HttpClient, Identifier, NewAccount, NewOrder, Order, OrderStatus, RetryPolicy,
 };
 use serde::{Deserialize, Serialize};
 
@@ -68,8 +69,8 @@ pub(super) fn validate_directory(body: &[u8]) -> Result<Option<String>> {
             .get(field)
             .and_then(serde_json::Value::as_str)
             .with_context(|| format!("CA 返回的目录缺少 {field}"))?;
-        let url = url::Url::parse(value)
-            .with_context(|| format!("CA 目录里的 {field} 不是有效网址"))?;
+        let url =
+            url::Url::parse(value).with_context(|| format!("CA 目录里的 {field} 不是有效网址"))?;
         if url.scheme() != "https" || url.host_str().is_none() {
             bail!("CA 目录里的 {field} 必须是 https 网址");
         }
@@ -103,8 +104,12 @@ impl HttpClient for ReqwestHttp {
         let client = self.client.clone();
         let directory = self.directory.clone();
         Box::pin(async move {
-            let (parts, mut body) = request.into_parts();
-            let body = body.into_bytes().await.map_err(instant_acme::Error::Other)?;
+            let (parts, body) = request.into_parts();
+            let body = body
+                .collect()
+                .await
+                .unwrap_or_else(|never| match never {})
+                .to_bytes();
             let url = parts.uri.to_string();
             let is_directory = parts.method == http::Method::GET && url == directory;
             let response = client
@@ -123,7 +128,7 @@ impl HttpClient for ReqwestHttp {
             if is_directory && status.is_success() {
                 validate_directory(&body).map_err(other)?;
             }
-            let mut response = http::Response::new(body);
+            let mut response = http::Response::new(BodyWrapper::from(body.to_vec()));
             *response.status_mut() = status;
             *response.headers_mut() = headers;
             Ok(BytesResponse::from(response))
@@ -300,9 +305,7 @@ async fn issue(account: &Account, domain: &str, responder: &http01::Responder) -
     let mut params =
         rcgen::CertificateParams::new(vec![domain.to_owned()]).context("生成证书请求失败")?;
     params.distinguished_name = rcgen::DistinguishedName::new();
-    let csr = params
-        .serialize_request(&key)
-        .context("生成证书请求失败")?;
+    let csr = params.serialize_request(&key).context("生成证书请求失败")?;
     order
         .finalize_csr(csr.der().as_ref())
         .await
@@ -410,7 +413,9 @@ fn explain(error: instant_acme::Error, domain: &str) -> anyhow::Error {
             domain
         )),
         instant_acme::Error::Timeout(_) => {
-            anyhow!("等待 Let's Encrypt 处理超时：请稍后再试；如果一直超时，检查 80 端口能否从外网访问")
+            anyhow!(
+                "等待 Let's Encrypt 处理超时：请稍后再试；如果一直超时，检查 80 端口能否从外网访问"
+            )
         }
         error => anyhow!(network_hint(&error.to_string())),
     }
