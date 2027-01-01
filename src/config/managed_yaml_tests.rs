@@ -665,6 +665,42 @@ async fn legacy_h2mux_stream_mode_still_allows_chain_changes() {
     assert!(read_entries(path) == entries);
 }
 
+/// 分流管理先单独保存新节点、再提交规则：没被规则引用的节点不改 shoes 配置，
+/// 所以不会重启；接着加规则才切换一次。
+#[tokio::test]
+async fn saving_an_unused_chain_node_does_not_change_the_shoes_configuration() {
+    use crate::chain_proxy::{parse_share_uri, RouteTarget};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let (_, before) = write_stream_mode_fixture(path, &current_stream_mode()).await;
+    let node = parse_share_uri("socks5://192.0.2.10:1080#unused").unwrap();
+    let chain = crate::chain_proxy::ChainDefinition {
+        id: Uuid::new_v4(),
+        name: "unused".to_owned(),
+        hops: vec![crate::chain_proxy::ChainHop::Node(node.id)],
+    };
+    let result = update_chain_proxy_at(path, ChainProxyChange::Add(node), lock(path), false)
+        .await
+        .unwrap();
+    assert!(!result.configuration_changed);
+    assert_eq!(result.state.chain_proxy.nodes.len(), 3);
+    drop(result);
+    assert!(read_entries(path) == before);
+    let result = update_chain_proxy_at(
+        path,
+        ChainProxyChange::Batch(vec![
+            ChainProxyChange::AddChain(chain.clone()),
+            ChainProxyChange::SetDefault(RouteTarget::Chain(chain.id)),
+        ]),
+        lock(path),
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(result.configuration_changed);
+}
+
 #[tokio::test]
 async fn restoring_legacy_h2mux_stream_mode_rewrites_it() {
     let directory = tempfile::tempdir().unwrap();

@@ -24,7 +24,7 @@ mod state;
 #[allow(unused_imports)]
 pub use state::{
     ChainDefinition, ChainHop, ChainPool, ChainProxyChange, ChainProxyState, RouteTarget,
-    RoutingRule,
+    RoutingRule, RuleRank, CUSTOM_RULE_PREFIX,
 };
 
 const DEFAULT_PROXY_PROBE_URL: &str = "https://www.gstatic.com/generate_204";
@@ -33,7 +33,7 @@ const DEFAULT_PROXY_PROBE_URL: &str = "https://www.gstatic.com/generate_204";
 const SHADOWSOCKS_USER_INFO: &AsciiSet = &NON_ALPHANUMERIC.remove(b':');
 const SHADOWSOCKS_SERVER_MISSING: &str = "Shadowsocks 链接缺少完整的 @主机:端口；如果密码包含 ? 或 #，请先对密码做百分号编码（? 写成 %3F，# 写成 %23），否则会与插件参数、节点名称混淆";
 
-fn validate_mask(mask: &str) -> Result<()> {
+pub(crate) fn validate_mask(mask: &str) -> Result<()> {
     if mask.is_empty() || mask.len() > 255 || mask.chars().any(char::is_control) {
         bail!("路由 mask 必须为 1..=255 字节且不能包含控制字符");
     }
@@ -484,7 +484,7 @@ pub fn parse_share_uri_with_notices(input: &str) -> Result<(ChainNode, Vec<Strin
         "tuic" => return parse_tuic(input),
         "anytls" => return parse_anytls(input),
         "wireguard" | "wg" | "warp" => {
-            bail!("WireGuard 没有统一的分享链接格式；请在节点管理里用“导入 WireGuard 配置文件”导入 wg-quick 的 .conf 文件")
+            bail!("WireGuard 没有统一的分享链接格式；请在“添加节点”里直接输入 wg-quick 配置文件（.conf）的路径")
         }
         "socks" | "socks5" => parse_url_proxy(input, ProxyKind::Socks),
         "http" => parse_url_proxy(input, ProxyKind::Http),
@@ -1900,7 +1900,7 @@ pub async fn test_pool(
             Err(error) => results.push(PoolProbeResult {
                 node: node.name.clone(),
                 elapsed: started.elapsed(),
-                error: Some(format!("{error:#}")),
+                error: Some(probe_failure(&error).short_text().to_owned()),
             }),
         }
     }
@@ -1929,26 +1929,118 @@ pub fn pool_probe_summary(results: &[PoolProbeResult]) -> String {
         .join("\n")
 }
 
-pub async fn test_chain(
+/// 对一条链路做一次完整代理测试。错误里用调用方给的名字（菜单里是节点名，不是内部链路名）。
+pub async fn test_chain_as(
     state: &ChainProxyState,
     chain_id: Uuid,
+    label: &str,
     timeout: Duration,
 ) -> Result<Duration> {
-    let name = state
-        .chains
-        .iter()
-        .find(|chain| chain.id == chain_id)
-        .with_context(|| format!("未找到 Chain {chain_id}"))?
-        .name
-        .clone();
     let port = reserve_loopback_port()?;
     test_proxy_yaml(
-        &name,
+        label,
         probe_chain_config(state, chain_id, port)?,
         port,
         timeout,
     )
     .await
+}
+
+/// 节点测试失败的简短说法。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProbeFailure {
+    /// 在限定时间内没有完成。
+    Timeout,
+    /// 其他失败，附一句简短中文原因。
+    Failed(String),
+}
+
+impl ProbeFailure {
+    /// 照原版在延迟的位置显示：`[超时]` 或 `[失败]`。
+    pub fn tag(&self) -> &'static str {
+        match self {
+            Self::Timeout => "[超时]",
+            Self::Failed(_) => "[失败]",
+        }
+    }
+
+    /// 一句话原因；超时不需要再解释。
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Self::Timeout => None,
+            Self::Failed(reason) => Some(reason),
+        }
+    }
+
+    /// 放进括号或冒号后面的短文字。
+    pub fn short_text(&self) -> &str {
+        self.reason().unwrap_or("超时")
+    }
+}
+
+const PROBE_REASON_MAX_CHARS: usize = 24;
+
+/// 把测试错误（常常是一整串英文网络错误）归成 `[超时]` / `[失败]` 加一句中文原因。
+pub fn probe_failure(error: &anyhow::Error) -> ProbeFailure {
+    let network = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<reqwest::Error>());
+    if network.is_some_and(reqwest::Error::is_timeout) {
+        return ProbeFailure::Timeout;
+    }
+    let text = error
+        .chain()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    if text.contains("timed out") || text.contains("timeout") || text.contains("超时") {
+        return ProbeFailure::Timeout;
+    }
+    const REASONS: &[(&[&str], &str)] = &[
+        (&["connection refused", "refused"], "连接被拒绝"),
+        (
+            &[
+                "dns",
+                "failed to lookup",
+                "name resolution",
+                "no such host",
+                "resolve",
+            ],
+            "域名解析失败",
+        ),
+        (
+            &["auth", "password", "401", "407", "credential"],
+            "认证失败",
+        ),
+        (&["certificate", "tls", "ssl"], "TLS 握手失败"),
+        (&["reset"], "连接被重置"),
+        (&["unreachable", "no route"], "网络不可达"),
+        (&["eof", "closed", "broken pipe"], "连接被关闭"),
+    ];
+    if let Some(status) = text.split("http ").nth(1).and_then(|rest| rest.get(..3)) {
+        if status.bytes().all(|byte| byte.is_ascii_digit()) && network.is_none() {
+            return ProbeFailure::Failed(format!("返回 HTTP {status}"));
+        }
+    }
+    if network.is_some() || text.contains("socks") {
+        let reason = REASONS
+            .iter()
+            .find(|(needles, _)| needles.iter().any(|needle| text.contains(needle)))
+            .map_or("连接失败", |(_, reason)| reason);
+        return ProbeFailure::Failed(reason.to_owned());
+    }
+    // 不是网络错误（没有 root、找不到 shoes、配置被拒绝等）：只取 ping-rust 自己那句中文。
+    let top = error.to_string();
+    let top = top.split('：').next().unwrap_or_default().trim();
+    let mut reason = top.chars().take(PROBE_REASON_MAX_CHARS).collect::<String>();
+    if top.chars().count() > PROBE_REASON_MAX_CHARS {
+        reason.push('…');
+    }
+    if reason.is_empty() {
+        reason.push_str("测试失败");
+    }
+    ProbeFailure::Failed(reason)
 }
 
 async fn test_proxy_yaml(
@@ -2090,6 +2182,51 @@ mod tests {
             .to_string();
         assert!(error.contains("HTTP 200"), "{error}");
         assert!(error.contains("204 No Content"), "{error}");
+    }
+
+    #[test]
+    fn probe_failures_are_short_tags_with_a_chinese_reason() {
+        let network = |text: &str| {
+            anyhow::anyhow!("{text}").context("完整代理请求失败，hk 未通过协议握手: error sending request for url (http://192.0.2.1/generate_204)")
+        };
+        let cases = [
+            (
+                network("SOCKS error: connection refused"),
+                ProbeFailure::Failed("连接被拒绝".to_owned()),
+            ),
+            (network("operation timed out"), ProbeFailure::Timeout),
+            (
+                network("SOCKS error: failed to lookup address information"),
+                ProbeFailure::Failed("域名解析失败".to_owned()),
+            ),
+            (
+                network("SOCKS error: authentication failed"),
+                ProbeFailure::Failed("认证失败".to_owned()),
+            ),
+            (
+                network("SOCKS error: connection reset by peer"),
+                ProbeFailure::Failed("连接被重置".to_owned()),
+            ),
+            (
+                network("SOCKS error: something new"),
+                ProbeFailure::Failed("连接失败".to_owned()),
+            ),
+            (
+                validate_probe_status(reqwest::StatusCode::FORBIDDEN, "hk").unwrap_err(),
+                ProbeFailure::Failed("返回 HTTP 403".to_owned()),
+            ),
+            (
+                anyhow::anyhow!("shoes 拒绝链式节点测试配置：{}", "x".repeat(300)),
+                ProbeFailure::Failed("shoes 拒绝链式节点测试配置".to_owned()),
+            ),
+        ];
+        for (error, expected) in cases {
+            let failure = probe_failure(&error);
+            assert_eq!(failure, expected, "{error:#}");
+            assert!(failure.short_text().chars().count() <= PROBE_REASON_MAX_CHARS + 1);
+        }
+        assert_eq!(ProbeFailure::Timeout.tag(), "[超时]");
+        assert_eq!(ProbeFailure::Timeout.short_text(), "超时");
     }
 
     #[test]
@@ -3103,7 +3240,7 @@ mod tests {
         let error = parse_share_uri("wireguard://example.com:51820")
             .unwrap_err()
             .to_string();
-        assert!(error.contains("导入 WireGuard 配置文件"), "{error}");
+        assert!(error.contains("配置文件（.conf）的路径"), "{error}");
     }
 
     #[test]

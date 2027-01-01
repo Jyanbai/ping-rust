@@ -15,23 +15,34 @@ proc expect_or_fail {pattern stage} {
     }
 }
 
+# 旧版本（改版前）和新版本（照原版画法）的主界面都要认得：
+# 旧版横幅“------------- ping-rust vX -------------”，更新在 6) 更新 → 1)；
+# 新版横幅“多协议代理 一键部署 vX [服务端]”，更新在 11) 检查脚本更新。
 proc check_banner {version} {
-    set banner [expect_or_fail {------------- ping-rust v[^\r\n]+ -------------} "version banner"]
-    if {$banner ne "------------- ping-rust v$version -------------"} {
+    set banner [expect_or_fail {ping-rust v[^\r\n ]+ -------------|一键部署[^\r\n]*?v[0-9][^\r\n ]*} "version banner"]
+    if {![regexp {v([0-9][^\r\n \x1b]*)} $banner -> shown] || $shown ne $version} {
         error "expected version $version, got $banner"
     }
+    if {[string match {*一键部署*} $banner]} {
+        expect_or_fail {服务端管理.*?  请选择: } "main menu"
+        return new
+    }
     expect_or_fail {请选择 \[0-10\]: } "main menu"
+    return old
 }
 
 spawn $binary menu
-check_banner $from_version
-send -- "6\r"
-expect_or_fail {更新中心:} "update center"
-expect_or_fail {请选择 \[0-3\]: } "update center prompt"
-send -- "1\r"
+if {[check_banner $from_version] eq "new"} {
+    send -- "11\r"
+} else {
+    send -- "6\r"
+    expect_or_fail {更新中心:} "update center"
+    expect_or_fail {请选择 \[0-3\]: } "update center prompt"
+    send -- "1\r"
+}
 set timeout 600
-set prompt [expect_or_fail {已更新到新版本，按回车进入新版本菜单|按回车返回主菜单} "self-update confirmation"]
-if {$prompt eq "按回车返回主菜单"} {
+set prompt [expect_or_fail {已更新到新版本，按回车进入新版本菜单|按回车继续} "self-update confirmation"]
+if {$prompt eq "按回车继续"} {
     error "self-update returned to the old menu"
 }
 set timeout 30

@@ -285,8 +285,12 @@ jobs:
           log_user 0
           set timeout 180
           spawn $env(PRS_COMMAND)
-          expect -re {请选择 \[0-10\]}
-          send "3\r"
+          expect -re {服务端管理.*?  请选择: }
+          send "5\r"
+          # 照原版：只有一个配置也先显示列表页，选 1 看详情。
+          expect -re {已安装协议配置}
+          expect -re {请选择 \[0-1/a/b\]}
+          send "1\r"
           expect {
             -re {请选择配置} {
               puts stderr "single profile unexpectedly showed a selection menu"
@@ -346,9 +350,9 @@ jobs:
               exit 52
             }
           }
-          expect -re {按回车返回主菜单}
+          expect -re {按回车继续}
           send "\r"
-          expect -re {请选择 \[0-10\]}
+          expect -re {服务端管理.*?  请选择: }
           send "0\r"
           expect {
             eof {}
@@ -367,11 +371,11 @@ jobs:
           log_user 0
           set timeout 240
           spawn $env(PRS_COMMAND)
-          expect -re {请选择 \[0-10\]}
-          send "9\r"
-          # #77 起"9 其他（运维工具）"改为"9 工具"，第 2 项仍是高级添加配置。
-          expect -re {工具:}
-          send "2\r"
+          expect -re {服务端管理.*?  请选择: }
+          send "1\r"
+          # 高级安装在 1) 安装新协议 列表末尾的 a。
+          expect -re {选择协议 \[0-15/a\]}
+          send "a\r"
           expect -re {选择协议}
           send "7\r"
           expect -re {配置名称}
@@ -390,7 +394,7 @@ jobs:
           send "y\r"
           expect -re {配置认证失败 fallback}
           send "n\r"
-          expect -re {选择 SNI 方式}
+          expect -re {SNI 配置}
           send "1\r"
           expect -re {Reality fallback}
           send "\r"
@@ -399,24 +403,24 @@ jobs:
               send "203.0.113.10\r"
               exp_continue
             }
-            -re {配置添加成功。} {}
+            -re {服务端安装完成} {}
             timeout {
               puts stderr "advanced AnyTLS Reality deployment did not finish"
               exit 53
             }
           }
-          expect -re {按回车返回主菜单}
+          expect -re {按回车继续}
           send "\r"
-          expect -re {请选择 \[0-10\]}
-          send "3\r"
-          expect -re {请选择配置}
-          expect -re {ANYTLS-25447\.yaml}
+          expect -re {服务端管理.*?  请选择: }
+          send "5\r"
+          expect -re {已安装协议配置}
+          expect -re {端口: [^\r\n]*25447}
           send "2\r"
           expect -re {协议 \(protocol\)[^\r\n]*= anytls}
           expect -re {未生成标准分享链接}
-          expect -re {按回车返回主菜单}
+          expect -re {按回车继续}
           send "\r"
-          expect -re {请选择 \[0-10\]}
+          expect -re {服务端管理.*?  请选择: }
           send "0\r"
           expect {
             eof {}
@@ -727,7 +731,7 @@ jobs:
           log_user 0
           set timeout 180
           spawn $env(PRS_COMMAND)
-          expect -re {请选择 \[0-10\]}
+          expect -re {服务端管理.*?  请选择: }
           send "0\r"
           expect eof
           EXPECT
@@ -761,28 +765,39 @@ jobs:
             }
           }
           spawn $env(PRS_COMMAND)
-          wait_for {请选择 \[0-10\]} main-menu
+          wait_for {服务端管理.*?  请选择: } main-menu
           send "1\r"
-          wait_for {请选择 \[0-16\]} protocol-menu
-          send "$env(PROTOCOL_NUMBER)\r"
-          if {$env(PROTOCOL_NUMBER) == "3"} {
-            wait_for {Shadowsocks 模式} shadowsocks-mode-menu
+          # PROTOCOL_NUMBER 仍用高级安装（协议注册表）的编号；1) 安装新协议 照原版分组另有编号，
+          # VLESS-REALITY 和 VLESS-ENC 在 1 的 VLESS 模式选择里，Shadowsocks 先选版本。
+          array set fast_number {1 1 2 8 3 9 4 2 5 1 6 14 7 12 8 13 9 5 10 6 11 3 12 7 13 11 14 4 15 10 16 15}
+          set old $env(PROTOCOL_NUMBER)
+          wait_for {选择协议 \[0-15/a\]} protocol-menu
+          send "$fast_number($old)\r"
+          if {$old in {1 5}} {
+            wait_for {VLESS 模式选择} vless-mode
+            if {$old == 5} { send "2\r" } else { send "1\r" }
+          }
+          if {$old == 3} {
+            wait_for {选择 Shadowsocks 版本} shadowsocks-version
             send "1\r"
+            wait_for {是否启用 ShadowTLS} shadowtls-plugin
+            send "n\r"
           }
           wait_for {输入端口} port-prompt
           send "$env(MENU_PORT)\r"
-          if {$env(PROTOCOL_NUMBER) in {2 8 9 10 11 14}} {
-            # 需要 TLS 证书的协议多问一步证书来源；选 1 自签名，结果和以前一样。
-            wait_for {证书来源} certificate-source
-            send "1\r"
+          if {$old in {2 8 9 10 11 14}} {
+            # 需要 TLS 证书的协议接着问证书配置模式；选 2 自签证书，结果和以前一样。
+            wait_for {证书配置模式} certificate-mode
+            send "2\r"
           }
-          if {$env(PROTOCOL_NUMBER) in {1 12}} {
-            # 菜单添加 Reality（1 VLESS-REALITY、12 Trojan-REALITY）会先选择 SNI 方式；
-            # 显式选择 1；数字菜单回车不再默认选择。
-            wait_for {选择 SNI 方式} reality-sni-choice
-            send "1\r"
+          if {$old == 3} {
+            # 原来选的 2022-blake3-aes-256-gcm 在 SS2022 加密方式里是 2。
+            wait_for {选择加密} shadowsocks-cipher-menu
+            send "2\r"
+            wait_for {请设置密码} shadowsocks-password-prompt
+            send "\r"
           }
-          if {$env(PROTOCOL_NUMBER) == "5"} {
+          if {$old == 5} {
             wait_for {VLESS Encryption 外观} encryption-mode
             send "1\r"
             wait_for {VLESS Encryption 认证} encryption-auth
@@ -793,16 +808,17 @@ jobs:
             wait_for {启用 Sudoku 外观} encryption-sudoku
             send "n\r"
           }
-          if {$env(PROTOCOL_NUMBER) == "3"} {
-            wait_for {请选择加密方式} shadowsocks-cipher-menu
-            send "5\r"
-            wait_for {请设置密码} shadowsocks-password-prompt
-            send "\r"
+          if {$old in {1 12}} {
+            # 菜单添加 Reality（VLESS-REALITY、Trojan-REALITY）会先到 SNI 配置；选 1 随机 SNI。
+            wait_for {SNI 配置} reality-sni-choice
+            send "1\r"
           }
-          wait_for {配置添加成功。} add-success
-          wait_for {按回车返回主菜单} add-result-page
+          wait_for {确认安装} install-summary
           send "\r"
-          wait_for {请选择 \[0-10\]} add-main-menu
+          wait_for {服务端安装完成} add-success
+          wait_for {按回车继续} add-result-page
+          send "\r"
+          wait_for {服务端管理.*?  请选择: } add-main-menu
           send "0\r"
           expect { eof {} timeout { puts stderr "timeout waiting for add exit"; exit 23 } }
           EXPECT
@@ -827,17 +843,17 @@ jobs:
             }
           }
           spawn $env(PRS_COMMAND)
-          wait_for {请选择 \[0-10\]} view-main-menu
-          send "3\r"
-          wait_for {请选择配置} view-profile-menu
-          wait_for {0\) 返回} view-profile-back
+          wait_for {服务端管理.*?  请选择: } view-main-menu
+          send "5\r"
+          wait_for {已安装协议配置} view-profile-menu
+          wait_for {返回} view-profile-back
           wait_for {请选择} view-profile-prompt
           log_file -a -noappend $env(VIEW_LOG)
           send "$env(PROFILE_NUMBER)\r"
-          wait_for {按回车返回主菜单} view-result-page
+          wait_for {按回车继续} view-result-page
           log_file
           send "\r"
-          wait_for {请选择 \[0-10\]} view-main-menu-after
+          wait_for {服务端管理.*?  请选择: } view-main-menu-after
           send "0\r"
           expect { eof {} timeout { puts stderr "timeout waiting for view exit"; exit 26 } }
           EXPECT
@@ -889,25 +905,30 @@ jobs:
           log_user 0
           set timeout 180
           spawn $env(PRS_COMMAND)
-          expect -re {请选择 \[0-10\]}
+          expect -re {服务端管理.*?  请选择: }
           send "1\r"
-          expect -re {请选择 \[0-16\]}
-          send "3\r"
-          expect {Shadowsocks 模式}
-          send "2\r"
+          expect -re {选择协议 \[0-15/a\]}
+          send "9\r"
+          expect {选择 Shadowsocks 版本}
+          send "1\r"
+          expect {是否启用 ShadowTLS}
+          send "y\r"
           expect {输入端口}
           send "25462\r"
-          expect {请选择加密方式}
+          # SS2022 加密方式里 2 是 2022-blake3-aes-256-gcm，和以前一样。
+          expect {选择加密}
           send "2\r"
           expect {请设置密码}
           send "\r"
-          # 菜单添加 ShadowTLS 显式选择 SNI 方式 1。
-          expect {选择 SNI 方式}
+          # 菜单添加 ShadowTLS 到 SNI 配置，选 1 随机 SNI。
+          expect {SNI 配置}
           send "1\r"
-          expect {配置添加成功。}
-          expect {按回车返回主菜单}
+          expect {确认安装}
           send "\r"
-          expect -re {请选择 \[0-10\]}
+          expect {服务端安装完成}
+          expect {按回车继续}
+          send "\r"
+          expect -re {服务端管理.*?  请选择: }
           send "0\r"
           expect eof
           EXPECT
@@ -948,20 +969,22 @@ jobs:
           log_user 0
           set timeout 180
           spawn $env(PRS_COMMAND)
-          expect -re {请选择 \[0-10\]}
+          expect -re {服务端管理.*?  请选择: }
           send "1\r"
-          expect -re {请选择 \[0-16\]}
-          send "6\r"
+          expect -re {选择协议 \[0-15/a\]}
+          send "14\r"
           expect {输入端口}
           send "25464\r"
           expect {请输入域名/SNI}
           send "naive.example.com\r"
           expect {TLS 证书模式}
           send "2\r"
-          expect {配置添加成功。}
-          expect {按回车返回主菜单}
+          expect {确认安装}
           send "\r"
-          expect -re {请选择 \[0-10\]}
+          expect {服务端安装完成}
+          expect {按回车继续}
+          send "\r"
+          expect -re {服务端管理.*?  请选择: }
           send "0\r"
           expect eof
           EXPECT
@@ -993,17 +1016,17 @@ jobs:
             }
           }
           spawn $env(PRS_COMMAND)
-          wait_for {请选择 \[0-10\]} naive-view-main-menu
-          send "3\r"
-          wait_for {请选择配置} naive-view-profile-menu
-          wait_for {0\) 返回} naive-view-profile-back
+          wait_for {服务端管理.*?  请选择: } naive-view-main-menu
+          send "5\r"
+          wait_for {已安装协议配置} naive-view-profile-menu
+          wait_for {返回} naive-view-profile-back
           wait_for {请选择} naive-view-profile-prompt
           log_file -a -noappend $env(VIEW_LOG)
           send "$env(PROFILE_NUMBER)\r"
-          wait_for {按回车返回主菜单} naive-view-result-page
+          wait_for {按回车继续} naive-view-result-page
           log_file
           send "\r"
-          wait_for {请选择 \[0-10\]} naive-view-main-menu-after
+          wait_for {服务端管理.*?  请选择: } naive-view-main-menu-after
           send "0\r"
           expect { eof {} timeout { puts stderr "timeout waiting for naive view exit"; exit 29 } }
           EXPECT
@@ -1180,8 +1203,8 @@ jobs:
             }
           }
           spawn $env(PRS_COMMAND)
-          wait_for {请选择 \[0-10\]} main-menu
-          send "2\r"
+          wait_for {服务端管理.*?  请选择: } main-menu
+          send "6\r"
           wait_for {请选择配置} profile-menu
           wait_for {请选择} profile-prompt
           send "$env(PROFILE_NUMBER)\r"
@@ -1194,9 +1217,9 @@ jobs:
           wait_for {输入新端口} port-prompt
           send "25450\r"
           wait_for {配置更改成功} change-success
-          wait_for {按回车返回主菜单} change-result-page
+          wait_for {按回车继续} change-result-page
           send "\r"
-          wait_for {请选择 \[0-10\]} main-menu-return
+          wait_for {服务端管理.*?  请选择: } main-menu-return
           send "0\r"
           wait_for {已退出} exit-message
           expect { eof {} timeout { puts stderr "timeout waiting for change exit"; exit 33 } }
@@ -1239,10 +1262,10 @@ jobs:
             }
           }
           spawn $env(PRS_COMMAND)
-          wait_for {请选择 \[0-10\]} main-menu
-          send "3\r"
-          wait_for {请选择配置} view-profile-menu
-          wait_for {VLESS-REALITY-25450\.yaml} view-profile-file
+          wait_for {服务端管理.*?  请选择: } main-menu
+          send "5\r"
+          wait_for {已安装协议配置} view-profile-menu
+          wait_for {端口: [^\r\n]*25450} view-profile-file
           wait_for {请选择} view-profile-prompt
           send "$env(PROFILE_NUMBER)\r"
           wait_for {协议 \(protocol\)[^\r\n]*= vless} view-info
@@ -1250,25 +1273,25 @@ jobs:
           wait_for {#VLESS-REALITY-25450} view-profile-label
           wait_for {二维码 \(QR\)} view-qr-heading
           wait_for {▀|▄|█} view-qr-blocks
-          wait_for {按回车返回主菜单} view-result-page
+          wait_for {按回车继续} view-result-page
           send "\r"
-          wait_for {请选择 \[0-10\]} main-menu-after-view
-          send "4\r"
+          wait_for {服务端管理.*?  请选择: } main-menu-after-view
+          send "3\r"
           wait_for {请选择配置} delete-profile-menu
           wait_for {VLESS-REALITY-25450\.yaml} delete-profile-file
           wait_for {请选择} delete-profile-prompt
           send "0\r"
-          wait_for {请选择 \[0-10\]} main-menu-after-delete-return
-          send "4\r"
+          wait_for {服务端管理.*?  请选择: } main-menu-after-delete-return
+          send "3\r"
           wait_for {请选择配置} delete-profile-menu-again
           wait_for {请选择} delete-profile-prompt-again
           send "$env(SS_PROFILE_NUMBER)\r"
           wait_for {确认删除 SHADOWSOCKS-25449\.yaml} delete-confirm
           send "y\r"
           wait_for {配置删除成功。} delete-success
-          wait_for {按回车返回主菜单} delete-result-page
+          wait_for {按回车继续} delete-result-page
           send "\r"
-          wait_for {请选择 \[0-10\]} main-menu-after-delete
+          wait_for {服务端管理.*?  请选择: } main-menu-after-delete
           send "0\r"
           wait_for {已退出} exit-message
           expect { eof {} timeout { puts stderr "timeout waiting for delete exit"; exit 37 } }
@@ -1410,8 +1433,8 @@ jobs:
             }
           }
           spawn $env(PRS_COMMAND)
-          wait_for {请选择 \[0-10\]} main-menu
-          send "2\r"
+          wait_for {服务端管理.*?  请选择: } main-menu
+          send "6\r"
           wait_for {请选择配置} profile-menu
           wait_for {请选择} profile-prompt
           send "$env(PROFILE_NUMBER)\r"
@@ -1428,9 +1451,9 @@ jobs:
           wait_for {启用 H2MUX padding} padding
           send "\r"
           wait_for {配置更改成功} change-success
-          wait_for {按回车返回主菜单} change-result-page
+          wait_for {按回车继续} change-result-page
           send "\r"
-          wait_for {请选择 \[0-10\]} main-menu-return
+          wait_for {服务端管理.*?  请选择: } main-menu-return
           send "0\r"
           wait_for {已退出} exit-message
           expect { eof {} timeout { puts stderr "timeout waiting for H2MUX edit exit"; exit 53 } }

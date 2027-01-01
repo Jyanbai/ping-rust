@@ -33,6 +33,11 @@ thread_local! {
     static RETURNED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// 照原版 `_pause`：结果页统一写“按回车继续...”。
+pub(crate) const PAUSE_TEXT: &str = "  按回车继续...";
+/// 照原版 `_err "无效选择"`。
+pub(crate) const INVALID_CHOICE: &str = "  ✗ 无效选择";
+
 pub(crate) fn reset_navigation() {
     RETURNED.with(|value| value.set(false));
 }
@@ -58,13 +63,9 @@ pub(crate) fn pause_main_menu() -> Result<()> {
     read_pause(&mut io::stdin().lock(), &mut io::stdout())
 }
 
-pub(super) fn pause_before_redraw(destination: &str) -> Result<()> {
+pub(super) fn pause_before_redraw() -> Result<()> {
     if io::stdin().is_terminal() && Term::stdout().is_term() {
-        read_pause_with(
-            &mut io::stdin().lock(),
-            &mut io::stdout(),
-            &format!("按回车返回{destination}..."),
-        )?;
+        read_pause_with(&mut io::stdin().lock(), &mut io::stdout(), PAUSE_TEXT)?;
     }
     Ok(())
 }
@@ -87,7 +88,7 @@ pub(super) fn pause_enter_updated_menu() -> Result<()> {
 }
 
 fn read_pause(reader: &mut impl BufRead, writer: &mut impl Write) -> Result<()> {
-    read_pause_with(reader, writer, "按回车返回主菜单...")
+    read_pause_with(reader, writer, PAUSE_TEXT)
 }
 
 fn read_pause_with(reader: &mut impl BufRead, writer: &mut impl Write, text: &str) -> Result<()> {
@@ -116,8 +117,8 @@ fn line(reader: &mut impl BufRead) -> Result<String> {
 
 fn text_prompt(writer: &mut impl Write, prompt: &str, default: Option<&str>) -> Result<()> {
     match default {
-        Some(value) => write!(writer, "{prompt}（默认：{value}，输入 0 返回）：")?,
-        None => write!(writer, "{prompt}（输入 0 返回）：")?,
+        Some(value) => write!(writer, "  {prompt} [{value}]: ")?,
+        None => write!(writer, "  {prompt}: ")?,
     }
     writer.flush().context("输出输入提示失败")
 }
@@ -162,7 +163,7 @@ pub(crate) fn read_text<T>(
                 return Ok(value);
             }
             Err(error) if is_back(&error) => return Err(error),
-            Err(error) => writeln!(writer, "错误！{error:#}")?,
+            Err(error) => writeln!(writer, "  ✗ {error:#}")?,
         }
     }
 }
@@ -176,7 +177,7 @@ pub(crate) fn read_confirm(
     loop {
         write!(
             writer,
-            "{prompt} [{}]（输入 0 返回）：",
+            "  {prompt} [{}]: ",
             if default { "Y/n" } else { "y/N" }
         )?;
         writer.flush()?;
@@ -194,7 +195,7 @@ pub(crate) fn read_confirm(
                 return Ok(default);
             }
             "0" => return Err(back()),
-            _ => writeln!(writer, "错误！请输入 y、yes、n、no 或 0")?,
+            _ => writeln!(writer, "  ✗ 请输入 y 或 n")?,
         }
     }
 }
@@ -211,7 +212,7 @@ where
     T::Err: Display,
 {
     loop {
-        write!(writer, "{prompt}（默认：{current}，0 为合法值）：")?;
+        write!(writer, "  {prompt} [{current}]: ")?;
         writer.flush()?;
         let value = line(reader)?;
         if value.trim().is_empty() {
@@ -219,7 +220,7 @@ where
         }
         match value.trim().parse() {
             Ok(value) => return Ok(value),
-            Err(error) => writeln!(writer, "错误！请输入有效数字：{error}")?,
+            Err(error) => writeln!(writer, "  ✗ 请输入有效数字：{error}")?,
         }
     }
 }
@@ -242,8 +243,65 @@ pub(crate) fn read_menu_choice(
                 return Ok(value);
             }
         }
-        writeln!(writer, "无效序号！")?;
+        writeln!(writer, "{INVALID_CHOICE}")?;
     }
+}
+
+/// 编号以外还接受字母（如 c、a、all）或回车默认值的菜单输入。`parse` 收到去掉首尾空白的输入，
+/// 返回 None 时提示无效并重新读取；空行不提示。输入 0 时同 `read_menu_choice` 一样标记返回上一级。
+pub(crate) fn read_choice<T>(
+    reader: &mut impl BufRead,
+    writer: &mut impl Write,
+    prompt: &str,
+    parse: impl Fn(&str) -> Option<T>,
+) -> Result<T> {
+    loop {
+        write!(writer, "{prompt}")?;
+        writer.flush().context("输出菜单提示失败")?;
+        let value = line(reader)?;
+        let value = value.trim();
+        if let Some(choice) = parse(value) {
+            RETURNED.with(|returned| returned.set(value == "0"));
+            return Ok(choice);
+        }
+        if !value.is_empty() {
+            writeln!(writer, "{INVALID_CHOICE}")?;
+        }
+    }
+}
+
+/// 提示原样写出（原版自带括号或默认值写法的提示用它），输入去掉首尾空白后交给 `parse`；
+/// 解析失败时写“✗ 原因”并重新输入，输入 0 返回上一级。
+pub(crate) fn read_raw_text<T>(
+    reader: &mut impl BufRead,
+    writer: &mut impl Write,
+    prompt: &str,
+    parse: impl Fn(&str) -> Result<T>,
+) -> Result<T> {
+    loop {
+        write!(writer, "{prompt}")?;
+        writer.flush().context("输出输入提示失败")?;
+        let value = line(reader)?;
+        let value = value.trim();
+        if value == "0" {
+            return Err(back());
+        }
+        match parse(value) {
+            Ok(value) => {
+                reset_navigation();
+                return Ok(value);
+            }
+            Err(error) => writeln!(writer, "  ✗ {error:#}")?,
+        }
+    }
+}
+
+pub(crate) fn choice_text<T>(prompt: &str, parse: impl Fn(&str) -> Result<T>) -> Result<T> {
+    read_raw_text(&mut io::stdin().lock(), &mut io::stdout(), prompt, parse)
+}
+
+pub(crate) fn choice<T>(prompt: &str, parse: impl Fn(&str) -> Option<T>) -> Result<T> {
+    read_choice(&mut io::stdin().lock(), &mut io::stdout(), prompt, parse)
 }
 
 pub(crate) fn text(
@@ -320,17 +378,6 @@ where
         prompt.as_ref(),
         current,
     )
-}
-
-pub(crate) fn port(prompt: impl AsRef<str>, default: Option<u16>) -> Result<u16> {
-    let default = default.map(|v| v.to_string());
-    validated_text(prompt, default.as_deref(), false, |v| {
-        v.trim()
-            .parse::<u16>()
-            .ok()
-            .filter(|port| *port > 0)
-            .context("请输入 1 到 65535 的端口")
-    })
 }
 
 /// 注入的 reader 在终端环境由 SecureReader 提供不回显的整行输入。
@@ -419,6 +466,86 @@ mod tests {
     }
 
     #[test]
+    fn raw_text_keeps_the_prompt_and_retries_with_a_cross() {
+        let mut output = Vec::new();
+        let parse = |value: &str| {
+            if value.is_empty() {
+                Ok("默认".to_owned())
+            } else if value.contains('/') {
+                anyhow::bail!("名称不能包含斜杠")
+            } else {
+                Ok(value.to_owned())
+            }
+        };
+        assert_eq!(
+            read_raw_text(
+                &mut Cursor::new("a/b\n  新组 \n"),
+                &mut output,
+                "  名称 (默认: 默认): ",
+                parse
+            )
+            .unwrap(),
+            "新组"
+        );
+        let output = String::from_utf8(output).unwrap();
+        assert_eq!(output.matches("  名称 (默认: 默认): ").count(), 2);
+        assert!(output.contains("  ✗ 名称不能包含斜杠"));
+        assert_eq!(
+            read_raw_text(&mut Cursor::new("\n"), &mut Vec::new(), "> ", parse).unwrap(),
+            "默认"
+        );
+        assert!(is_back(
+            &read_raw_text(&mut Cursor::new("0\n"), &mut Vec::new(), "> ", parse).unwrap_err()
+        ));
+    }
+
+    #[test]
+    fn keyed_choice_accepts_letters_defaults_and_marks_return() {
+        let parse = |value: &str| match value {
+            "" => Some("default"),
+            "c" => Some("custom"),
+            "all" => Some("all"),
+            "0" => Some("back"),
+            _ => None,
+        };
+        let mut output = Vec::new();
+        assert_eq!(
+            read_choice(
+                &mut Cursor::new("x\n  c \n"),
+                &mut output,
+                "请选择: ",
+                parse
+            )
+            .unwrap(),
+            "custom"
+        );
+        let output = String::from_utf8(output).unwrap();
+        assert_eq!(output.matches("✗ 无效选择").count(), 1);
+        assert_eq!(output.matches("请选择: ").count(), 2);
+        assert!(!returned_to_parent());
+        let mut sink = Vec::new();
+        assert_eq!(
+            read_choice(&mut Cursor::new("\n"), &mut sink, "", parse).unwrap(),
+            "default"
+        );
+        assert_eq!(
+            read_choice(&mut Cursor::new("0\n"), &mut sink, "", parse).unwrap(),
+            "back"
+        );
+        assert!(returned_to_parent());
+        reset_navigation();
+        // 空行不算无效输入，也不提示；输入结束返回 EOF。
+        let strict = |value: &str| (value == "all").then_some(());
+        let mut output = Vec::new();
+        assert!(
+            read_choice(&mut Cursor::new("\n"), &mut output, "> ", strict)
+                .unwrap_err()
+                .is::<MenuEof>()
+        );
+        assert!(!String::from_utf8(output).unwrap().contains("无效选择"));
+    }
+
+    #[test]
     fn numeric_menu_ignores_empty_and_unifies_invalid_choices() {
         let mut output = Vec::new();
         assert_eq!(
@@ -426,7 +553,7 @@ mod tests {
             "2"
         );
         let output = String::from_utf8(output).unwrap();
-        assert_eq!(output.matches("无效序号！").count(), 3);
+        assert_eq!(output.matches("✗ 无效选择").count(), 3);
         assert_eq!(output.matches("请选择 [0-10]: ").count(), 6);
         assert!(!output.contains("可选"));
         assert!(!returned_to_parent());
@@ -442,7 +569,7 @@ mod tests {
     fn result_page_waits_for_enter_without_repeating_output() {
         let mut output = Vec::new();
         read_pause(&mut Cursor::new("1\n0\n\n"), &mut output).unwrap();
-        assert_eq!(String::from_utf8(output).unwrap(), "\n按回车返回主菜单...");
+        assert_eq!(String::from_utf8(output).unwrap(), "\n  按回车继续...");
     }
 
     #[test]
@@ -452,7 +579,7 @@ mod tests {
             assert!(read_pause(&mut Cursor::new(input), &mut output)
                 .unwrap_err()
                 .is::<MenuEof>());
-            assert_eq!(String::from_utf8(output).unwrap(), "\n按回车返回主菜单...");
+            assert_eq!(String::from_utf8(output).unwrap(), "\n  按回车继续...");
         }
     }
 
@@ -461,12 +588,12 @@ mod tests {
         assert_eq!(text("\n", Some("当前名称")).0.unwrap(), "当前名称");
         let (result, output) = text("\n新名称\n", None);
         assert_eq!(result.unwrap(), "新名称");
-        assert_eq!(output.matches("名称（输入 0 返回）：").count(), 2);
-        assert!(output.contains("错误！请输入内容"));
+        assert_eq!(output.matches("  名称: ").count(), 2);
+        assert!(output.contains("  ✗ 请输入内容"));
         assert!(is_back(&text("0\n", Some("原名称")).0.unwrap_err()));
         let (result, output) = text("bad/name\n正确名称\n", None);
         assert_eq!(result.unwrap(), "正确名称");
-        assert!(output.contains("错误！名称不能包含斜杠"));
+        assert!(output.contains("  ✗ 名称不能包含斜杠"));
         assert!(text("", None).0.unwrap_err().is::<MenuEof>());
     }
 
@@ -474,7 +601,7 @@ mod tests {
     fn zero_default_cannot_create_a_name_and_numbered_eof_is_typed() {
         let (result, output) = text("\n新名称\n", Some("0"));
         assert_eq!(result.unwrap(), "新名称");
-        assert!(output.contains("错误！0 用于返回，请输入其他内容"));
+        assert!(output.contains("  ✗ 0 用于返回，请输入其他内容"));
         let mut output = Vec::new();
         assert_eq!(
             read_menu_choice(&mut Cursor::new("2\n"), &mut output, 10).unwrap(),
@@ -557,10 +684,7 @@ mod tests {
                 read_confirm(&mut Cursor::new(value), &mut output, "确认删除？", false).unwrap(),
                 expected
             );
-            assert_eq!(
-                String::from_utf8(output).unwrap(),
-                "确认删除？ [y/N]（输入 0 返回）："
-            );
+            assert_eq!(String::from_utf8(output).unwrap(), "  确认删除？ [y/N]: ");
         }
         assert!(read_confirm(&mut Cursor::new("\n"), &mut Vec::new(), "启用？", true).unwrap());
         assert!(is_back(
@@ -576,7 +700,7 @@ mod tests {
         .unwrap());
         assert!(String::from_utf8(output)
             .unwrap()
-            .contains("错误！请输入 y、yes、n、no 或 0"));
+            .contains("  ✗ 请输入 y 或 n"));
         assert!(
             read_confirm(&mut Cursor::new(""), &mut Vec::new(), "继续？", false)
                 .unwrap_err()
@@ -599,7 +723,7 @@ mod tests {
                 expected
             );
             let output = String::from_utf8(output).unwrap();
-            assert!(output.contains("Max connections（默认：4，0 为合法值）："));
+            assert!(output.contains("  Max connections [4]: "));
             assert!(!output.contains("输入 0 返回"));
         }
     }

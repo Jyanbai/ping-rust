@@ -75,7 +75,7 @@ bash <(curl --proto '=https' --tlsv1.2 -fsSL \
 
 ### VLESS-ENC（v0.3.0）
 
-快速和高级添加菜单第 **5) VLESS-ENC** 项，或运行 `sudo prs add vless-enc`。默认使用 x25519、native、0rtt、600s，Vision 默认关闭。密钥由已安装的 shoes 生成。
+`1) 安装新协议` 里选 **1) VLESS + Reality → 2) VLESS + Encryption**（高级安装第 **5) VLESS-ENC** 项），或运行 `sudo prs add vless-enc`。默认使用 x25519、native、0rtt、600s，Vision 默认关闭。密钥由已安装的 shoes 生成。
 
 **此预设不套 TLS 或 Reality；安全性完全依赖 VLESS Encryption。** 服务端为原生 TCP，客户端为 `security=none&type=tcp`。decryption 只写入权限 0600 的节点 profile 和聚合运行配置；state、分享链接及客户端导出仅保存客户端 encryption。
 
@@ -99,7 +99,7 @@ sudo prs add vless-enc --encryption-auth mlkem768
 
 ### 可选的 Sudoku 外观
 
-默认关闭，已有节点升级后不会自动开启。添加时用 `--sudoku`，或在菜单中回答“启用 Sudoku 外观？”（默认 N，输入 0 返回）。例如：
+默认关闭，已有节点升级后不会自动开启。添加时用 `--sudoku`，或在菜单中回答“启用 Sudoku 外观？”（默认 N；输入 0 返回，提示里不再写出）。例如：
 
 ```sh
 sudo prs add vless-enc --sudoku
@@ -112,7 +112,7 @@ Sudoku 是混淆，不是加密或认证，传输安全仍由 VLESS Encryption �
 
 客户端需要 **Xray ≥ v26.3.27** 或 v2rayN 等基于它的客户端。分享链接以 URL 编码的紧凑 JSON `fm=` 携带整个 `streamSettings.finalmask` 对象，二维码内容与链接相同。开启后拒绝 Clash Meta / Mihomo、sing-box 和 NekoBox 导出，并提示：“该客户端导出不支持 Xray FinalMask Sudoku，请用分享链接导入 v2rayN 或 Xray ≥ v26.3.27”。关闭时保持原导出行为。
 
-在“2 更改配置”中可开启或关闭 Sudoku，或重新生成 Sudoku 密码。重新生成密码不再额外确认；变更沿用 dry-run、原子提交和失败回滚流程。`prs info` 显示 ASCII 模式和 padding 范围，不额外显示服务端 decryption。
+在“6) 更改协议配置”中可开启或关闭 Sudoku，或重新生成 Sudoku 密码。重新生成密码不再额外确认；变更沿用 dry-run、原子提交和失败回滚流程。`prs info` 显示 ASCII 模式和 padding 范围，不额外显示服务端 decryption。
 
 格式参考：[shoes v0.3.7 文档](https://github.com/cfal/shoes/blob/v0.3.7/docs/src/content/docs/zh-cn/protocols/sudoku.md)、[shoes 与 Xray 互通测试](https://github.com/cfal/shoes/blob/v0.3.7/tests/cases/optional_peer/vless_encryption/sudoku_mask.rs)、[v2rayN 分享链接处理](https://github.com/2dust/v2rayN/blob/master/v2rayN/ServiceLib/Handler/Fmt/BaseFmt.cs)。
 
@@ -129,7 +129,7 @@ sudo prs add vless-sudoku --sudoku-ascii ascii --sudoku-padding-min 0 --sudoku-p
 
 无需 `--sudoku`；密码、ascii、padding 参数与 VLESS-ENC Sudoku 相同。上行约 4 倍（无 padding），10% padding 约 4.5 倍，单次写入最多约 9 倍；下行约 1.33 倍。关闭原始 TCP splice，每条连接多占约 64 KiB 缓冲。只支持 TCP，没有 UDP/QUIC 掩码；TCP 内转发的 UDP 仍可用。客户端需要 **Xray ≥ v26.3.27** 或基于它的 v2rayN。
 
-链接使用 `encryption=none&security=none&type=tcp&fm=`（URL 编码的紧凑 FinalMask JSON），二维码内容相同。`prs info` 显示连接参数和 ascii、padding 范围，不重复输出协议说明。Clash Meta / Mihomo、sing-box、NekoBox 导出均明确拒绝。菜单“2 更改配置”支持端口、ascii、padding 和重新生成 Sudoku 密码；重置密码不再额外确认。配置修改沿用 dry-run、原子提交和失败回滚。
+链接使用 `encryption=none&security=none&type=tcp&fm=`（URL 编码的紧凑 FinalMask JSON），二维码内容相同。`prs info` 显示连接参数和 ascii、padding 范围，不重复输出协议说明。Clash Meta / Mihomo、sing-box、NekoBox 导出均明确拒绝。菜单“6) 更改协议配置”支持端口、ascii、padding 和重新生成 Sudoku 密码；重置密码不再额外确认。配置修改沿用 dry-run、原子提交和失败回滚。
 
 state 将新节点放在顶层 `sudoku_profiles` 扩展，v0.2.1 可忽略并读取原有节点；已有协议的 state 输出不变。旧版不支持管理该节点，降级操作前请先用新版删除并备份配置。详见 [VLESS-Sudoku wiki](docs/wiki/VLESS-Sudoku.md)。
 
@@ -210,93 +210,103 @@ vless://...security=reality...pbk=...&sid=...#VLESS-REALITY-30060
 
 安装脚本只在配置文件和管理状态都不存在时触发默认部署。Rust `bootstrap` 会自动下载 shoes、选择随机可用端口、生成 UUID/X25519 密钥/short ID、执行 `shoes --dry-run`、启动并确认 systemd 服务，然后输出可直接导入 v2rayN 的链接；检测到任何已有配置时绝不覆盖。通过 cargo 安装的用户第一次运行 `sudo prs` 时也会执行同一安全入口；在终端里会先确认一次（直接回车即部署，输入 `n` 跳过并进入主菜单），避免连不上 GitHub 时每次进菜单都要等待下载重试。
 
-部署完成后的常规菜单如下：
+部署完成后的常规菜单如下（画法、文字和编号照 [vless-all-in-one](https://github.com/Jyanbai/vless-all-in-one)，ping-rust 没有的功能删掉）：
 
 ```text
 $ sudo prs
 
-------------- ping-rust v0.3.8 -------------
-https://github.com/Jyanbai/ping-rust
+═════════════════════════════════════════════
+      多协议代理 一键部署 v0.3.8 [服务端]
+      作者: Jyanbai  快捷命令: prs
+      https://github.com/Jyanbai/ping-rust
+═════════════════════════════════════════════
+  服务端管理
+  系统: debian 12 | 6.1.0-28-amd64
+  核心: shoes v0.4.0
 
-shoes: • running
-
-节点 (3):
-• VLESS-Reality-Vision - 端口: 20443
-• Shadowsocks 2022 - 端口: 31002
-• Hysteria2 - 端口: 40001
-
-1) 添加配置
-2) 更改配置
-3) 查看配置
-4) 删除配置
-5) 运行管理
-6) 更新
-7) 卸载
-8) 链式代理
-9) 工具
-10) 帮助与关于
-0) 退出
-
-请选择 [0-10]: 1
-
-选择协议:
-
-1) VLESS-REALITY
-2) Hysteria2
-3) Shadowsocks
-4) VLESS-XHTTP-REALITY
-5) VLESS-ENC
-6) NaiveProxy
-7) AnyTLS
-8) TUIC
-9) VLESS-TLS-Vision
-10) Trojan-TLS
-11) VLESS-WS-TLS
-12) Trojan-REALITY
-13) Snell v3
-14) VMess-WS-TLS
-15) SOCKS5
-16) VLESS-Sudoku
-0) 返回
-
-请选择 [0-16]: 1
-请输入端口（默认：随机，输入 0 返回）：
-
-配置添加成功。
-
-（此处显示当前配置的连接参数、分享链接和终端二维码）
-
-按回车返回主菜单...
+  状态: ● 运行中
+  协议: 已安装 (3个)
+    • VLESS-Reality-Vision - 端口: 20443
+    • Shadowsocks 2022 - 端口: 31002
+    • Hysteria2 - 端口: 40001
+─────────────────────────────────────────────
+  1) 安装新协议 (多协议共存)
+  2) 核心版本管理 (shoes)
+  3) 卸载指定协议
+  ───────────────────────────────────────────
+  5) 查看协议配置
+  6) 更改协议配置
+  7) 管理协议服务
+  8) 分流管理
+  ───────────────────────────────────────────
+  9) BBR 网络优化
+  10) 查看运行日志
+  ───────────────────────────────────────────
+  11) 检查脚本更新
+  12) 完全卸载
+  0) 退出
+─────────────────────────────────────────────
+  请选择: 
 ```
 
-主菜单 1–7 保持原位置和功能，8–10 调整如下，方便老用户查找：
+原版 6 订阅服务 ping-rust 没有，这个位置放 6 更改协议配置；原版 9 CF Tunnel、10 端口转发也没有，删掉后后面的编号依次前移；4 留给用户管理。“核心”一行只和 ping-rust 内置的已验证 shoes 版本比较，较旧时显示“[可更新]”，不联网。有分流规则时多一行“分流: N条规则→出口”。没有节点时照原版换成短菜单：`1) 安装协议`、`7) 管理协议服务`（可恢复备份）、`9) BBR 网络优化`、`11) 检查脚本更新`、`12) 完全卸载`、`0) 退出`，编号和完整菜单一致。
 
-| 原位置 | 新位置 |
+新旧编号对照（v0.3.8 → 现在）：
+
+| v0.3.8 | 现在 |
 |---|---|
-| 1–4 | 不变 |
-| 5) 运行管理 | 不变，末尾新增“查看日志” |
-| 6) 更新 | 不变，统一提供 ping-rust 更新入口 |
-| 7) 卸载 | 不变 |
-| 8) 帮助 | 10) 帮助与关于 |
-| 9) 其他 → 链式代理 | 8) 链式代理 |
-| 9) 其他 → 查看日志 | 5) 运行管理 → 7) 查看日志 |
-| 9) 其他 → 其余工具 | 9) 工具（顺序见下） |
-| 9) 其他 → 更新 ping-rust | 删除重复入口，使用 6) 更新 |
-| 10) 关于 | 10) 帮助与关于 |
+| 1) 添加配置 | 1) 安装新协议 (多协议共存) |
+| 2) 更改配置 | 6) 更改协议配置 |
+| 3) 查看配置 | 5) 查看协议配置 |
+| 4) 删除配置 | 3) 卸载指定协议 |
+| 5) 运行管理（1–6 项） | 7) 管理协议服务 |
+| 5) 运行管理 → 7) 查看日志 | 10) 查看运行日志 |
+| 6) 更新 → 1) 更新 ping-rust | 11) 检查脚本更新 |
+| 6) 更新 → 2) 更新 shoes 内核、3) 检查更新状态 | 2) 核心版本管理 (shoes) |
+| 7) 卸载 | 12) 完全卸载 |
+| 8) 分流管理 | 8) 分流管理 |
+| 9) 工具 → 1) 导出客户端配置 | 5) 查看协议配置 → b) 导出客户端配置 |
+| 9) 工具 → 2) 高级添加配置 | 1) 安装新协议 → a) 高级安装 (自定义参数) |
+| 9) 工具 → 6) 开启 BBR | 9) BBR 网络优化 |
+| 9) 工具 → 7) 备份配置、8) 恢复配置 | 7) 管理协议服务 → 7) 备份配置、8) 恢复配置 |
+| 9) 工具 → 3) SNI 检测、4) SNI 扫描、5) 端口检查 | 菜单里不再单列，用 `prs sni check`、`prs sni scan`、`prs check-port`；安装和更改配置的 SNI 步骤自带检测与推荐 |
+| 10) 帮助与关于 | 去掉，用 `ping-rust --help` |
 
-快速添加与 `9) 工具 → 2) 高级添加配置` 的协议列表完全一致，末尾为 `0) 返回`。`3) Shadowsocks` 内选择 SS2022 / ShadowTLS v3，保留原有 cipher、密码校验与默认值；`5) VLESS-ENC` 内可选 Sudoku（默认 N），不占额外顶层编号；`7) AnyTLS` 内选择 TLS / REALITY。`16) VLESS-Sudoku` 直接进入参数输入，不追加协议说明和确认。
+`5) 查看协议配置` 先列出全部节点：输入序号看详细配置、链接和二维码，`a) 一键展示所有分享链接`，`b) 导出客户端配置 (Clash Meta/sing-box/NekoBox)`。`7) 管理协议服务` 在启动、停止、重启、状态、开机自启两项之后是 `7) 备份配置`、`8) 恢复配置`。
 
-`9) 工具` 按顺序提供：1) 导出客户端配置、2) 高级添加配置、3) SNI 检测、4) SNI 扫描、5) 端口检查、6) 开启 BBR、7) 备份配置、8) 恢复配置，输入 0 返回。SNI 检测可输入空格分隔的域名，直接回车则检测默认名单和现有节点；SNI 扫描复用 `prs sni scan` 的确认流程。两者只输出结果，不修改节点配置。
+`1) 安装新协议` 照 vless-all-in-one 的安装向导：先显示“服务端安装向导”和系统，协议列表照原版顺序和分组（ping-rust 没有的删掉，编号连续）：
 
-主界面保留节点数量，逐个以“• 协议 - 端口: 数字”显示，不显示节点名称；运行状态的“• running”为绿色，`shoes:` 为默认颜色。没有节点或读取 state 失败时显示提示，菜单仍可使用。`10) 帮助与关于` 汇总版本、项目链接和常用命令。
+```text
+  1) VLESS + Reality (推荐, 抗封锁)        → VLESS 模式选择：1) Reality（回车默认） 2) Encryption
+  2) VLESS + Reality + XHTTP (多路复用)
+  3) VLESS + WS + TLS (CDN友好)
+  4) VMess + WS + TLS
+  5) VLESS-XTLS-Vision
+  6) Trojan
+  7) Trojan + Reality
+  8) Hysteria2 (UDP高速)
+  9) Shadowsocks                          → 选择版本：1) SS2022 2) SS 传统版
+  10) SOCKS5
+  Surge 专属：11) Snell v3
+  其他协议：12) AnyTLS 13) TUIC v5 14) NaïveProxy 15) VLESS + Encryption + FinalMask (Sudoku 外观)
+  a) 高级安装 (自定义参数)
+  0) 返回
+  选择协议 [0-15/a]:
+```
 
-菜单 `2. 更改配置` 会先选择现有配置，再按协议提供端口、名称、公网地址、凭据、Reality SNI、Shadowsocks/Snell cipher、Snell/SOCKS5 UDP 开关或 AnyTLS 用户密码等修改项。新配置必须通过真实 `shoes --dry-run` 才会原子提交；应用失败时自动恢复修改前的配置与 systemd 状态。Snell v3 没有统一标准分享 URI，因此成功后显示完整手动连接参数，不生成伪 URI 或二维码。
+选好协议后依次是：SS2022 问“是否启用 ShadowTLS (v3) 插件? [y/N]”→“端口配置”（显示建议端口，`请输入端口 [回车使用 N]`，0 或 q 返回）→ 需要证书的协议到“证书配置模式”（`1) 使用真实域名`自动申请 Let's Encrypt 证书，`2) 无域名`用自签证书，回车用 2）→ Reality 和 ShadowTLS 到“SNI 配置”（`1) 使用随机SNI`回车默认，`2) 自定义SNI`，`3) 检测与推荐`）→ 配置摘要和“确认安装? [Y/n]”→“✓ 服务端安装完成! 快捷命令: prs”和配置详情。UUID、密码、密钥在部署时生成，摘要里不显示，装好后在配置详情里看。
+
+`a) 高级安装 (自定义参数)` 进入原来的 16 项协议列表（编号不变），可自定义名称、监听地址、端口等参数。`3) Shadowsocks` 内选择 SS2022 / ShadowTLS v3，保留原有 cipher、密码校验与默认值；`5) VLESS-ENC` 内可选 Sudoku（默认 N），不占额外顶层编号；`7) AnyTLS` 内选择 TLS / REALITY。`16) VLESS-Sudoku` 直接进入参数输入，不追加协议说明和确认。
+
+主界面逐个以“• 协议 - 端口: 数字”显示节点，不显示节点名称。读取 state 失败时“状态”一行写明原因，菜单仍可使用。
+
+菜单 `6) 更改协议配置` 会先选择现有配置，再按协议提供端口、名称、公网地址、凭据、Reality SNI、Shadowsocks/Snell cipher、Snell/SOCKS5 UDP 开关或 AnyTLS 用户密码等修改项。新配置必须通过真实 `shoes --dry-run` 才会原子提交；应用失败时自动恢复修改前的配置与 systemd 状态。Snell v3 没有统一标准分享 URI，因此成功后显示完整手动连接参数，不生成伪 URI 或二维码。
 
 ### Hot Reload
 
 热重载要求 shoes 来源为 `verified-pin`，revision 等于 `9ca63e8082c74b902dd521f8b4307ede962ceac1`（v0.4.0）、`7680938b96a245a21d9e481ad009205b956e4436`（v0.3.8）或 `ee44a397e6850193e86a1ae66639f037f963822d`（v0.3.7）。只更新 ping-rust 不会使已装的 v0.3.7 或 v0.3.8 源码构建失去热重载资格。热重载仍要求服务已运行、unit 内容与加载路径未被修改、没有 drop-in。默认一键安装使用 GitHub Release 来源，因此不启用 Verified Hot Reload。watcher 的行为以[固定 pin 的热重载验收](docs/SHOES_PIN_UPGRADE.md)为准。
 
-在 `prs → 6) 更新 → shoes 内核` 中选择已验证固定 pin，或执行：
+在 `prs → 2) 核心版本管理 (shoes)` 中选择已验证固定 pin，或执行：
 
 ```bash
 sudo ping-rust update --method cargo
@@ -310,35 +320,51 @@ sudo ping-rust update --method cargo
 
 每个节点都会保存为 `/etc/shoes/profiles/` 下的真实独立 YAML 文件；查看、更改和删除时直接显示该文件名，例如 `VLESS-REALITY-53453.yaml` 或 `SNELL-8389.yaml`。支持分享 URI 的协议会以相同文件基名作为 URI 标签，并在菜单添加、更改成功的结果页或查看时显示连接参数、分享链接和终端二维码；Snell v3 只显示手动连接参数，其他不支持标准分享 URI 的组合会显示参数和原因。只有一个配置时自动选中，多个配置时才显示数字列表。shoes 继续加载由 Rust 确定性聚合的 `/etc/shoes/config.yaml`，内部 UUID 仅用于安全定位。
 
-### 链式代理 2.0
+### 分流管理与链式代理
 
-从主菜单进入 `8) 链式代理`：
+从主菜单进入 `8) 分流管理`。菜单的结构、顺序和操作步骤照搬 [vless-all-in-one](https://github.com/Jyanbai/vless-all-in-one) 的“分流管理”，只去掉 ping-rust 没有的功能（WARP 管理、直连出口设置、多 IP、访问限制、实例出口、订阅导入等）：
 
 ```text
-------------- Chain Proxy 2.0 -------------
-状态：启用 / 禁用
-默认路由：DIRECT
+------------- 分流管理 -------------
 
-1) 节点管理
-2) Pool 管理
-3) Chain 管理
-4) 路由规则
-5) 默认路由
-6) 启用 / 禁用
-7) 测试节点 / Chain
-8) 查看当前拓扑
+出口状态
+-------------------------------------------
+代理: ● 2 个节点
+-------------------------------------------
+分流规则
+-------------------------------------------
+● Netflix → 链路→香港
+● 所有流量 → 负载→轮询组
+-------------------------------------------
+
+1) 链式代理
+2) 配置分流规则
+3) 测试分流效果
+4) 查看当前配置
 0) 返回
 ```
 
-配置按 **Nodes → Pools → Chains → Routing Rules → Default Route** 组合。Chain 可以包含有序的多跳；Pool 在某一 hop 内轮询节点；多条完整 Chain 可以通过 whole-chain round-robin 轮询。规则支持 IPv4/IPv6 CIDR、普通域名和通配域名，并提供 DIRECT、BLOCK、Chain 和多 Chain 轮询目标。默认路由覆盖未匹配规则的 IPv4 与 IPv6 流量。
+- `1) 链式代理`：1) 添加节点（粘贴分享链接；WireGuard 输入 `.conf` 文件路径）、2) 创建负载均衡组、3) 查看负载均衡组、4) 测试所有节点延迟、5) 删除节点、6) 删除负载均衡组、7) 高级（多跳、H2MUX、改名）。添加节点后会问“是否立即将此节点用于分流”，回答 y 直接进入添加规则，节点和规则一起保存、最多重启一次 shoes。
+- `2) 配置分流规则`：1) 添加分流规则、2) 删除分流规则、3) 清空所有规则、4) 测试分流效果。规则类型有 AI 服务（含 ChatGPT）、Netflix、Disney+、YouTube、Spotify、TikTok（`1`–`6`）、自定义域名（`c`，逗号分隔的域名或 IP/CIDR）和所有流量（`a`）；出口可选直连、负载均衡组、节点和多跳链路，回车选直连。同类规则已存在时询问是否覆盖。
+- 优先级照原版：直连规则 > 自定义规则 > 预设规则 > 所有流量。新规则插在同级规则的最前面，已有规则的相对顺序不变。
+- 没有单独的启用开关：有规则就生效，清空或删完规则就停用，全部流量直连。
+- 每次操作完成后停在当前子菜单，不回主菜单。
 
-在 `8) 链式代理 → 4) 路由规则 → 9) 从预设添加` 中可选择 AI 服务、Netflix、Disney+、YouTube、Spotify 或 TikTok，再选择路由动作，无需手输域名。名单[编译时内置](data/routing-presets.txt)，运行时不联网下载。新规则追加到列表末尾，可以像普通规则一样编辑；升级不会改动已保存的规则。同名规则默认不覆盖；确认覆盖只替换域名名单和动作。链式代理未启用时，规则会保存但不生效，默认不立即启用。
+预设名单[编译时内置](data/routing-presets.txt)，运行时不联网下载；升级不会改动已保存的规则。普通域名匹配自身和所有层级的子域名（例如 `example.com` 也匹配 `a.b.example.com`）；`*.example.com` 只匹配一级子域名（如 `a.example.com`），不匹配 `example.com` 或 `a.b.example.com`。如果客户端先把域名解析成 IP、再发送只带 IP 的连接，域名规则不会命中。
 
-普通域名匹配自身和所有层级的子域名（例如 `example.com` 也匹配 `a.b.example.com`）；`*.example.com` 只匹配一级子域名（如 `a.example.com`），不匹配 `example.com` 或 `a.b.example.com`。如果客户端先把域名解析成 IP、再发送只带 IP 的连接，域名规则不会命中。
+负载均衡组只按顺序轮流使用组内节点，不检测节点是否可用，不可用的节点也会被轮到，没有自动故障切换或延迟选择。`测试所有节点延迟` 对每个节点并发做一次完整代理请求，按延迟从低到高排列，标出被分流规则直接使用的节点，超时或失败的排在最后，延迟位置写 `[超时]` 或 `[失败]` 加一句简短原因；`测试分流效果` 对每条规则的出口做完整代理测试，负载均衡组逐个测试成员。测试用临时 shoes SOCKS5 入口，测试进程和权限为 `0600` 的临时配置随后立即删除，不修改线上配置和 systemd 服务。
 
-Pool 与多 Chain 轮询只表示连接分布，不提供健康检查、自动故障切换或延迟选择。可在 `8) 链式代理 → 7) 测试节点 / Chain → 3) 测试 Pool 内全部节点` 手动逐个排查。
+删除节点或负载均衡组时，被它们用到的规则一起删除：删除前会列出哪些规则会被删、这些流量之后走哪里，确认一次才删除；没被用到的直接删除。节点从负载均衡组和多跳链路里一并移除，组里没有其他节点时整个组一并删除。
 
-当前支持 SOCKS5、HTTP/HTTPS、Shadowsocks、VLESS TCP/TLS/Reality/WebSocket、Trojan TLS/WebSocket，以及由 ping-rust 生成的 VMess WebSocket TLS 分享链接。Shadowsocks 2022 多用户链接（密码为 `服务端密钥:用户密钥`）仅支持 AES 加密方式，需要 shoes v0.3.5 及以上。VLESS-Reality 的 SNI 必须是域名：服务器地址是 IP 时，链接里要写明 `sni=`，否则会提示补上。Hysteria2 链接（`hysteria2://`、`hy2://`）也可以导入，需要 shoes v0.3.8 及以上稳定版；支持 Salamander 混淆（`obfs`、`obfs-password`）、端口跳跃（`mport` 或写在地址里的 `443,20000-30000`）、`sni`、`alpn`、`insecure` 和 `pinSHA256` 证书指纹。Hysteria2 节点只能作为 Chain 的第一跳（直接或在 Pool 里都一样），放在后面会被拒绝。带宽参数（`upmbps`、`downmbps`）会被忽略并提示，shoes 自动选择拥塞控制；其他不认识的参数直接拒绝。TUIC v5 链接（`tuic://uuid:password@主机:端口`）同样需要 shoes v0.3.8 及以上稳定版，只能作为 Chain 的第一跳；支持 `sni`、`alpn`、`insecure` 和 `udp_relay_mode`（`native` 或 `quic`），`congestion_control` 等 0-RTT/拥塞控制参数会被忽略并提示，`disable_sni=1` 会被拒绝。AnyTLS 链接（`anytls://password@主机:端口`）可以放在 Chain 的任意一跳，支持 `sni` 和 `insecure`，`fp` 会被忽略并提示；AnyTLS+Reality 没有标准链接，会被拒绝。VLESS、Trojan、AnyTLS 的 TLS 链接带证书固定参数（VLESS、Trojan 的 `pcs`，AnyTLS 的 `hpkp`，例如 ping-rust 为自签节点默认生成的链接）时，链式代理只按这个指纹校验服务器证书：比对叶证书 DER 的 SHA-256，不检查签发机构，所以自签证书也能连上；指纹可以带冒号，多个用逗号分隔。链接同时写了 `insecure=1` 也只按指纹校验，不会改成不校验证书；指纹格式不对或参数重复时直接拒绝导入。出口节点换证后指纹不再匹配，需要重新导出链接再导入。带证书固定的节点和 Hysteria2 等节点一样写进 `chain_proxy_extended`，v0.3.8 及更早版本会丢掉指纹，所以 `self-update` 拒绝换到 v0.3.8 及更早版本，加 `--allow-downgrade` 才放行。`--allow-insecure` 导出的旧链接不带这些参数，照常按不校验证书导入。WireGuard 没有统一的分享链接格式，请在节点管理里选“导入 WireGuard 配置文件”，输入 wg-quick 的 `.conf` 文件路径（例如 `/root/wg0.conf`），节点名默认取文件名；WireGuard 节点只能作为 Chain 的第一跳。支持 `[Interface]` 的 `PrivateKey`、`Address`（IPv4、IPv6 各最多一个）、`MTU`（1280–1420，不写时用 shoes 默认的 1408），和唯一一个 `[Peer]` 的 `PublicKey`、`PresharedKey`、`Endpoint`（必填）、`AllowedIPs`、`PersistentKeepalive`。`DNS`、`ListenPort`、`Table`、`FwMark`、`SaveConfig` 和 `PreUp`/`PostUp` 等脚本行会被忽略并在导入前列出，确认后才添加：shoes 在用户态运行 WireGuard，不改本机网卡、DNS 和路由，也不执行脚本。多个 `[Peer]`、AmneziaWG 参数（`Jc`、`S1`、`H1` 等）和 WARP 的 `Reserved` 会被拒绝，因为忽略它们就连不上。配置文件里有私钥，其他用户能读时会提醒改成 `chmod 600`。HTTP、SOCKS5 和 Trojan 出口不支持 UDP-over-TCP，启用或切换时会再次警告；相关 UDP 请求会失败，不会自动回退直连。
+**已有配置：**升级不会改动旧版菜单保存的节点、Pool、Chain 和规则。新菜单用普通文字显示它们：多跳显示为 `多跳→A → B`，旧的多 Chain 轮询显示为 `轮流→A、B`，BLOCK 规则显示为“拦截”，关掉的规则标“已停用”，都可以删除。旧菜单里的上移/下移、改名、单条规则启用/禁用不再提供，需要调整时删除后重新添加（和原版一样）。旧版保存了“已停用”的链式代理时，新菜单显示这些规则并注明暂不生效；这时添加规则会先列出之前保存的、会一起生效的规则，确认后才启用，默认不启用。
+
+底层仍是 Chain Proxy 2.0，state 格式不变：规则用某个节点就是一条自动维护的单跳 Chain，负载均衡组是 Pool（用到时再配一条单跳 Chain），“所有流量”是默认路由，覆盖未匹配规则的 IPv4 与 IPv6 流量。
+
+**WARP：**ping-rust 不会代你向 Cloudflare 注册 WARP 设备。需要 WARP 出口时，用第三方工具自行注册并生成 wg-quick `.conf`（注册和接受 Cloudflare 条款都由那个工具和你完成），再按下面的方式导入。文件里如果有 `Reserved`，导入会被拒绝：shoes 不发送这几个字节，去掉后在部分网络里可能连不上 WARP。
+
+ping-rust v0.3.7 及更早版本导入的 IPv6 节点，地址多了一层方括号（显示为 `[[…]]:端口`），无法使用。升级不会改动已保存的节点，请删除后重新导入。IPv6 链式节点需要 shoes v0.3.4 及以上。
+
+当前支持 SOCKS5、HTTP/HTTPS、Shadowsocks、VLESS TCP/TLS/Reality/WebSocket、Trojan TLS/WebSocket，以及由 ping-rust 生成的 VMess WebSocket TLS 分享链接。Shadowsocks 2022 多用户链接（密码为 `服务端密钥:用户密钥`）仅支持 AES 加密方式，需要 shoes v0.3.5 及以上。VLESS-Reality 的 SNI 必须是域名：服务器地址是 IP 时，链接里要写明 `sni=`，否则会提示补上。Hysteria2 链接（`hysteria2://`、`hy2://`）也可以导入，需要 shoes v0.3.8 及以上稳定版；支持 Salamander 混淆（`obfs`、`obfs-password`）、端口跳跃（`mport` 或写在地址里的 `443,20000-30000`）、`sni`、`alpn`、`insecure` 和 `pinSHA256` 证书指纹。Hysteria2 节点只能作为 Chain 的第一跳（直接或在 Pool 里都一样），放在后面会被拒绝。带宽参数（`upmbps`、`downmbps`）会被忽略并提示，shoes 自动选择拥塞控制；其他不认识的参数直接拒绝。TUIC v5 链接（`tuic://uuid:password@主机:端口`）同样需要 shoes v0.3.8 及以上稳定版，只能作为 Chain 的第一跳；支持 `sni`、`alpn`、`insecure` 和 `udp_relay_mode`（`native` 或 `quic`），`congestion_control` 等 0-RTT/拥塞控制参数会被忽略并提示，`disable_sni=1` 会被拒绝。AnyTLS 链接（`anytls://password@主机:端口`）可以放在 Chain 的任意一跳，支持 `sni` 和 `insecure`，`fp` 会被忽略并提示；AnyTLS+Reality 没有标准链接，会被拒绝。VLESS、Trojan、AnyTLS 的 TLS 链接带证书固定参数（VLESS、Trojan 的 `pcs`，AnyTLS 的 `hpkp`，例如 ping-rust 为自签节点默认生成的链接）时，链式代理只按这个指纹校验服务器证书：比对叶证书 DER 的 SHA-256，不检查签发机构，所以自签证书也能连上；指纹可以带冒号，多个用逗号分隔。链接同时写了 `insecure=1` 也只按指纹校验，不会改成不校验证书；指纹格式不对或参数重复时直接拒绝导入。出口节点换证后指纹不再匹配，需要重新导出链接再导入。带证书固定的节点和 Hysteria2 等节点一样写进 `chain_proxy_extended`，v0.3.8 及更早版本会丢掉指纹，所以 `self-update` 拒绝换到 v0.3.8 及更早版本，加 `--allow-downgrade` 才放行。`--allow-insecure` 导出的旧链接不带这些参数，照常按不校验证书导入。WireGuard 没有统一的分享链接格式，请在 `1) 链式代理 → 1) 添加节点` 的同一个输入框里输入 wg-quick 的 `.conf` 文件路径（例如 `/root/wg0.conf`），节点名默认取文件名；WireGuard 节点只能作为多跳链路的第一跳。支持 `[Interface]` 的 `PrivateKey`、`Address`（IPv4、IPv6 各最多一个）、`MTU`（1280–1420，不写时用 shoes 默认的 1408），和唯一一个 `[Peer]` 的 `PublicKey`、`PresharedKey`、`Endpoint`（必填）、`AllowedIPs`、`PersistentKeepalive`。`DNS`、`ListenPort`、`Table`、`FwMark`、`SaveConfig` 和 `PreUp`/`PostUp` 等脚本行会被忽略并在导入前列出，确认后才添加：shoes 在用户态运行 WireGuard，不改本机网卡、DNS 和路由，也不执行脚本。多个 `[Peer]`、AmneziaWG 参数（`Jc`、`S1`、`H1` 等）和 WARP 的 `Reserved` 会被拒绝，因为忽略它们就连不上。配置文件里有私钥，其他用户能读时会提醒改成 `chmod 600`。HTTP、SOCKS5 和 Trojan 出口不支持 UDP-over-TCP，添加规则选它们作出口时会再次警告；相关 UDP 请求会失败，不会自动回退直连。
 
 **WARP：**ping-rust 不会代你向 Cloudflare 注册 WARP 设备。需要 WARP 出口时，用第三方工具自行注册并生成 wg-quick `.conf`（注册和接受 Cloudflare 条款都由那个工具和你完成），再按上面的方式导入。文件里如果有 `Reserved`，导入会被拒绝：shoes 不发送这几个字节，去掉后在部分网络里可能连不上 WARP。
 
@@ -346,7 +372,7 @@ ping-rust v0.3.7 及更早版本导入的 IPv6 节点，地址多了一层方括
 
 “测试节点 / Chain”严格复用临时 shoes SOCKS5 入口执行完整代理请求；Chain 测试会验证所有有序 hop，而不是逐节点测试的集合。Pool 手动测试按成员顺序输出每个节点的可用性、失败原因和耗时，不改变在线路由。测试进程和权限为 `0600` 的临时配置随后立即删除。它不会修改当前出口或线上 systemd 服务。
 
-新建 v2 状态的默认路由是 DIRECT；在节点管理中“选择出口”会创建或更新单跳默认 Chain，兼容旧版操作习惯。旧版 `active_node` 状态在内存中迁移为单跳 Chain，保留原启用状态与出口；仅读取状态不会改写文件。仍被 Pool、Chain、规则或默认路由引用的对象不能删除。shoes v0.3.8 及以上的稳定版允许 Hysteria2/TUIC 入站与全局链式代理同时启用：UDP 遵循路由规则；选中的出口不支持 UDP 时，请求失败，不会回退直连。shoes 低于 v0.3.8、为预发布版或无法确认服务使用的版本时，拒绝同时启用。节点凭据保存在权限为 `0600` 的管理状态和配置文件中，备份同样包含这些敏感信息。
+新建状态的“所有流量”是直连。旧版 `active_node` 状态在内存中迁移为单跳 Chain，保留原启用状态与出口；仅读取状态不会改写文件。shoes v0.3.8 及以上的稳定版允许 Hysteria2/TUIC 入站与全局链式代理同时启用：UDP 遵循路由规则；选中的出口不支持 UDP 时，请求失败，不会回退直连。shoes 低于 v0.3.8、为预发布版或无法确认服务使用的版本时，拒绝同时启用。节点凭据保存在权限为 `0600` 的管理状态和配置文件中，备份同样包含这些敏感信息。
 
 **链式节点降级限制：**有 Hysteria2、TUIC、AnyTLS 或 WireGuard 链式节点时，整份链式代理状态保存在 `ping-rust-state.json` 的 `chain_proxy_extended` 字段，原来的 `chain_proxy` 字段只留停用的空状态，v0.2.1 仍能读取，`info` 和导出不受影响，但看到的链式代理是停用的。回退到不认识这个字段的 ping-rust（v0.3.7 及更早）后，已运行的节点照常工作，但旧版看不到链式代理：链式代理启用时，旧版会拒绝所有修改（包括增删普通节点）；链式代理停用时，旧版任何一次写入（例如添加或删除普通节点）都会丢掉 `chain_proxy_extended`，也就是全部链式节点、Pool、Chain 和路由规则，不只是这些节点。v0.3.8 认识这个字段和 Hysteria2，但不认识 TUIC、AnyTLS、WireGuard 链式节点：回退到 v0.3.8 后它读不出整份管理状态，所有要读状态的命令都会报错（已运行的节点照常工作），升级回来才能继续管理。降级前请先删除新版本才支持的链式节点：删除最后一个 Hysteria2、TUIC、AnyTLS 或 WireGuard 节点后，状态自动写回原字段。`self-update` 换到不认识这些节点的版本（有 Hysteria2 节点时是 v0.3.7 及更早，有 TUIC、AnyTLS 或 WireGuard 节点时是 v0.3.8 及更早）会被拒绝，加 `--allow-downgrade` 才放行；直接替换二进制或用旧版一键安装脚本不经过这个检查。
 
@@ -364,7 +390,7 @@ sing-box 导出会携带 `multiplex.protocol=h2mux`；固定 shoes 上的 VMess/
 
 **降级限制：**链式节点使用最大 streams 模式后，如果降回 v0.3.7 或更早的 ping-rust，旧版会提示“链式代理状态与 shoes 配置不一致”：节点照常运行，但不能修改。降级前先把该节点的 H2MUX 关闭，或改成连接数模式。
 
-首次安装流程是：`install.sh → 自动安装 ping-rust/shoes → 自动随机端口部署 VLESS-REALITY → 复制 URL`，中间零输入。Reality 未指定 SNI 时会自动检测内置名单并选择可用目标（规则见下文）；客户端指纹固定为 `chrome`。后续日常流程是：`prs → 1 → 选择协议 → 输入端口/直接回车随机`；Shadowsocks 会额外选择加密方式和密码，SS 2022 密码不符合所选 cipher 的 Base64 密钥长度时会警告并自动替换。其余协议自动生成 UUID、密码、Reality 密钥、WebSocket 路径或证书；需要 TLS 证书的协议在端口之后多选一步证书来源：`1) 自签名证书` 或 `2) 自动申请 Let's Encrypt 证书`（见[自动申请证书](#自动申请证书lets-encrypt)）。SOCKS5 快速添加默认生成安全随机用户名和密码并启用 UDP ASSOCIATE；Snell v3 快速添加默认使用 `aes-128-gcm`，生成随机密码并启用 UDP-over-TCP。NaiveProxy 要求明确选择受信任证书、自签名测试模式或自动申请证书，不会静默生成生产自签名配置。常规操作成功后按回车返回主菜单；主菜单输入 `0` 退出，子菜单输入 `0` 返回上一级。数字菜单空输入停留，无效编号仅提示“无效序号！”，参数默认值明确标注。自动端口从 `20000..=65535` 的高位范围选择；菜单协议选择固定使用连续编号 `1..=16`。信息只会在配置通过 `shoes --dry-run`、原子写入、systemd 启动且确认为 active 后输出；失败会恢复原配置和服务状态。
+首次安装流程是：`install.sh → 自动安装 ping-rust/shoes → 自动随机端口部署 VLESS-REALITY → 复制 URL`，中间零输入。Reality 未指定 SNI 时会自动检测内置名单并选择可用目标（规则见下文）；客户端指纹固定为 `chrome`。后续日常流程是：`prs → 1 → 选择协议 → 输入端口/直接回车用建议端口 → 确认安装`；Shadowsocks 会额外选择版本、加密方式和密码，SS 2022 密码不符合所选 cipher 的 Base64 密钥长度时会警告并自动替换。其余协议自动生成 UUID、密码、Reality 密钥、WebSocket 路径或证书；需要 TLS 证书的协议在端口之后多选一步证书配置模式：`1) 使用真实域名`（自动申请 Let's Encrypt 证书）或 `2) 无域名`（自签证书，回车默认）（见[自动申请证书](#自动申请证书lets-encrypt)）。SOCKS5 快速添加默认生成安全随机用户名和密码并启用 UDP ASSOCIATE；Snell v3 快速添加默认使用 `aes-128-gcm`，生成随机密码并启用 UDP-over-TCP。NaiveProxy 要求明确选择受信任证书、自签名测试模式或自动申请证书，不会静默生成生产自签名配置。常规操作成功后在“按回车继续...”处回车返回；主菜单输入 `0` 退出，子菜单输入 `0` 返回上一级。数字菜单空输入停留，无效编号仅提示“✗ 无效选择”；输入提示照 vless-all-in-one 原版写法，默认值写成 `[默认值]`，不再显示“（输入 0 返回）”，输入 0 仍返回上一级。自动端口从 `20000..=65535` 的高位范围选择；安装新协议的列表编号是连续的 `1..=15`，高级安装的协议列表是 `1..=16`。信息只会在配置通过 `shoes --dry-run`、原子写入、systemd 启动且确认为 active 后输出；失败会恢复原配置和服务状态。
 
 非交互方式：
 
@@ -382,7 +408,7 @@ sudo prs add reality --random-port --server-address 203.0.113.10
 
 新建 VLESS Reality、Trojan Reality、AnyTLS Reality 和 Shadowsocks + ShadowTLS v3 时，未指定 SNI 会并行检测编译时内置的 [`data/reality-sni-candidates.txt`](data/reality-sni-candidates.txt)。每个候选从系统 DNS 解析到 TLS 握手整体限时 3 秒；只提供 TLS 1.3 和 `h2`，要求协商 `h2`，并用内置公共根证书校验证书链和域名。检测不发送 HTTP 请求。通过后，从握手最快的 3 个候选中随机选 1 个；不足 3 个时从全部通过者中随机选。ShadowTLS 默认握手目标为 `<选中域名>:443`。
 
-菜单 SNI 一步可选“自动选择（默认）”“检测与推荐”“手动输入”。可选检测会额外验证 HTTPS 跳转、Cloudflare 和真实 shoes 本机数据面；`prs sni check [域名...]`、`prs sni scan` 只输出结果，不改配置。支持导入自己电脑上的 RealiTLScanner CSV；VPS 扫描需明确接受风险。操作及风险见 wiki [SNI 选择](docs/wiki/SNI-选择.md)。
+菜单的“SNI 配置”可选 `1) 使用随机SNI`（回车默认，即自动选择）、`2) 自定义SNI`（回车改用随机）、`3) 检测与推荐`。可选检测会额外验证 HTTPS 跳转、Cloudflare 和真实 shoes 本机数据面；`prs sni check [域名...]`、`prs sni scan` 只输出结果，不改配置。支持导入自己电脑上的 RealiTLScanner CSV；VPS 扫描需明确接受风险。操作及风险见 wiki [SNI 选择](docs/wiki/SNI-选择.md)。
 
 可用 `sudo prs add reality --server-name target.example.com` 或菜单手动输入覆盖 SNI。显式指定时只检测一次，失败在 stderr 警告，仍使用指定值；普通 TLS 证书名称不检测。菜单 `2. 更改配置` 支持三种 Reality 的“更改 SNI”，以及 ShadowTLS 的 SNI 修改；默认的 `<旧域名>:443` 目标会同步改名，自定义目标保留，修改仍走备份、原子提交、服务验证和失败回滚。升级不会自动修改已有节点的 SNI 或客户端配置。
 
@@ -428,7 +454,7 @@ sudo prs url reality-main
 sudo prs qr reality-main
 ```
 
-添加配置、菜单更改成功的结果页、`qr` 与菜单中的 `3) 查看配置` 使用内置 Rust 编码器在终端生成二维码，不依赖 `qrencode`，也不会把含凭据的 URL 发送给第三方网站。`add --plain` 和 `url` 始终只输出一行链接，适合脚本调用。
+添加配置、菜单更改成功的结果页、`qr` 与菜单中的 `5) 查看协议配置` 使用内置 Rust 编码器在终端生成二维码，不依赖 `qrencode`，也不会把含凭据的 URL 发送给第三方网站。`add --plain` 和 `url` 始终只输出一行链接，适合脚本调用。
 
 扫码时请选择等宽字体、行距 **1.0**，并确保半块字符只占一列。终端按顺序选第一个放得下的方案：M 级纠错、每边留白 4 模块 → M 级、每边留白 2 模块 → L 级、每边留白 2 模块。宽度未知时使用 M 级和 4 模块留白。列数不足时不画二维码，请横屏、缩小字号，或复制分享链接。管道或重定向仍使用 M 级和 4 模块留白，不受 `COLUMNS` 影响。
 
@@ -471,7 +497,7 @@ Hysteria2、TUIC、VLESS-TLS-Vision、VLESS-WS-TLS、Trojan-TLS、VMess-WS-TLS�
 - 80 端口从外网能连上，且本机没有程序占用。ping-rust 只在申请和续期时临时监听 80 端口，完成后立即关闭；节点本身不能用 TCP 80 端口。云服务器要在安全组里放行 TCP 80。
 - 80 端口已被网站占用的机器暂时用不了自动申请，可以继续用 `--cert/--key` 指定已有证书。
 
-菜单里选好协议和端口后，在“证书来源”里选 `2) 自动申请 Let's Encrypt 证书`，再填域名。高级添加的证书来源是三选一：`1) 自签名证书`、`2) 使用已有 PEM 证书和私钥`、`3) 自动申请 Let's Encrypt 证书`。NaiveProxy 的“TLS 证书模式”保留原来的 `1) 已有受信任证书` 和 `2) 自签名测试模式`，`3)` 是自动申请。命令行写法：
+菜单里选好协议和端口后，在“证书配置模式”里选 `1) 使用真实域名`，再在“请输入你的域名”处填域名。高级添加的证书来源是三选一：`1) 自签名证书`、`2) 使用已有 PEM 证书和私钥`、`3) 自动申请 Let's Encrypt 证书`。NaiveProxy 的“TLS 证书模式”保留原来的 `1) 已有受信任证书` 和 `2) 自签名测试模式`，`3)` 是自动申请。命令行写法：
 
 ```bash
 sudo prs add hysteria2 --acme --server-name proxy.example.com
@@ -570,7 +596,7 @@ sudo ping-rust generate anytls \
   --fallback 127.0.0.1:80
 ```
 
-快速添加 `7) AnyTLS` 内可选择 TLS / REALITY，高级添加同样提供这两种模式。CLI `add anytls` 默认继续使用 TLS；不指定 `--cert/--key` 时会生成自签名证书。REALITY 不需要证书，复用 SNI 预检与激活流程；没有标准分享 URI 或普通二维码，请使用 sing-box 导出，Mihomo / NekoBox 明确不支持。`generate` 的 Reality+AnyTLS 组合使用：
+`1) 安装新协议` 里 `12) AnyTLS` 先选 TLS / REALITY（回车 TLS），高级安装的 `7) AnyTLS` 同样提供这两种模式。CLI `add anytls` 默认继续使用 TLS；不指定 `--cert/--key` 时会生成自签名证书。REALITY 不需要证书，复用 SNI 预检与激活流程；没有标准分享 URI 或普通二维码，请使用 sing-box 导出，Mihomo / NekoBox 明确不支持。`generate` 的 Reality+AnyTLS 组合使用：
 
 ```bash
 sudo ping-rust generate anytls \
@@ -600,9 +626,9 @@ sudo ping-rust update --method release
 sudo ping-rust self-update
 ```
 
-主菜单 `6) 更新` 打开统一更新中心：可以更新 ping-rust、安装 ping-rust 已验证的 shoes 固定版本，或检查 ping-rust、shoes 与 upstream 状态。推荐使用验证过的固定提交；GitHub Release 是高级选项。
+主菜单 `11) 检查脚本更新` 更新 ping-rust；`2) 核心版本管理 (shoes)` 安装 ping-rust 已验证的 shoes 固定版本或 GitHub Release，也可检查 ping-rust、shoes 与 upstream 状态。推荐使用验证过的固定提交；GitHub Release 是高级选项。
 
-`update` 只更新 shoes 内核；`self-update` 更新 ping-rust 本身。两者的 `--allow-downgrade` 都表示明确允许降级：`update` 安装已知较低的 shoes GitHub Release 时需要它；`self-update` 在有节点使用自动申请的证书（`--acme`）时，换到没有证书续期功能的 v0.3.7 及更早版本需要它，否则会拒绝，因为降级后续期定时器会一直失败，证书到期后这些节点在客户端会校验失败。有 Hysteria2 链式节点时换到 v0.3.7 及更早版本，有 TUIC、AnyTLS 或 WireGuard 链式节点时换到 v0.3.8 及更早版本，同样需要它，原因见[链式节点降级限制](#链式代理-20)。`--force` 只表示重新安装同一版本，不会放行这类降级。
+`update` 只更新 shoes 内核；`self-update` 更新 ping-rust 本身。两者的 `--allow-downgrade` 都表示明确允许降级：`update` 安装已知较低的 shoes GitHub Release 时需要它；`self-update` 在有节点使用自动申请的证书（`--acme`）时，换到没有证书续期功能的 v0.3.7 及更早版本需要它，否则会拒绝，因为降级后续期定时器会一直失败，证书到期后这些节点在客户端会校验失败。有 Hysteria2 链式节点时换到 v0.3.7 及更早版本，有 TUIC、AnyTLS 或 WireGuard 链式节点时换到 v0.3.8 及更早版本，同样需要它，原因见[链式节点降级限制](#分流管理与链式代理)。`--force` 只表示重新安装同一版本，不会放行这类降级。
 
 ```bash
 sudo ping-rust self-update --version v0.2.2
@@ -613,7 +639,7 @@ sudo ping-rust update --method release --allow-downgrade
 
 同时启用了链式代理和 Hysteria2/TUIC 节点时，将 shoes 降到 v0.3.8 以下，或回退到使用旧版 shoes 的 ping-rust 之前，必须先停用链式代理或删除所有 Hysteria2/TUIC 节点，否则这些节点的 UDP 流量可能绕过链式代理而直连。备份顺序和避免直连的步骤见[降级限制](docs/RELEASE_NOTES_v0.3.8.md#降级限制)。
 
-菜单内自更新完成后按回车返回主菜单，重新运行 ping-rust 可使用新版本。shoes 安装来源记录在 `/var/lib/ping-rust/shoes-install.json`；legacy 安装没有来源记录时显示为 unknown。定期运行的 `shoes-upstream-drift` workflow 会构建并验证 cfal/shoes master，但不会自动修改生产 pin。
+菜单内自更新完成后按回车继续，重新运行 ping-rust 可使用新版本。shoes 安装来源记录在 `/var/lib/ping-rust/shoes-install.json`；legacy 安装没有来源记录时显示为 unknown。定期运行的 `shoes-upstream-drift` workflow 会构建并验证 cfal/shoes master，但不会自动修改生产 pin。
 
 从 v0.1.x 安装、之后只做过 `self-update` 的实例没有来源记录，执行 `sudo ping-rust update --method release` 时会提示无法确认安装来源。如确认没有手动替换过 `/usr/local/bin/shoes`，可执行 `sudo ping-rust update --method release --allow-downgrade`；安装成功后会记录来源，之后的更新不再需要该参数。也可以在菜单 `6) 更新` 中确认后继续。
 
@@ -650,7 +676,7 @@ Clash Meta 和 sing-box 默认为下表中的自签 TLS 节点固定证书。Cla
 | TUIC | SPKI 固定 | 叶证书 DER 固定 | 默认拒绝 | 默认拒绝 |
 | AnyTLS-TLS | SPKI 固定 | 叶证书 DER 固定 | `hpkp` 固定 | 默认拒绝 |
 
-分享链接和二维码对 Hysteria2、VLESS-TLS-Vision、VLESS-WS-TLS、Trojan-TLS、AnyTLS-TLS 默认只写证书固定参数（值与 Clash Meta 的 `fingerprint` 相同），不写 `insecure` / `allowInsecure`（#205）。Mihomo v1.19.33 原样导入这些链接后，证书匹配时可以连接，错 pin 或换证（包括用原密钥重签）后被拒，CI 实测见 `scripts/ci/mihomo_tls_acceptance.py`；v2rayN 8.0.7 的源码也读取这些参数（AnyTLS 除外），但未实测。不认识这些参数的客户端会按普通证书校验，自签证书连不上，不会悄悄跳过校验：NekoBox、nekoray、Throne 没有证书固定字段；官方 hysteria 客户端只在同时设置 `insecure: true` 时才接受自签证书，可以在它的配置里手动加上，或改用 Clash Meta / sing-box 导出。换证后要重新导出并导入。ping-rust 自己的链式代理导入这些 VLESS、Trojan、AnyTLS 链接时按 `pcs` / `hpkp` 校验证书，见[链式代理 2.0](#链式代理-20)。VMess-WS-TLS、TUIC 的链接和七种协议的 NekoBox 导出没有能固定证书的客户端证据，仍默认拒绝，请使用 `prs export clash-meta …` 或 `prs export sing-box …`，或改用受信证书。仅在明确接受客户端不校验服务器身份的风险时，才给 `export nekobox`、`url`、`qr` 或 `add` 加 `--allow-insecure`：七种协议都恢复旧输出（含 `insecure=1&allowInsecure=1`、不含 pin），并向 stderr 打印风险警告，不解除格式本身的限制。该参数不影响 Clash Meta 和 sing-box 导出。菜单查看页、`info` 和普通 `add` 对上述五种协议显示只带 pin 的链接和二维码，对 VMess-WS-TLS、TUIC 只提示未生成链接；`add --plain` 对 VMess-WS-TLS、TUIC 默认在部署前拒绝，显式放行时 stdout 仍只输出一行 URI。
+分享链接和二维码对 Hysteria2、VLESS-TLS-Vision、VLESS-WS-TLS、Trojan-TLS、AnyTLS-TLS 默认只写证书固定参数（值与 Clash Meta 的 `fingerprint` 相同），不写 `insecure` / `allowInsecure`（#205）。Mihomo v1.19.33 原样导入这些链接后，证书匹配时可以连接，错 pin 或换证（包括用原密钥重签）后被拒，CI 实测见 `scripts/ci/mihomo_tls_acceptance.py`；v2rayN 8.0.7 的源码也读取这些参数（AnyTLS 除外），但未实测。不认识这些参数的客户端会按普通证书校验，自签证书连不上，不会悄悄跳过校验：NekoBox、nekoray、Throne 没有证书固定字段；官方 hysteria 客户端只在同时设置 `insecure: true` 时才接受自签证书，可以在它的配置里手动加上，或改用 Clash Meta / sing-box 导出。换证后要重新导出并导入。ping-rust 自己的链式代理导入这些 VLESS、Trojan、AnyTLS 链接时按 `pcs` / `hpkp` 校验证书，见[分流管理与链式代理](#分流管理与链式代理)。VMess-WS-TLS、TUIC 的链接和七种协议的 NekoBox 导出没有能固定证书的客户端证据，仍默认拒绝，请使用 `prs export clash-meta …` 或 `prs export sing-box …`，或改用受信证书。仅在明确接受客户端不校验服务器身份的风险时，才给 `export nekobox`、`url`、`qr` 或 `add` 加 `--allow-insecure`：七种协议都恢复旧输出（含 `insecure=1&allowInsecure=1`、不含 pin），并向 stderr 打印风险警告，不解除格式本身的限制。该参数不影响 Clash Meta 和 sing-box 导出。菜单查看页、`info` 和普通 `add` 对上述五种协议显示只带 pin 的链接和二维码，对 VMess-WS-TLS、TUIC 只提示未生成链接；`add --plain` 对 VMess-WS-TLS、TUIC 默认在部署前拒绝，显式放行时 stdout 仍只输出一行 URI。
 
 VMess-WS-TLS 导出明确使用 `aes-128-gcm`，不再依赖客户端的 `auto` 模式。已有受管节点不需要重建、修改服务端配置或重启 shoes；升级后重新导出并导入客户端，或重新生成分享链接、二维码。
 
@@ -701,7 +727,7 @@ sudo /usr/local/bin/shoes --dry-run /etc/shoes/config.yaml
 - 自动申请证书失败：多半是外网连不上 80 端口，检查云服务器安全组是否放行 TCP 80、域名是否解析到本机；报错里有中文原因和下一步。新证书被判为尚未生效时检查服务器时间（`timedatectl status`）。
 - Shadowsocks 2022 导入失败：确认客户端 cipher 使用标准名称，且 Base64 密钥解码长度与 AES-128（16 字节）或 AES-256/ChaCha20（32 字节）一致。多用户链接的 `服务端密钥:用户密钥` 每段都要符合该长度；如果启用时提示 shoes 拒绝配置，先执行 `sudo ping-rust update --method release` 升级内核。
 - AnyTLS 失败：确认选择的 TLS/Reality 模式、SNI、密码与证书校验设置一致；AnyTLS+Reality 请使用 sing-box 导出。
-- 链式节点显示端口可达但不能使用：进入 `8) 链式代理 → 7) 测试节点 / Chain → 1) 测试节点`；新版测试会验证密码/UUID、TLS/Reality 握手和真实 HTTP 出口，不再只测 TCP 端口。
+- 链式节点显示端口可达但不能使用：进入 `8) 分流管理 → 1) 链式代理 → 4) 测试所有节点延迟`；测试会验证密码/UUID、TLS/Reality 握手和真实 HTTP 出口，不只测 TCP 端口。
 - `systemctl` 不存在：当前系统不是 systemd 环境，服务管理功能无法使用。
 - GitHub API 请求支持可选 `GITHUB_TOKEN` 或 `GH_TOKEN`（前者优先，空值忽略）。使用 sudo 时可执行 `sudo --preserve-env=GITHUB_TOKEN,GH_TOKEN ping-rust ...`；token 仅发送到 `api.github.com`，不会用于 Release 资产下载。403、429、5xx 与连接失败最多尝试 3 次并退避；尊重服务端等待提示，超过 120 秒等待上限则停止并明确报错。历史 CI 缺少底层输出时不能据此判定为限流。
 - 自更新提示权限不足：若当前程序位于 `/usr/local/bin`，改用 `sudo ping-rust self-update`；不要手工覆盖正在更新的文件。

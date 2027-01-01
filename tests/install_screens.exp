@@ -1,0 +1,97 @@
+#!/usr/bin/expect -f
+# 把 1) 安装新协议 的各屏原样打进 CI 日志，用于对照 vless-all-in-one 逐屏核对界面文字
+# （menu_input_e2e 调用，NO_COLOR=1）。用法：install_screens.exp <ping-rust> <空闲端口>
+# 只看不改：摘要处回答 n，不安装；其余各步都用 0 返回。
+
+set timeout 60
+log_user 0
+lassign $argv binary port
+
+proc fail {message} {
+    puts stderr "\ninstall screens: $message"
+    exit 1
+}
+
+# 等到 pattern，打印这次读到的文字（有清屏时只打印最后一次清屏之后）。
+proc show {label pattern} {
+    expect {
+        -re {请输入 VPS 公网域名或 IP: } { send -- "203.0.113.10\r"; exp_continue }
+        -re $pattern { set screen $expect_out(buffer) }
+        eof { fail "ended before $label" }
+        timeout { fail "timed out before $label" }
+    }
+    set start [string last "\x1b\[2J" $screen]
+    if {$start >= 0} { set screen [string range $screen [expr {$start + 4}] end] }
+    regsub -all {\x1b\[[0-9;?]*[A-Za-z]} $screen {} screen
+    # 自动检测到的公网地址不进日志。
+    regsub -all {[0-9]{1,3}(\.[0-9]{1,3}){3}} $screen {<IPv4>} screen
+    puts "\n===== $label ====="
+    puts [string map {"\r" ""} $screen]
+}
+proc wait_for {pattern stage} {
+    expect {
+        -re $pattern {}
+        eof { fail "ended at $stage" }
+        timeout { fail "timed out at $stage" }
+    }
+}
+proc choose {value} { send -- "$value\r" }
+set list {  选择协议 \[0-15/a\]: }
+set port_prompt {  请输入端口 \[回车使用 [0-9]+\]: }
+
+spawn $binary
+wait_for {服务端管理.*?  请选择: } "main menu"
+choose 1
+show "安装新协议：协议列表" $list
+choose 1
+show "1) VLESS + Reality → VLESS 模式选择" {  请选择 \[1\]: }
+choose ""
+show "VLESS + Reality → 端口配置" $port_prompt
+choose ""
+show "VLESS + Reality → SNI 配置" {  请选择 \[1-3，默认 1\]: }
+choose 0
+wait_for $list "list after SNI"
+choose 9
+show "9) Shadowsocks → 选择版本" {  选择版本 \[0-2\]: }
+choose 1
+show "SS2022 → ShadowTLS 插件" {插件\? \[y/N\]: }
+choose y
+show "SS2022 + ShadowTLS → 端口配置" $port_prompt
+choose $port
+show "SS2022 → 加密方式" {  选择加密 \[1-3\]: }
+choose 0
+wait_for {  选择版本 \[0-2\]: } "version after cipher"
+choose 2
+wait_for $port_prompt "legacy port"
+choose $port
+show "SS 传统版 → 加密方式" {  选择加密 \[1-3\]: }
+choose 0
+wait_for {  选择版本 \[0-2\]: } "version after legacy cipher"
+choose 0
+wait_for $list "list after Shadowsocks"
+choose 12
+show "12) AnyTLS → 外层安全模式" {  请选择 \[1\]: }
+choose 0
+wait_for $list "list after AnyTLS"
+choose 8
+show "8) Hysteria2 → 端口配置" $port_prompt
+choose $port
+show "Hysteria2 → 证书配置模式" {  请选择 \[1-2，默认 2\]: }
+choose ""
+show "Hysteria2 → 配置摘要（回答 n，不安装）" {确认安装\? \[Y/n\]: }
+choose n
+expect {
+    -re {按回车继续} { choose ""; exp_continue }
+    -re {服务端管理.*?  请选择: } {}
+    eof { fail "ended after declining the summary" }
+    timeout { fail "timed out after declining the summary" }
+}
+choose 0
+expect {
+    -re {已退出} {}
+    eof {}
+    timeout { fail "menu did not exit" }
+}
+expect eof
+set result [wait]
+if {[lindex $result 2] != 0 || [lindex $result 3] != 0} { fail "menu exited unsuccessfully: $result" }

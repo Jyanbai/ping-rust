@@ -111,10 +111,7 @@ fn declining_first_deployment_skips_every_network_step() {
         "选择跳过后仍探测公网地址\n{output}"
     );
     assert!(output.contains("已跳过默认部署"), "缺少跳过提示\n{output}");
-    assert!(
-        output.contains("请选择 [0-10]: "),
-        "没有进入主菜单\n{output}"
-    );
+    assert!(output.contains("服务端管理"), "没有进入主菜单\n{output}");
     assert!(
         started.elapsed() < Duration::from_secs(15),
         "跳过部署后菜单启动仍然很慢：{:?}",
@@ -137,10 +134,7 @@ fn accepting_first_deployment_with_enter_keeps_the_default_flow() {
         output.contains("正在自动安装 shoes"),
         "回车后没有开始默认部署\n{output}"
     );
-    assert!(
-        output.contains("请选择 [0-10]: "),
-        "没有进入主菜单\n{output}"
-    );
+    assert!(output.contains("服务端管理"), "没有进入主菜单\n{output}");
 }
 
 #[test]
@@ -172,7 +166,7 @@ fn first_deployment_failure_stays_visible_before_main_menu_clears() {
         "失败原因在用户确认前就被主菜单清屏抹掉\n{output}"
     );
     assert!(
-        output[first_clear..].contains("请选择 [0-10]: "),
+        output[first_clear..].contains("服务端管理"),
         "确认后没有进入主菜单\n{output}"
     );
 }

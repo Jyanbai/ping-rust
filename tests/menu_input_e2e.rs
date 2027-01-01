@@ -220,6 +220,95 @@ fn check_menu_redraw(directory: &Path, original: &BTreeMap<std::path::PathBuf, V
     assert!(snapshot(directory) == before, "清屏回归改动了受管文件");
 }
 
+/// 照原版画的主界面：有节点和没有节点两屏的真实文字打进 CI 日志，供逐屏核对。
+/// 没有节点的一屏把 /etc/shoes 整个挪开再运行（首次部署问“现在部署？”时回答 n），
+/// 结束后无论成败都挪回原处。
+fn check_main_screens(directory: &Path, original: &BTreeMap<std::path::PathBuf, Vec<u8>>) {
+    struct MoveBack<'a>(&'a Path, std::path::PathBuf);
+    impl Drop for MoveBack<'_> {
+        fn drop(&mut self) {
+            if self.0.exists() {
+                if let Err(error) = fs::remove_dir_all(self.0) {
+                    eprintln!("清理 {} 失败：{error}", self.0.display());
+                }
+            }
+            if let Err(error) = fs::rename(&self.1, self.0) {
+                eprintln!("挪回 {} 失败：{error}", self.0.display());
+            }
+        }
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/main_menu_screens.exp");
+    let run = |label: &str| {
+        let output = Command::new("expect")
+            .arg(&script)
+            .arg(env!("CARGO_BIN_EXE_ping-rust"))
+            .arg(label)
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("运行 main_menu_screens.exp");
+        println!("{}", String::from_utf8_lossy(&output.stdout));
+        assert!(
+            output.status.success(),
+            "main_menu_screens.exp（{label}）失败：{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let full = run("主界面（有节点）");
+    assert!(full.contains("12) 完全卸载"), "{full}");
+    assert!(!full.contains("4) 用户管理"), "{full}");
+    let backup = directory.with_file_name("shoes.main-screens-backup");
+    assert!(!backup.exists(), "{} 已存在", backup.display());
+    fs::rename(directory, &backup).expect("挪开测试配置目录");
+    {
+        let _restore = MoveBack(directory, backup);
+        let short = run("主界面（无节点）");
+        assert!(short.contains("12) 完全卸载"), "{short}");
+        assert!(short.contains("7) 管理协议服务"), "{short}");
+        assert!(!short.contains("5) 查看协议配置"), "{short}");
+    }
+    assert!(snapshot(directory) == *original, "主界面截屏改动了配置");
+}
+
+/// 主菜单 1) 安装新协议 各屏的真实文字打进 CI 日志（协议列表、VLESS 模式、Shadowsocks 版本和加密方式、
+/// ShadowTLS 插件、端口配置、证书配置模式、SNI 配置、AnyTLS 模式、配置摘要）。摘要处回答 n，不改动配置。
+fn check_install_screens(directory: &Path, original: &BTreeMap<std::path::PathBuf, Vec<u8>>) {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/install_screens.exp");
+    let output = Command::new("expect")
+        .arg(&script)
+        .arg(env!("CARGO_BIN_EXE_ping-rust"))
+        .arg("25464")
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("运行 install_screens.exp");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    println!("{stdout}");
+    assert!(
+        output.status.success(),
+        "install_screens.exp 失败：{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for expected in [
+        "服务端安装向导",
+        "15) VLESS + Encryption + FinalMask",
+        "VLESS 模式选择",
+        "端口配置",
+        "SNI 配置",
+        "选择 SS2022 加密方式",
+        "证书配置模式",
+        "Hysteria2 配置",
+        "确认安装? [Y/n]",
+    ] {
+        assert!(
+            stdout.contains(expected),
+            "安装画面缺少 {expected}\n{stdout}"
+        );
+    }
+    assert!(snapshot(directory) == *original, "安装画面截屏改动了配置");
+}
+
 #[test]
 fn menu_input_returns_retries_defaults_to_no_and_handles_eof() {
     if std::env::var("PING_RUST_MENU_E2E").as_deref() != Ok("1") {
@@ -252,6 +341,8 @@ fn menu_input_returns_retries_defaults_to_no_and_handles_eof() {
     assert!(!profiles.is_empty(), "请预置至少一个测试节点");
     check_menu_redraw(directory, &before);
     assert!(snapshot(directory) == before, "清屏测试文件未完整恢复");
+    check_main_screens(directory, &before);
+    check_install_screens(directory, &before);
     let output = Command::new("expect")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/menu_input.exp"))
         .arg(env!("CARGO_BIN_EXE_ping-rust"))

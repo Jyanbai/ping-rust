@@ -4,11 +4,11 @@ Reality 和 ShadowTLS v3 的握手目标会影响节点可用性。以下三种�
 
 | 方式 | 检测范围 | 适用情况 |
 | --- | --- | --- |
-| 自动选择（默认） | 内置名单，DNS、TCP、TLS 1.3、h2、公共根证书及域名校验；每个候选整体 3 秒 | 首次部署、零输入安装。取最快至多三个通过者随机选择，不发 HTTP 请求 |
-| 检测与推荐 | 上述握手，加 HTTPS GET 和真实 shoes 本机预检 | 希望自己挑目标、排除跨主机跳转或 Cloudflare、验证这台 VPS 上的实际兼容性 |
-| 手动输入 | 一次握手检测，失败只警告，仍使用指定值 | 已自行验证目标，或需要保留特定站点；输入者承担失败风险 |
+| 使用随机SNI（菜单 1，回车默认；即自动选择） | 内置名单，DNS、TCP、TLS 1.3、h2、公共根证书及域名校验；每个候选整体 3 秒 | 首次部署、零输入安装。取最快至多三个通过者随机选择，不发 HTTP 请求 |
+| 检测与推荐（菜单 3） | 上述握手，加 HTTPS GET 和真实 shoes 本机预检 | 希望自己挑目标、排除跨主机跳转或 Cloudflare、验证这台 VPS 上的实际兼容性 |
+| 自定义SNI（菜单 2；回车改用随机） | 一次握手检测，失败只警告，仍使用指定值 | 已自行验证目标，或需要保留特定站点；输入者承担失败风险 |
 
-快速和高级添加均可在 `7) AnyTLS` 内选择 TLS / REALITY，在 `3) Shadowsocks` 内选择 SS2022 / ShadowTLS v3。AnyTLS TLS 不探测 SNI；REALITY 不需要 TLS 证书，且应使用 sing-box 导出（没有标准分享 URI，Mihomo / NekoBox 不支持）。
+`1) 安装新协议` 里 `12) AnyTLS` 先选 TLS / REALITY，`9) Shadowsocks` 选 SS2022 后再问是否启用 ShadowTLS (v3) 插件；高级安装里仍是 `7) AnyTLS` 和 `3) Shadowsocks`。AnyTLS TLS 不探测 SNI；REALITY 不需要 TLS 证书，且应使用 sing-box 导出（没有标准分享 URI，Mihomo / NekoBox 不支持）。
 
 新建 VLESS Reality、Trojan Reality、AnyTLS Reality 或 ShadowTLS v3 节点时，SNI 一步会显示以上三项。检测与推荐提供默认名单、现有节点 SNI、用户输入、导入本地扫描 CSV 和 VPS 扫描五种来源。所有来源使用同一检测流程。
 
@@ -76,7 +76,7 @@ prs sni scan --yes
 
 ## 选择和应用
 
-新建节点检测后输入通过条目的编号，将其作为这次新建节点的 SNI；输入 `0` 返回候选来源，再返回可重新选择 SNI 方式。
+新建节点检测后输入通过条目的编号，将其作为这次新建节点的 SNI；输入 `0` 返回候选来源，再返回可重新到“SNI 配置”选择。
 
 已有节点在主菜单 `2. 更改配置` 选中节点后使用“检测与推荐 SNI”。选择后还需再次确认，默认不应用；确认后先将配置备份到 `/var/backups/ping-rust-sni-*.tar.gz`，再走原有 dry-run、原子提交、热重载或受控重启、失败回滚流程。默认的 `<旧 SNI>:443` 目标会同步更新，自定义目标保留。更改后需同步客户端配置和分享链接。
 
