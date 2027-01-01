@@ -675,6 +675,14 @@ pub(crate) fn version_supports_quic_udp_routing(version: Option<&str>) -> bool {
         .is_some_and(|version| version.pre.is_empty() && version >= Version::new(0, 3, 8))
 }
 
+/// shoes v0.3.5 起会监视证书文件，换证书不需要重载配置，也不断开现有连接。
+pub(crate) fn version_supports_certificate_rotation(version: Option<&str>) -> bool {
+    version
+        .and_then(|version| version.strip_prefix("shoes "))
+        .and_then(release_version)
+        .is_some_and(|version| version >= Version::new(0, 3, 5))
+}
+
 pub(crate) async fn installed_quic_udp_routing_blocker() -> Option<String> {
     if let Err(error) = crate::service::verify_shoes_exec_start().await {
         return Some(format!("无法确认版本：{error:#}"));

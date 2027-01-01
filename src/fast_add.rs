@@ -44,6 +44,8 @@ pub struct AddRequest {
     pub naive_password: Option<String>,
     pub naive_padding: bool,
     pub naive_fallback: Option<String>,
+    /// 向 Let's Encrypt 申请证书；签发成功后才进入现有的添加流程。
+    pub acme: Option<crate::acme::AddOptions>,
 }
 
 impl AddRequest {
@@ -80,7 +82,7 @@ pub(crate) async fn execute_with_sni(
 }
 
 async fn execute_inner(
-    request: AddRequest,
+    mut request: AddRequest,
     checked_sni: Option<String>,
     tls: client::TlsExport,
 ) -> Result<AddResult> {
@@ -104,6 +106,9 @@ async fn execute_inner(
             request.anytls_mode,
         )
     };
+    if let Some(options) = request.acme.take() {
+        attach_acme_certificate(&mut request, port, &server_name, &server_address, options).await?;
+    }
     let generation = add_activation_context(
         deployment::generate_and_activate(prepare_generation_request(
             request,
@@ -119,6 +124,35 @@ async fn execute_inner(
         generation,
         share_uri,
     })
+}
+
+/// 签发（或复用）证书后把 bundle 路径填进证书和私钥；签发失败时什么都不改。
+async fn attach_acme_certificate(
+    request: &mut AddRequest,
+    port: u16,
+    server_name: &str,
+    server_address: &str,
+    options: crate::acme::AddOptions,
+) -> Result<()> {
+    check_acme_request(request, port)?;
+    let bundle = crate::acme::obtain_for_add(server_name, server_address, options).await?;
+    request.certificate = Some(bundle.clone());
+    request.certificate_key = Some(bundle);
+    request.naive_self_signed = false;
+    Ok(())
+}
+
+fn check_acme_request(request: &AddRequest, port: u16) -> Result<()> {
+    if !request.protocol.requires_certificate(request.anytls_mode) {
+        bail!("自动证书只适用于需要 TLS 证书的协议");
+    }
+    if request.certificate.is_some() || request.certificate_key.is_some() {
+        bail!("自动证书不能和 --cert/--key 一起使用");
+    }
+    if port == crate::acme::HTTP01_PORT && request.protocol.required_sockets().0 {
+        bail!("自动证书需要 80 端口做验证，节点不能监听 TCP 80 端口，请换一个端口");
+    }
+    Ok(())
 }
 
 // Keep the selected outer mode in the same request as all generation options.
@@ -390,6 +424,7 @@ mod tests {
             naive_password: None,
             naive_padding: true,
             naive_fallback: None,
+            acme: None,
         }
     }
 
@@ -492,6 +527,25 @@ mod tests {
         let details = crate::cli::profile_details_text(&profile, None);
         assert!(details.contains("public-key"));
         assert!(!details.contains("never-export-private"));
+    }
+
+    #[test]
+    fn acme_requests_need_a_certificate_protocol_and_keep_port_80_free() {
+        let request = anytls_request(AnyTlsMode::Tls);
+        assert!(check_acme_request(&request, 443).is_ok());
+        let error = check_acme_request(&request, 80).unwrap_err();
+        assert!(error.to_string().contains("80"));
+        let reality = anytls_request(AnyTlsMode::Reality);
+        assert!(check_acme_request(&reality, 443).is_err());
+        let mut hysteria2 = anytls_request(AnyTlsMode::Tls);
+        hysteria2.protocol = Protocol::Hysteria2;
+        assert!(
+            check_acme_request(&hysteria2, 80).is_ok(),
+            "QUIC 只用 UDP 80"
+        );
+        let mut external = anytls_request(AnyTlsMode::Tls);
+        external.certificate = Some("/etc/ssl/cert.pem".into());
+        assert!(check_acme_request(&external, 443).is_err());
     }
 
     #[test]

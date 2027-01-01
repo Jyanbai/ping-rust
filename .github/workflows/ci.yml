@@ -778,3 +778,101 @@ jobs:
         env:
           TEST_BIN: ${{ steps.build.outputs.inconsistent_bin }}
         run: sudo env PING_RUST_MENU_E2E=1 NO_COLOR=1 "$TEST_BIN" --nocapture
+
+  acme-pebble:
+    # 自动证书：用 Let's Encrypt 的测试 CA Pebble 在真实 shoes 和 systemd 下签发、续期，
+    # 覆盖占位证书、失败回滚、定时器、恢复备份、卸载和 v0.2.1 读取。不联系真实的 Let's Encrypt。
+    name: ACME certificates with Pebble
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install pinned shoes
+        shell: bash
+        env:
+          SHOES_ARCHIVE_SHA256: 83a31e39a622b0a28d74b8c73488bb8aa42b1758251b355685f65c80f484e5a6
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/shoes-v0.3.8.tar.gz"
+          directory="$RUNNER_TEMP/shoes-v0.3.8"
+          curl --fail --location --retry 3 --proto '=https' --tlsv1.2 \
+            --output "$archive" \
+            https://github.com/cfal/shoes/releases/download/v0.3.8/shoes-x86_64-unknown-linux-musl.tar.gz
+          echo "$SHOES_ARCHIVE_SHA256  $archive" | sha256sum --check --strict
+          mkdir -p "$directory"
+          tar -xzf "$archive" -C "$directory"
+          sudo install -m 0755 "$directory/shoes" /usr/local/bin/shoes
+          /usr/local/bin/shoes --version
+      - name: Install pinned Pebble
+        shell: bash
+        env:
+          PEBBLE_VERSION: v2.9.0
+          PEBBLE_SHA256: ca8b055fb6caf44e48f8bdaf351a7c8a643d63efc88f40d70cc1444bce298c04
+          CHALLTESTSRV_SHA256: 5f59142f26e80378bc73fabd85b4de15c362595b211ccb4e85f6584421d19913
+        run: |
+          set -euo pipefail
+          base="https://github.com/letsencrypt/pebble/releases/download/$PEBBLE_VERSION"
+          for app in pebble pebble-challtestsrv; do
+            curl --fail --location --retry 3 --proto '=https' --tlsv1.2 \
+              --output "$RUNNER_TEMP/$app.tar.gz" "$base/$app-linux-amd64.tar.gz"
+            sha256sum "$RUNNER_TEMP/$app.tar.gz"
+          done
+          echo "$PEBBLE_SHA256  $RUNNER_TEMP/pebble.tar.gz" | sha256sum --check --strict
+          echo "$CHALLTESTSRV_SHA256  $RUNNER_TEMP/pebble-challtestsrv.tar.gz" \
+            | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/pebble-dist" "$RUNNER_TEMP/pebble-bin"
+          for app in pebble pebble-challtestsrv; do
+            tar -xzf "$RUNNER_TEMP/$app.tar.gz" -C "$RUNNER_TEMP/pebble-dist"
+            binary="$(find "$RUNNER_TEMP/pebble-dist" -type f -name "$app" -path '*linux/amd64*' -print -quit)"
+            test -n "$binary"
+            install -m 0755 "$binary" "$RUNNER_TEMP/pebble-bin/$app"
+          done
+          "$RUNNER_TEMP/pebble-bin/pebble" -version
+      - name: Download v0.2.1 for state compatibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          directory="$RUNNER_TEMP/ping-rust-v0.2.1"
+          asset="ping-rust-x86_64-unknown-linux-musl.tar.gz"
+          base="https://github.com/Jyanbai/ping-rust/releases/download/v0.2.1"
+          mkdir -p "$directory"
+          curl -fsSL --retry 3 -o "$directory/$asset" "$base/$asset"
+          curl -fsSL --retry 3 -o "$directory/SHA256SUMS" "$base/SHA256SUMS"
+          (cd "$directory" && grep -E "[[:space:]]\*?$asset\$" SHA256SUMS | sha256sum -c -)
+          tar -xzf "$directory/$asset" -C "$directory"
+          old="$(find "$directory" -type f -name ping-rust -perm -111 -print -quit)"
+          test -x "$old"
+          "$old" --version | grep -Fx "ping-rust 0.2.1"
+          echo "OLD_PING_RUST=$old" >> "$GITHUB_ENV"
+      - name: Build ping-rust with the test CA switch
+        shell: bash
+        run: cargo build --locked --release --features ci-fault-injection
+      - name: Run ACME acceptance against Pebble
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo env \
+            PING_RUST="$PWD/target/release/ping-rust" \
+            PEBBLE_BIN="$RUNNER_TEMP/pebble-bin/pebble" \
+            CHALLTESTSRV_BIN="$RUNNER_TEMP/pebble-bin/pebble-challtestsrv" \
+            OLD_PING_RUST="$OLD_PING_RUST" \
+            ACME_WORK="$RUNNER_TEMP/acme" \
+            python3 -B scripts/ci/acme_pebble_acceptance.py </dev/null
+      - name: Show Pebble logs on failure
+        if: failure()
+        shell: bash
+        run: |
+          sudo tail -n 200 "$RUNNER_TEMP/acme/pebble.log" "$RUNNER_TEMP/acme/challtestsrv.log" || true
+          sudo journalctl -u shoes.service -u ping-rust-acme.service --no-pager -n 100 || true
+      - name: Clean up
+        if: always()
+        shell: bash
+        run: |
+          sudo systemctl disable --now ping-rust-acme.timer shoes.service 2>/dev/null || true
+          sudo rm -f /etc/systemd/system/ping-rust-acme.timer /etc/systemd/system/ping-rust-acme.service
+          sudo rm -f /etc/systemd/system/shoes.service /usr/local/bin/shoes
+          sudo rm -rf /etc/shoes "$RUNNER_TEMP/acme"
+          sudo systemctl daemon-reload
