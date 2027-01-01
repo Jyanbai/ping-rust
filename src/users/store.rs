@@ -13,6 +13,8 @@ use uuid::Uuid;
 use crate::utils;
 
 pub(crate) const USERS_FILE: &str = "/etc/shoes/ping-rust-users.json";
+/// 用户数据在配置目录里的文件名。
+pub(crate) const USERS_FILE_NAME: &str = "ping-rust-users.json";
 pub(crate) const USERS_FILE_VERSION: u8 = 1;
 /// 1 GB 按 1073741824 字节计算。
 pub(crate) const GIB: u64 = 1_073_741_824;
@@ -126,8 +128,8 @@ impl DisableReason {
     }
 }
 
-/// 单用户路由；`Global` 表示使用全局分流规则。
-/// 这一版只保存，生成 shoes 配置时还不生效（`users list --json` 的 `routes_applied` 为 false）。
+/// 单用户路由；`Global` 表示使用全局分流规则。其余路由写进这个节点的 shoes 规则，
+/// 优先于全局分流规则。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum UserRoute {
@@ -151,6 +153,17 @@ pub(crate) enum UserRoute {
 impl UserRoute {
     pub(crate) fn is_global(&self) -> bool {
         matches!(self, Self::Global)
+    }
+
+    pub(crate) fn to_profile_route(&self) -> Option<crate::config::ProfileRoute> {
+        use crate::config::ProfileRoute;
+        match self {
+            Self::Global => None,
+            Self::Direct => Some(ProfileRoute::Direct),
+            Self::Node { id } => Some(ProfileRoute::Node(*id)),
+            Self::Chain { id } => Some(ProfileRoute::Chain(*id)),
+            Self::Pool { id } => Some(ProfileRoute::Pool(*id)),
+        }
     }
 }
 
