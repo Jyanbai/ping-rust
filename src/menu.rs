@@ -1160,7 +1160,8 @@ fn view_config_menu() -> Result<MenuControl> {
             ViewChoice::Profile(group) => {
                 match view::select_port(profiles, &groups[group], view::Purpose::View)? {
                     view::PortPick::One(index) => {
-                        ui::header("已安装协议配置")?;
+                        // 原版 show_single_protocol_info：只画横幅，标题是“X 配置详情”。
+                        ui::banner()?;
                         print_menu_profile_details(&profiles[index]);
                         ui::pause()?;
                     }
