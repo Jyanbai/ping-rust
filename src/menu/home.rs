@@ -71,6 +71,7 @@ pub(super) const SHORT_MENU: &[Entry] = &[
 ];
 
 /// 某个功能在完整菜单里的编号和文字，供提示文字引用，避免写死编号。
+#[cfg(test)]
 pub(super) fn full_menu_label(action: Action) -> String {
     FULL_MENU
         .iter()
