@@ -365,7 +365,8 @@ def finish_menu(child, stage):
     assert child.exitstatus == 0 and child.signalstatus is None, (stage, child.exitstatus)
 
 
-MAIN_MENU = r"请选择 \[0-10\]"
+# 主菜单照 vless-all-in-one：标题“服务端管理”，提示符“  请选择: ”不带范围。
+MAIN_MENU = r"服务端管理[\s\S]*?  请选择: "
 PROTOCOL_MENU = r"请选择 \[0-16\]"
 DNS_CONFIRM = "仍要继续申请证书吗"
 TOS_CONFIRM = "是否同意这份用户协议"
@@ -376,9 +377,9 @@ def menu_choose_automatic(child, number, port, domain, advanced=False):
     """从主菜单进入添加，选到自动申请证书并填好域名。"""
     step(child, MAIN_MENU, "main menu")
     if advanced:
-        child.sendline("9")
-        step(child, r"请选择 \[0-8\]", "tools menu")
-        child.sendline("2")
+        child.sendline("10")
+        step(child, r"请选择 \[0-7\]", "tools menu")
+        child.sendline("1")
     else:
         child.sendline("1")
     step(child, PROTOCOL_MENU, "protocol menu")

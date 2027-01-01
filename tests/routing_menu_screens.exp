@@ -40,7 +40,7 @@ set chain {请选择 \[0-7\]: }
 set rules {请选择 \[0-4\]: }
 
 spawn $binary
-wait_for {请选择 \[0-10\]} "main menu"
+wait_for {服务端管理.*?  请选择: } "main menu"
 puts "\n===== 分流管理 ====="
 choice 8
 wait_for $routing "routing menu"
@@ -167,7 +167,7 @@ pause_then $chain "delete group"
 choice 0
 wait_for $routing "routing menu at the end"
 choice 0
-wait_for {请选择 \[0-10\]} "main menu at the end"
+wait_for {服务端管理.*?  请选择: } "main menu at the end"
 choice 0
 wait_for {已退出} "exit"
 expect eof

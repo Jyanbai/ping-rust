@@ -220,6 +220,57 @@ fn check_menu_redraw(directory: &Path, original: &BTreeMap<std::path::PathBuf, V
     assert!(snapshot(directory) == before, "清屏回归改动了受管文件");
 }
 
+/// 照原版画的主界面：有节点和没有节点两屏的真实文字打进 CI 日志，供逐屏核对。
+/// 没有节点的一屏把 /etc/shoes 整个挪开再运行（首次部署问“现在部署？”时回答 n），
+/// 结束后无论成败都挪回原处。
+fn check_main_screens(directory: &Path, original: &BTreeMap<std::path::PathBuf, Vec<u8>>) {
+    struct MoveBack<'a>(&'a Path, std::path::PathBuf);
+    impl Drop for MoveBack<'_> {
+        fn drop(&mut self) {
+            if self.0.exists() {
+                if let Err(error) = fs::remove_dir_all(self.0) {
+                    eprintln!("清理 {} 失败：{error}", self.0.display());
+                }
+            }
+            if let Err(error) = fs::rename(&self.1, self.0) {
+                eprintln!("挪回 {} 失败：{error}", self.0.display());
+            }
+        }
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/main_menu_screens.exp");
+    let run = |label: &str| {
+        let output = Command::new("expect")
+            .arg(&script)
+            .arg(env!("CARGO_BIN_EXE_ping-rust"))
+            .arg(label)
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("运行 main_menu_screens.exp");
+        println!("{}", String::from_utf8_lossy(&output.stdout));
+        assert!(
+            output.status.success(),
+            "main_menu_screens.exp（{label}）失败：{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let full = run("主界面（有节点）");
+    assert!(full.contains("14) 完全卸载"), "{full}");
+    assert!(!full.contains("4) 用户管理"), "{full}");
+    let backup = directory.with_file_name("shoes.main-screens-backup");
+    assert!(!backup.exists(), "{} 已存在", backup.display());
+    fs::rename(directory, &backup).expect("挪开测试配置目录");
+    {
+        let _restore = MoveBack(directory, backup);
+        let short = run("主界面（无节点）");
+        assert!(short.contains("13) 完全卸载"), "{short}");
+        assert!(short.contains("10) 工具"), "{short}");
+        assert!(!short.contains("5) 查看协议配置"), "{short}");
+    }
+    assert!(snapshot(directory) == *original, "主界面截屏改动了配置");
+}
+
 #[test]
 fn menu_input_returns_retries_defaults_to_no_and_handles_eof() {
     if std::env::var("PING_RUST_MENU_E2E").as_deref() != Ok("1") {
@@ -252,6 +303,7 @@ fn menu_input_returns_retries_defaults_to_no_and_handles_eof() {
     assert!(!profiles.is_empty(), "请预置至少一个测试节点");
     check_menu_redraw(directory, &before);
     assert!(snapshot(directory) == before, "清屏测试文件未完整恢复");
+    check_main_screens(directory, &before);
     let output = Command::new("expect")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/menu_input.exp"))
         .arg(env!("CARGO_BIN_EXE_ping-rust"))

@@ -21,7 +21,7 @@ Sudoku 始终开启，无需 `--sudoku`。复用 VLESS-ENC 的 Sudoku 参数：`
 该客户端导出不支持 Xray FinalMask Sudoku，请用分享链接导入 v2rayN 或 Xray ≥ v26.3.27
 ```
 
-`prs info` 显示连接参数与 Sudoku ascii、padding 范围，不重复协议说明。菜单“2 更改配置”支持修改端口、ascii、padding 和重新生成 Sudoku 密码；密码重置不再追加确认。padding 编辑先确认（0 返回），输入值时 0 是合法百分比；无效范围会重新询问。变更走原有 dry-run、原子提交、服务激活与失败回滚流程。
+`prs info` 显示连接参数与 Sudoku ascii、padding 范围，不重复协议说明。菜单“6) 更改协议配置”支持修改端口、ascii、padding 和重新生成 Sudoku 密码；密码重置不再追加确认。padding 编辑先确认（0 返回），输入值时 0 是合法百分比；无效范围会重新询问。变更走原有 dry-run、原子提交、服务激活与失败回滚流程。
 
 新节点写到 state 顶层 `sudoku_profiles` 扩展，记录绝对位置并保持与 XHTTP 等协议混排的顺序。已有协议输出不变，v0.2.1 可忽略扩展并读取旧节点；降级管理配置前先用新版删除新协议节点并备份。配置和 state 写入权限 0600。
 

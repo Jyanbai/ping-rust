@@ -226,8 +226,8 @@ proc expect_or_fail {pattern} {
     }
 }
 spawn $env(SOCKS5_EDIT_BINARY)
-expect_or_fail {请选择 \[0-10\]: }
-send -- "2\r"
+expect_or_fail {服务端管理.*?  请选择: }
+send -- "6\r"
 expect_or_fail {请选择配置:}
 expect_or_fail {请选择 \[0-[0-9]+\]: }
 send -- "$env(SOCKS5_EDIT_INDEX)\r"
@@ -248,7 +248,7 @@ send -- "$env(SOCKS5_EDIT_INPUT)\r"
 expect_or_fail $env(SOCKS5_EDIT_RESULT)
 expect_or_fail {按回车继续}
 send -- "\r"
-expect_or_fail {请选择 \[0-10\]: }
+expect_or_fail {服务端管理.*?  请选择: }
 send -- "0\r"
 expect_or_fail {已退出}
 expect eof

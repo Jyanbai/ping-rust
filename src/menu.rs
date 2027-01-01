@@ -22,50 +22,29 @@ use crate::{
 };
 
 mod chain;
+mod home;
 pub(crate) mod input;
 pub(crate) mod ui;
 
-const MAIN_MENU_ITEMS: &[(usize, &str)] = &[
-    (1, "添加配置"),
-    (2, "更改配置"),
-    (3, "查看配置"),
-    (4, "删除配置"),
-    (5, "运行管理"),
-    (6, "更新"),
-    (7, "卸载"),
-    (8, "分流管理"),
-    (9, "工具"),
-    (10, "帮助与关于"),
-    (0, "退出"),
-];
-
-const OPERATIONS_MENU_ITEMS: [&str; 8] = [
-    "导出客户端配置",
+/// 10) 工具：导出客户端配置搬到主菜单 9，开启 BBR 搬到主菜单 11，帮助与关于收进这里。
+const OPERATIONS_MENU_ITEMS: [&str; 7] = [
     "高级添加配置",
     "SNI 检测",
     "SNI 扫描",
     "端口检查",
-    "开启 BBR",
     "备份配置",
     "恢复配置",
+    "帮助与关于",
 ];
 
-const SERVICE_MENU_ITEMS: [&str; 7] = [
-    "启动",
-    "停止",
-    "重启",
-    "状态",
-    "启用并启动",
-    "禁用",
-    "查看日志",
-];
+/// 7) 管理协议服务；查看日志搬到主菜单 12。
+const SERVICE_MENU_ITEMS: [&str; 6] = ["启动", "停止", "重启", "状态", "启用并启动", "禁用"];
 
-const UPDATE_CENTER_ITEMS: [&str; 3] =
-    ["更新 ping-rust（推荐）", "更新 shoes 内核", "检查更新状态"];
-
-const SHOES_UPDATE_ITEMS: [&str; 2] = [
+/// 2) 核心版本管理：原“更新”里 shoes 的两项和检查更新状态；更新 ping-rust 搬到主菜单 13。
+const CORE_MENU_ITEMS: [&str; 3] = [
     "安装 ping-rust 已验证版本（推荐）",
     "安装 shoes 最新 GitHub Release（高级）",
+    "检查更新状态",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -149,7 +128,9 @@ fn control_after_bootstrap(result: Result<bool>) -> Result<MenuControl> {
         Err(error) if control_after_error(&error) == MenuControl::Exit => Ok(MenuControl::Exit),
         Err(error) => {
             eprintln!("{}", format!("首次默认部署失败：{error:#}").red());
-            eprintln!("已跳过默认部署并进入主菜单；可在菜单 1 中添加配置，或在菜单 9 中使用工具。");
+            eprintln!(
+                "已跳过默认部署并进入主菜单；可在菜单 1 中添加配置，或在菜单 10 中使用工具。"
+            );
             Ok(MenuControl::Continue)
         }
     }
@@ -173,7 +154,7 @@ fn bootstrap_result_needs_pause(result: &Result<bool>, terminal: bool) -> bool {
 
 /// 启动时的节点文件检查（含旧版本迁移）失败——聚合配置被手动改过、与管理状态不一致、
 /// 缺失或未通过 shoes 校验——时提示原因并照常进入主菜单，否则 `sudo prs` 直接退出，
-/// 连 9) 工具 → 8) 恢复配置 都用不了。检查失败时不写入（提交失败会自行回滚）；
+/// 连 10) 工具 → 6) 恢复配置 都用不了。检查失败时不写入（提交失败会自行回滚）；
 /// 之后添加、更改、删除节点和修改链式代理在提交前都会再次检查一致性并单独报错。
 /// Ctrl+C 中断仍交给 main 恢复光标后退出。
 /// 启动检查失败时返回诊断与恢复指引，由主界面每次清屏后重新显示，避免被清屏抹掉。
@@ -184,7 +165,7 @@ fn continue_after_profile_check(result: Result<bool>) -> Result<Option<(String, 
         Err(error) => Ok(Some((
             format!("检查受管配置失败：{error:#}"),
             format!(
-                "已进入主菜单，但添加、更改、删除节点和修改链式代理会继续报错；可在 9) 工具 → 8) 恢复配置 中恢复备份，或把 {} 改回与 ping-rust 管理状态一致。",
+                "已进入主菜单，但添加、更改、删除节点和修改链式代理会继续报错；可在 10) 工具 → 6) 恢复配置 中恢复备份，或把 {} 改回与 ping-rust 管理状态一致。",
                 crate::utils::CONFIG_FILE
             ),
         ))),
@@ -355,33 +336,6 @@ fn summary_state(
     }
 }
 
-fn node_summary(state: Result<config::ManagedState>) -> String {
-    let state = match state {
-        Ok(state) => state,
-        Err(error) => {
-            let reason = error.to_string().lines().collect::<Vec<_>>().join(" ");
-            return format!("节点：无法读取（{reason}）");
-        }
-    };
-    if state.profiles.is_empty() {
-        return "节点 (0):\n暂无节点".to_owned();
-    }
-    let count = state.profiles.len();
-    let mut lines = vec![format!("节点 ({count}):")];
-    for profile in &state.profiles {
-        // 与查看配置、分享信息使用同一个协议名，不另起一套显示名。
-        lines.push(format!(
-            "• {} - 端口: {}",
-            profile.protocol_name(),
-            profile.port
-        ));
-        if let Some(warning) = profile.socks5_risk_warning() {
-            lines.push(warning);
-        }
-    }
-    lines.join("\n")
-}
-
 pub async fn run() -> Result<()> {
     let bootstrap = cli::bootstrap_default_reality_for_menu().await;
     let pause = bootstrap_result_needs_pause(&bootstrap, std::io::stdin().is_terminal());
@@ -399,34 +353,17 @@ pub async fn run() -> Result<()> {
         None
     };
     loop {
-        input::clear_screen()?;
-        println!(
-            "------------- ping-rust v{} -------------",
-            env!("CARGO_PKG_VERSION")
-        );
-        println!("https://github.com/Jyanbai/ping-rust\n");
-        let shoes_status = if service::is_active().unwrap_or(false) {
-            "running"
-        } else if std::path::Path::new(crate::utils::SHOES_BIN).is_file() {
-            "stopped"
+        let service = if service::is_active().unwrap_or(false) {
+            home::Service::Running
         } else {
-            "not installed"
+            home::Service::Stopped
         };
-        if shoes_status == "running" {
-            println!("shoes: {}\n", "• running".green());
-        } else {
-            println!("shoes: • {shoes_status}\n");
-        }
         let state = summary_state(
             std::path::Path::new(crate::utils::STATE_FILE),
             config::load_state,
         );
-        println!("{}\n", node_summary(state));
-        if let Some((failure, guidance)) = &profile_check {
-            eprintln!("{}", failure.red());
-            eprintln!("{guidance}\n");
-        }
-        let selected = match select_keyed("", MAIN_MENU_ITEMS) {
+        let menu = home::draw(&state, service, profile_check.as_ref())?;
+        let selected = match home::read(menu) {
             Err(error) if control_after_error(&error) == MenuControl::Exit => return Ok(()),
             result => result?,
         };
@@ -434,52 +371,50 @@ pub async fn run() -> Result<()> {
         input::clear_screen()?;
         let result = async {
             match selected {
-                0 => {
+                home::Action::Exit => {
                     println!("{}", "已退出。".green());
                     Ok(MenuControl::Exit)
                 }
-                1 => fast_add_config_menu().await,
-                2 => {
-                    change_config_menu().await?;
+                home::Action::Install => fast_add_config_menu().await,
+                home::Action::Core => {
+                    core_menu().await?;
                     Ok(MenuControl::Continue)
                 }
-                3 => view_config_menu(),
-                4 => {
+                home::Action::RemoveNode => {
                     delete_config_menu().await?;
                     Ok(MenuControl::Continue)
                 }
-                5 => {
+                home::Action::View => view_config_menu(),
+                home::Action::Change => {
+                    change_config_menu().await?;
+                    Ok(MenuControl::Continue)
+                }
+                home::Action::Services => {
                     service_menu()?;
                     Ok(MenuControl::Continue)
                 }
-                6 => update_menu().await,
-                7 => {
-                    uninstall_menu()?;
-                    Ok(MenuControl::Continue)
-                }
-                8 => {
+                home::Action::Routing => {
                     chain_proxy_menu().await?;
                     Ok(MenuControl::Continue)
                 }
-                9 => operations_menu().await,
-                10 => {
-                    println!("ping-rust {}", env!("CARGO_PKG_VERSION"));
-                    println!("Rust 实现的 shoes 菜单式安装与管理工具");
-                    println!("https://github.com/Jyanbai/ping-rust");
-                    println!("常用命令：");
-                    println!("  prs add reality / prs add ss  添加配置");
-                    println!("  prs info / prs url / prs qr  查看配置、链接和二维码");
-                    println!(
-                        "  prs sni check [域名...]  检测 SNI（省略域名使用默认名单和现有节点）"
-                    );
-                    println!("  prs sni scan  扫描 SNI");
-                    println!(
-                        "分流管理：prs → 8) 分流管理（链式代理节点、负载均衡组、分流规则和测试）"
-                    );
-                    println!("高级帮助：ping-rust --help");
+                home::Action::Export => {
+                    export_menu()?;
                     Ok(MenuControl::Continue)
                 }
-                _ => anyhow::bail!("菜单返回了无效选项"),
+                home::Action::Tools => operations_menu().await,
+                home::Action::Bbr => {
+                    bbr_menu()?;
+                    Ok(MenuControl::Continue)
+                }
+                home::Action::Logs => {
+                    service::logs(100)?;
+                    Ok(MenuControl::Continue)
+                }
+                home::Action::SelfUpdate => self_update_menu().await,
+                home::Action::Uninstall => {
+                    uninstall_menu()?;
+                    Ok(MenuControl::Continue)
+                }
             }
         }
         .await;
@@ -1282,9 +1217,8 @@ async fn operations_menu_once() -> Result<MenuControl> {
         return Ok(MenuControl::Back);
     };
     match selected {
-        0 => export_menu(),
-        1 => advanced_add_config_menu().await,
-        2 => {
+        0 => advanced_add_config_menu().await,
+        1 => {
             let command = input::validated_text(
                 "输入 SNI 域名，空格分隔 (直接回车使用默认名单和现有节点)",
                 None,
@@ -1293,31 +1227,24 @@ async fn operations_menu_once() -> Result<MenuControl> {
             )?;
             crate::sni::run(command).await
         }
-        3 => {
+        2 => {
             crate::sni::run(crate::sni::Command::Scan {
                 yes: false,
                 protocol: crate::sni::Mode::Reality,
             })
             .await
         }
-        4 => {
+        3 => {
             let port = input::port("检查端口", Some(443))?;
             cli::print_port_status(port, operations::check_port(port, true, true));
             Ok(())
         }
-        5 => {
-            if input::confirm("写入 sysctl 配置并启用 BBR？", false)? {
-                operations::enable_bbr()?;
-                println!("{}", "BBR 已启用。".green());
-            }
-            Ok(())
-        }
-        6 => {
+        4 => {
             let path = operations::backup(None)?;
             println!("备份已创建：{}", path.display());
             Ok(())
         }
-        7 => {
+        5 => {
             let archive = input::file_path("备份文件路径")?;
             if input::confirm("恢复会替换当前配置，继续？", false)? {
                 let rollback = operations::restore(std::path::Path::new(&archive)).await?;
@@ -1328,9 +1255,36 @@ async fn operations_menu_once() -> Result<MenuControl> {
             }
             Ok(())
         }
+        6 => {
+            print_help();
+            Ok(())
+        }
         _ => unreachable!("工具菜单编号已验证"),
     }?;
     Ok(MenuControl::Continue)
+}
+
+/// 原“10) 帮助与关于”，现在是 10) 工具 的最后一项。
+fn print_help() {
+    println!("ping-rust {}", env!("CARGO_PKG_VERSION"));
+    println!("Rust 实现的 shoes 菜单式安装与管理工具");
+    println!("https://github.com/Jyanbai/ping-rust");
+    println!("常用命令：");
+    println!("  prs add reality / prs add ss  添加配置");
+    println!("  prs info / prs url / prs qr  查看配置、链接和二维码");
+    println!("  prs sni check [域名...]  检测 SNI（省略域名使用默认名单和现有节点）");
+    println!("  prs sni scan  扫描 SNI");
+    println!("分流管理：prs → 8) 分流管理（链式代理节点、负载均衡组、分流规则和测试）");
+    println!("高级帮助：ping-rust --help");
+}
+
+/// 11) BBR 网络优化（原 9) 工具 → 6) 开启 BBR，流程不变）。
+fn bbr_menu() -> Result<()> {
+    if input::confirm("写入 sysctl 配置并启用 BBR？", false)? {
+        operations::enable_bbr()?;
+        println!("{}", "BBR 已启用。".green());
+    }
+    Ok(())
 }
 
 fn sni_check_command(domains: &str) -> Result<crate::sni::Command> {
@@ -2365,38 +2319,32 @@ fn exec_updated_menu(executable_before_update: io::Result<PathBuf>) -> Result<()
     }
 }
 
-async fn update_menu() -> Result<MenuControl> {
-    loop {
-        input::clear_screen()?;
-        let Some(selected) = select_numbered("更新中心", &UPDATE_CENTER_ITEMS)? else {
-            return Ok(MenuControl::Continue);
-        };
-        match selected {
-            0 => {
-                let executable_before_update = std::env::current_exe();
-                let updated = cli::run_self_update(None, false, false).await?;
-                if updated && !io::stdin().is_terminal() {
-                    println!("已更新到新版本；请手动重新运行 sudo prs");
-                    return Ok(MenuControl::Exit);
-                }
-                return control_after_self_update(updated, input::pause_enter_updated_menu, || {
-                    exec_updated_menu(executable_before_update)
-                });
-            }
-            1 => shoes_update_menu().await?,
-            2 => cli::print_update_status().await?,
-            _ => unreachable!("更新中心编号已验证"),
-        }
-        if !input::returned_to_parent() {
-            return Ok(MenuControl::Continue);
-        }
+/// 13) 检查脚本更新（原 6) 更新 → 1) 更新 ping-rust，流程不变）。
+async fn self_update_menu() -> Result<MenuControl> {
+    let executable_before_update = std::env::current_exe();
+    let updated = cli::run_self_update(None, false, false).await?;
+    if updated && !io::stdin().is_terminal() {
+        println!("已更新到新版本；请手动重新运行 sudo prs");
+        return Ok(MenuControl::Exit);
+    }
+    control_after_self_update(updated, input::pause_enter_updated_menu, || {
+        exec_updated_menu(executable_before_update)
+    })
+}
+
+/// 2) 核心版本管理（原 6) 更新 里 shoes 的两项和检查更新状态）。
+async fn core_menu() -> Result<()> {
+    let Some(selected) = select_numbered("核心版本管理 (shoes)", &CORE_MENU_ITEMS)? else {
+        return Ok(());
+    };
+    match selected {
+        0 | 1 => shoes_update(selected).await,
+        2 => cli::print_update_status().await,
+        _ => unreachable!("核心版本管理编号已验证"),
     }
 }
 
-async fn shoes_update_menu() -> Result<()> {
-    let Some(selected) = select_numbered("shoes 内核", &SHOES_UPDATE_ITEMS)? else {
-        return Ok(());
-    };
+async fn shoes_update(selected: usize) -> Result<()> {
     let report = match selected {
         0 => cli::update_shoes(InstallMethod::Cargo).await?,
         1 => {
@@ -2427,9 +2375,6 @@ fn service_menu() -> Result<()> {
     let Some(selected) = select_numbered("服务管理", &SERVICE_MENU_ITEMS)? else {
         return Ok(());
     };
-    if selected == 6 {
-        return service::logs(100);
-    }
     let action = match selected {
         0 => ServiceAction::Start,
         1 => ServiceAction::Stop,
@@ -2771,7 +2716,7 @@ mod tests {
                 .unwrap()
                 .expect("启动检查失败必须返回供主界面重新显示的诊断");
             assert_eq!(message, format!("检查受管配置失败：{reason}"));
-            assert!(guidance.contains("9) 工具 → 8) 恢复配置"), "{guidance}");
+            assert!(guidance.contains("10) 工具 → 6) 恢复配置"), "{guidance}");
         }
         let interrupted = anyhow::Error::new(io::Error::from(io::ErrorKind::Interrupted))
             .context("等待 shoes 校验");
@@ -3009,15 +2954,22 @@ mod tests {
     }
 
     #[test]
-    fn update_center_numbers_are_stable_and_explicit() {
+    fn core_menu_keeps_both_shoes_sources_and_update_status() {
         assert_eq!(
-            UPDATE_CENTER_ITEMS,
-            ["更新 ping-rust（推荐）", "更新 shoes 内核", "检查更新状态",]
+            CORE_MENU_ITEMS,
+            [
+                "安装 ping-rust 已验证版本（推荐）",
+                "安装 shoes 最新 GitHub Release（高级）",
+                "检查更新状态",
+            ]
         );
-        assert_eq!(SHOES_UPDATE_ITEMS[0], "安装 ping-rust 已验证版本（推荐）");
         assert_eq!(
-            SHOES_UPDATE_ITEMS[1],
-            "安装 shoes 最新 GitHub Release（高级）"
+            home::full_menu_label(home::Action::SelfUpdate),
+            "13) 检查脚本更新"
+        );
+        assert_eq!(
+            home::full_menu_label(home::Action::Core),
+            "2) 核心版本管理 (shoes)"
         );
     }
 
@@ -3071,8 +3023,11 @@ mod tests {
     #[test]
     fn uses_zero_for_exit_and_sequential_protocol_numbers() {
         let protocol_items = protocol_menu_items();
-        assert_eq!(MAIN_MENU_ITEMS.first().unwrap().0, 1);
-        assert_eq!(MAIN_MENU_ITEMS.last(), Some(&(0, "退出")));
+        assert_eq!(home::parse(home::FULL_MENU, "0"), Some(home::Action::Exit));
+        assert_eq!(
+            home::parse(home::FULL_MENU, "1"),
+            Some(home::Action::Install)
+        );
         assert_eq!(protocol_items.last(), Some(&(0, "返回")));
         for protocol in Protocol::all() {
             assert!(protocol_items.iter().any(|item| {
@@ -3113,71 +3068,39 @@ mod tests {
     }
 
     #[test]
-    fn main_menu_numbers_and_labels_match_issue_76() {
-        assert_eq!(
-            MAIN_MENU_ITEMS,
-            &[
-                (1, "添加配置"),
-                (2, "更改配置"),
-                (3, "查看配置"),
-                (4, "删除配置"),
-                (5, "运行管理"),
-                (6, "更新"),
-                (7, "卸载"),
-                (8, "分流管理"),
-                (9, "工具"),
-                (10, "帮助与关于"),
-                (0, "退出"),
-            ]
-        );
-        let numbers: std::collections::HashSet<_> =
-            MAIN_MENU_ITEMS.iter().map(|(number, _)| number).collect();
-        let labels: std::collections::HashSet<_> =
-            MAIN_MENU_ITEMS.iter().map(|(_, label)| label).collect();
-        assert_eq!(numbers.len(), MAIN_MENU_ITEMS.len());
-        assert_eq!(labels.len(), MAIN_MENU_ITEMS.len());
-    }
-
-    #[test]
     fn tools_menu_order_and_self_update_entry_are_explicit() {
         assert_eq!(
             OPERATIONS_MENU_ITEMS.as_slice(),
             [
-                "导出客户端配置",
                 "高级添加配置",
                 "SNI 检测",
                 "SNI 扫描",
                 "端口检查",
-                "开启 BBR",
                 "备份配置",
                 "恢复配置",
+                "帮助与关于",
             ]
         );
         assert!(!OPERATIONS_MENU_ITEMS
             .iter()
+            .chain(CORE_MENU_ITEMS.iter())
             .any(|item| item.contains("更新 ping-rust")));
         assert_eq!(
-            UPDATE_CENTER_ITEMS
-                .iter()
-                .filter(|item| item.contains("更新 ping-rust"))
-                .count(),
-            1
+            home::full_menu_label(home::Action::Export),
+            "9) 导出客户端配置"
         );
+        assert_eq!(home::full_menu_label(home::Action::Bbr), "11) BBR 网络优化");
     }
 
     #[test]
-    fn service_menu_keeps_six_actions_and_appends_logs() {
+    fn service_menu_keeps_six_actions_and_logs_move_to_main_menu() {
         assert_eq!(
             SERVICE_MENU_ITEMS,
-            [
-                "启动",
-                "停止",
-                "重启",
-                "状态",
-                "启用并启动",
-                "禁用",
-                "查看日志"
-            ]
+            ["启动", "停止", "重启", "状态", "启用并启动", "禁用"]
+        );
+        assert_eq!(
+            home::full_menu_label(home::Action::Logs),
+            "12) 查看运行日志"
         );
     }
 
@@ -3221,7 +3144,7 @@ mod tests {
     }
 
     #[test]
-    fn node_summary_warns_about_public_anonymous_socks5_without_secrets() {
+    fn socks5_warning_points_to_change_menu_without_secrets() {
         let mut profile = summary_profiles().remove(0);
         profile.name = "old-socks5".to_owned();
         profile.credentials = Credentials::Socks5 {
@@ -3234,7 +3157,7 @@ mod tests {
             profiles: vec![profile.clone()],
             ..Default::default()
         };
-        let text = node_summary(Ok(state));
+        let text = state.profiles[0].socks5_risk_warning().unwrap();
         assert!(text.contains("开放代理风险"));
         assert!(text.contains("old-socks5"));
         assert!(text.contains("20443"));
@@ -3245,11 +3168,7 @@ mod tests {
             .split_whitespace();
         let cli = <cli::Cli as clap::Parser>::try_parse_from(args).unwrap();
         assert!(matches!(cli.command, Some(cli::Command::Menu)));
-        let (number, label) = MAIN_MENU_ITEMS
-            .iter()
-            .find(|(_, label)| *label == "更改配置")
-            .unwrap();
-        assert!(text.contains(&format!("{number}) {label}")));
+        assert!(text.contains(&home::full_menu_label(home::Action::Change)));
         let actions = change_actions(&profile);
         let (_, label) = actions
             .iter()
@@ -3278,81 +3197,21 @@ mod tests {
     }
 
     #[test]
-    fn node_summary_handles_empty_three_and_six_profiles_without_secrets() {
-        assert_eq!(
-            node_summary(Ok(config::ManagedState::default())),
-            "节点 (0):\n暂无节点"
-        );
-        let mut state = config::ManagedState {
-            profiles: summary_profiles(),
-            ..Default::default()
-        };
-        let three = node_summary(Ok(state.clone()));
-        assert_eq!(
-            three,
-            format!(
-                "节点 (3):\n• {} - 端口: 20443\n• {} - 端口: 31002\n• {} - 端口: 40001",
-                state.profiles[0].protocol_name(),
-                state.profiles[1].protocol_name(),
-                state.profiles[2].protocol_name(),
-            )
-        );
-        for index in 4..=6 {
-            let mut profile = state.profiles[0].clone();
-            profile.name = format!("node-{index}");
-            profile.port = 20440 + index;
-            state.profiles.push(profile);
-        }
-        let six = node_summary(Ok(state));
-        assert!(six.starts_with("节点 (6):\n"));
-        assert_eq!(
-            six.lines()
-                .filter(|line| line.trim_start().starts_with('•'))
-                .count(),
-            6
-        );
-        assert!(six.contains("• VLESS-Reality-Vision - 端口: 20445"));
-        assert!(six.contains("• VLESS-Reality-Vision - 端口: 20446"));
-        assert!(!six.contains("node-"));
-        for summary in [three, six] {
-            for line in summary.lines() {
-                assert!(!line.trim_start().starts_with(|c: char| c.is_ascii_digit()));
-            }
-            for secret in [
-                "00000000-0000-0000-0000-000000000000",
-                "test-private-key",
-                "test-public-key",
-                "test-short-id",
-                "test-password",
-                "sni.example.com",
-                "203.0.113.1",
-                "vless://",
-                "ss://",
-            ] {
-                assert!(!summary.contains(secret), "节点摘要泄露了测试凭据");
-            }
-        }
-    }
-
-    #[test]
     fn missing_state_file_means_no_nodes_not_read_failure() {
         let directory = tempfile::tempdir().unwrap();
         let missing = directory.path().join("ping-rust-state.json");
         let state = summary_state(&missing, || anyhow::bail!("读取管理状态失败"));
-        assert_eq!(node_summary(state), "节点 (0):\n暂无节点");
+        let lines = home::status_lines(&state, home::Service::Running);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("○ 未安装"), "{lines:?}");
         std::fs::write(&missing, "{").unwrap();
         let state = summary_state(&missing, || anyhow::bail!("管理状态 JSON 已损坏"));
-        assert_eq!(
-            node_summary(state),
-            "节点：无法读取（管理状态 JSON 已损坏）"
+        let lines = home::status_lines(&state, home::Service::Running);
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].contains("无法读取（管理状态 JSON 已损坏）"),
+            "{lines:?}"
         );
-    }
-
-    #[test]
-    fn node_summary_read_failure_is_a_single_notice_line() {
-        let output = node_summary(Err(anyhow::anyhow!("管理状态 JSON 已损坏\n请恢复备份")));
-        assert_eq!(output, "节点：无法读取（管理状态 JSON 已损坏 请恢复备份）");
-        assert_eq!(output.lines().count(), 1);
     }
 
     #[test]
@@ -3397,9 +3256,9 @@ mod tests {
         assert_eq!(parse_numbered_choice("0", 5), Some(None));
         assert_eq!(parse_numbered_choice("", 5), None);
         assert_eq!(parse_numbered_choice("6", 5), None);
-        assert_eq!(parse_keyed_choice("0", MAIN_MENU_ITEMS), Some(0));
+        assert_eq!(home::parse(home::FULL_MENU, "0"), Some(home::Action::Exit));
         assert_eq!(parse_keyed_choice("0", &protocol_menu_items()), Some(0));
-        assert_eq!(parse_keyed_choice("", MAIN_MENU_ITEMS), None);
+        assert_eq!(home::parse(home::FULL_MENU, ""), None);
         assert_eq!(parse_port_choice("0"), Some(PortChoice::Back));
         assert_eq!(parse_port_choice(""), Some(PortChoice::Random));
         assert_eq!(parse_port_choice("443"), Some(PortChoice::Fixed(443)));

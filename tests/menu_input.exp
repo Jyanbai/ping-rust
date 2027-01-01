@@ -20,10 +20,20 @@ proc expect_or_fail {pattern stage} {
     }
 }
 proc send_choice {value} { send -- "$value\r" }
-proc main_menu {} { expect_or_fail {请选择 \[0-10\]: } "main menu" }
+# 主菜单照原版：页面标题“服务端管理”，提示符“  请选择: ”不带范围。
+proc main_menu {} { expect_or_fail {服务端管理.*?  请选择: } "main menu" }
+proc main_empty_stays {} {
+    send_choice ""
+    expect {
+        -re {无效选择} { puts stderr "empty input changed main menu"; exit 1 }
+        -re {  请选择: } {}
+        eof { exit 1 }
+        timeout { exit 1 }
+    }
+}
 proc tools_menu {} {
     expect_or_fail {工具:} "tools menu"
-    expect_or_fail {请选择 \[0-8\]: } "tools prompt"
+    expect_or_fail {请选择 \[0-7\]: } "tools prompt"
 }
 # 固定完整列表，同时匹配精确名称、连续编号与末尾返回；两条入口共用同一断言。
 proc protocol_menu {} {
@@ -32,9 +42,9 @@ proc protocol_menu {} {
 }
 proc enter_protocol_menu {advanced} {
     if {$advanced} {
-        send_choice 9
+        send_choice 10
         tools_menu
-        send_choice 2
+        send_choice 1
     } else {
         send_choice 1
     }
@@ -77,7 +87,7 @@ proc port_prompt {} {
 }
 proc successful_exit {} {
     expect {
-        -re {请选择 \[0-10\]: } { puts stderr "EOF redrew main menu"; exit 1 }
+        -re {服务端管理} { puts stderr "EOF redrew main menu"; exit 1 }
         eof {}
         timeout { puts stderr "EOF did not exit menu"; exit 1 }
     }
@@ -130,7 +140,7 @@ if {$port eq "--qr-width"} {
         spawn $binary
         match_max 65536
         main_menu
-        send_choice 3
+        send_choice 5
         choose_profile
         expect {
             -re {按回车继续\.\.\.} { set details $expect_out(buffer) }
@@ -225,13 +235,19 @@ if {$argc == 2} {
 }
 spawn $binary
 expect_or_fail {https://github.com/Jyanbai/ping-rust} "project link"
-expect_or_fail {shoes: • (running|stopped|not installed)} "service status"
-expect_or_fail "节点 \\($profile_count\\):" "node count"
-expect_or_fail "• VLESS-Reality-Vision - 端口: $port" "node protocol and port"
+expect_or_fail {服务端管理} "main screen title"
+expect_or_fail {系统: [^\r\n]+ \| [^\r\n]+} "system line"
+expect_or_fail {核心: shoes [^\r\n]+} "core line"
+expect_or_fail {状态: [^\r\n]*(运行中|已停止)} "service status"
+expect_or_fail "协议: \[^\r\n\]*已安装 \\($profile_count个\\)" "node count"
+expect_or_fail "• \[^\r\n\]*VLESS-Reality-Vision \[^\r\n\]*- 端口: $port" "node protocol and port"
+expect_or_fail {14\) [^\r\n]*完全卸载} "full main menu"
 main_menu
-empty_stays 10
+main_empty_stays
 send_choice abc
-expect_or_fail {✗ 无效选择\r?\n请选择 \[0-10\]: } "exact invalid main number"
+expect_or_fail {✗ 无效选择\r?\n  请选择: } "exact invalid main number"
+send_choice 4
+expect_or_fail {✗ 无效选择\r?\n  请选择: } "slot 4 is reserved for user management"
 foreach advanced {0 1} {
     enter_protocol_menu $advanced
     empty_stays 16
@@ -441,7 +457,7 @@ protocol_menu
 send_choice 0
 main_menu
 # Change text validation and 0 return remain non-mutating.
-send_choice 2
+send_choice 6
 choose_profile
 change_menu
 send_choice 1
@@ -463,14 +479,14 @@ if {$profile_count > 1} {
 }
 main_menu
 # Delete defaults to no; all bytes checked by the Rust harness after exit.
-send_choice 4
+send_choice 3
 choose_profile
 expect_or_fail {确认删除 [^\r\n]+？ \[y/N\]: } "delete confirmation retained"
 send_choice ""
 result_page
 # Successful view/help return via one result page and keep the process alive.
 log_user 0
-send_choice 3
+send_choice 5
 choose_profile
 expect_or_fail {地址 \(address\)[^\r\n]*= } "view address"
 expect_or_fail [format {端口 \(port\)[^\r\n]*= %s} $port] "view port"
@@ -481,24 +497,22 @@ expect_or_fail {------------- END -------------} "complete view details"
 result_page
 log_user 1
 send_choice 10
-result_page
-send_choice 9
 tools_menu
-send_choice 3
+send_choice 7
+expect_or_fail {高级帮助：ping-rust --help} "help moved into tools"
+result_page
+send_choice 10
+tools_menu
+send_choice 2
 expect_or_fail {输入 SNI 域名，空格分隔[^\r\n]*: } "SNI input"
 send_choice 0
 tools_menu
 send_choice 0
 main_menu
-send_choice 6
-expect_or_fail {更新中心:} "update center"
-expect_or_fail {请选择 \[0-3\]: } "update prompt"
 send_choice 2
-expect_or_fail {shoes 内核:} "kernel picker"
-expect_or_fail {请选择 \[0-2\]: } "kernel prompt"
-send_choice 0
-expect_or_fail {更新中心:} "kernel returns to update center"
-expect_or_fail {请选择 \[0-3\]: } "update prompt again"
+expect_or_fail {核心版本管理 \(shoes\):} "core version menu"
+expect_or_fail {1\) 安装 ping-rust 已验证版本（推荐）\r?\n2\) 安装 shoes 最新 GitHub Release（高级）\r?\n3\) 检查更新状态\r?\n0\) 返回} "core version items"
+expect_or_fail {请选择 \[0-3\]: } "core version prompt"
 send_choice 0
 main_menu
 send_choice 8
@@ -513,12 +527,12 @@ main_menu
 send -- "\004"
 successful_exit
 # A single terminal EOF on a result page must exit without redrawing the menu.
-foreach choice {3 10} {
+foreach choice {5 10} {
     log_user 0
     spawn $binary
     main_menu
     send_choice $choice
-    if {$choice == 3} { choose_profile }
+    if {$choice == 5} { choose_profile } else { tools_menu; send_choice 7 }
     expect_or_fail {按回车继续\.\.\.} "result page EOF"
     send -- "\004"
     successful_exit
@@ -550,7 +564,7 @@ foreach depth {source domain} {
 }
 spawn $binary
 main_menu
-send_choice 2
+send_choice 6
 choose_profile
 change_menu
 send_choice 2
@@ -559,7 +573,7 @@ send -- "\004"
 successful_exit
 spawn $binary
 main_menu
-send_choice 2
+send_choice 6
 choose_profile
 change_menu
 send_choice 2

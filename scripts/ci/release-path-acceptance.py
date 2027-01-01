@@ -17,6 +17,8 @@ spec = importlib.util.spec_from_file_location("h2mux_fixture", Path(__file__).wi
 h2 = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(h2)
 STATE = Path("/etc/shoes/ping-rust-state.json")
+# 主菜单照 vless-all-in-one：标题“服务端管理”，提示符“  请选择: ”不带范围。
+MAIN_MENU = r"服务端管理[\s\S]*?  请选择: "
 BIN = os.environ["PING_RUST_BIN"]
 INSTALLER_SOURCE = Path(__file__).resolve().parents[2] / "src" / "installer.rs"
 
@@ -84,11 +86,11 @@ def assert_connection_result(output, port=None, sudoku=False, share=True):
 def menu_add_sudoku(flow, protocol, port):
     child = pexpect.spawn(BIN, encoding="utf-8", timeout=180, dimensions=(24, 160))
     try:
-        child.expect(r"请选择 \[0-10\]")
+        child.expect(MAIN_MENU)
         if flow == "advanced":
-            child.sendline("9")
-            child.expect(r"请选择 \[0-8\]")
-            child.sendline("2")
+            child.sendline("10")
+            child.expect(r"请选择 \[0-7\]")
+            child.sendline("1")
         else:
             child.sendline("1")
         child.expect(r"请选择 \[0-16\]")
@@ -117,7 +119,7 @@ def menu_add_sudoku(flow, protocol, port):
         if protocol == "vless-enc":
             assert "Encryption：" in child.before and "模式：native / x25519 / Vision=false" in child.before
         child.sendline("")
-        child.expect(r"请选择 \[0-10\]")
+        child.expect(MAIN_MENU)
         child.sendline("0")
         child.expect(pexpect.EOF)
         child.close()
@@ -132,8 +134,8 @@ def menu_edit(profile_index, h2mux=False, port=None, sudoku=False):
     child = pexpect.spawn(BIN, encoding="utf-8", timeout=120, dimensions=(24, 160))
     transcript = []
     try:
-        child.expect(r"请选择 \[0-10\]")
-        child.sendline("2")
+        child.expect(MAIN_MENU)
+        child.sendline("6")
         child.expect("请选择配置")
         child.expect(r"请选择 \[")
         child.sendline(str(profile_index + 1))
@@ -162,7 +164,7 @@ def menu_edit(profile_index, h2mux=False, port=None, sudoku=False):
         # The generate-only H2MUX fixture has no saved server address.
         assert_connection_result(child.before, port, sudoku=sudoku, share=not h2mux)
         child.sendline("")
-        child.expect(r"请选择 \[0-10\]")
+        child.expect(MAIN_MENU)
         child.sendline("0")
         child.expect(pexpect.EOF)
         child.close()
@@ -177,7 +179,7 @@ def menu_edit(profile_index, h2mux=False, port=None, sudoku=False):
 def menu_add_socks(port):
     child = pexpect.spawn(BIN, encoding="utf-8", timeout=120, dimensions=(24, 160))
     try:
-        child.expect(r"请选择 \[0-10\]")
+        child.expect(MAIN_MENU)
         child.sendline("1")
         child.expect(r"请选择 \[0-16\]")
         child.sendline("15")
@@ -188,7 +190,7 @@ def menu_add_socks(port):
         child.expect("按回车继续...")
         assert_connection_result(child.before, port)
         child.sendline("")
-        child.expect(r"请选择 \[0-10\]")
+        child.expect(MAIN_MENU)
         child.sendline("0")
         child.expect(pexpect.EOF)
         child.close()
@@ -202,8 +204,8 @@ def menu_add_socks(port):
 def menu_delete(profile_index):
     child = pexpect.spawn(BIN, encoding="utf-8", timeout=120)
     try:
-        child.expect(r"请选择 \[0-10\]")
-        child.sendline("4")
+        child.expect(MAIN_MENU)
+        child.sendline("3")
         child.expect("请选择配置")
         child.expect(r"请选择 \[")
         child.sendline(str(profile_index + 1))
@@ -213,7 +215,7 @@ def menu_delete(profile_index):
         notice(child.before)
         child.expect("按回车继续...")
         child.sendline("")
-        child.expect(r"请选择 \[0-10\]")
+        child.expect(MAIN_MENU)
         child.sendline("0")
         child.expect(pexpect.EOF)
         child.close()

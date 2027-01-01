@@ -6,7 +6,7 @@ set binary [lindex $argv 0]
 set profiles [lindex $argv 1]
 set port 25464
 set clear "\x1b\[2J"
-set main {------------- ping-rust v}
+set main {服务端管理}
 set routing {------------- 分流管理}
 set chain {------------- 链式代理管理}
 set rules {------------- 配置分流规则}
@@ -33,7 +33,11 @@ proc read_until {pattern} {
 }
 
 proc choose {value} { send -- "$value\r" }
-proc prompt {max} { read_until [format {请选择 \[0-%s\]: } $max] }
+# 主菜单照原版提示“  请选择: ”，不带范围；其余菜单暂时仍带范围。
+proc prompt {max} {
+    if {$max eq "main"} { return [read_until {  请选择: }] }
+    read_until [format {请选择 \[0-%s\]: } $max]
+}
 
 proc redrawn {title max} {
     global clear
@@ -68,7 +72,7 @@ proc result_page {message} {
     without_clear $message
     without_clear $pause
     wait_for_enter
-    redrawn $main 10
+    redrawn $main main
 }
 
 # 分流管理的操作做完停在当前子菜单：结果页按回车后重画该子菜单。
@@ -81,7 +85,7 @@ proc submenu_result {message title max} {
 
 spawn $binary
 match_max 65536
-redrawn $main 10
+redrawn $main main
 choose 8
 read_until $routing
 prompt 4
@@ -131,9 +135,9 @@ redrawn $routing 4
 choose 4
 submenu_result {当前分流配置} $routing 4
 choose 0
-redrawn $main 10
+redrawn $main main
 
-choose 2
+choose 6
 if {$profiles > 1} {
     read_until {请选择配置:}
     prompt $profiles
@@ -150,10 +154,10 @@ if {$profiles > 1} {
     redrawn {请选择配置:} $profiles
     choose 0
 }
-redrawn $main 10
+redrawn $main main
 
 foreach {name selected_port} [lrange $argv 2 end] {
-    choose 2
+    choose 6
     read_until {请选择配置:}
     set listing [prompt $profiles]
     if {![regexp [format {(?m)^([0-9]+)\) SOCKS5-%s\.yaml\r?$} $selected_port] $listing -> node]} {
@@ -176,7 +180,7 @@ foreach {name selected_port} [lrange $argv 2 end] {
     choose 0
     redrawn {请选择配置:} $profiles
     choose 0
-    redrawn $main 10
+    redrawn $main main
 }
 
 choose 1
@@ -223,12 +227,12 @@ redrawn {VLESS Encryption 外观:} 3
 choose 0
 redrawn {选择协议:} 16
 choose 0
-redrawn $main 10
+redrawn $main main
 
-choose 9
+choose 10
 read_until {工具:}
-prompt 8
-choose 2
+prompt 7
+choose 1
 read_until {选择协议:}
 prompt 16
 choose 3
@@ -280,19 +284,14 @@ redrawn {选择 SNI 方式:} 3
 choose 0
 redrawn {选择协议:} 16
 choose 0
-redrawn {工具:} 8
+redrawn {工具:} 7
 choose 0
-redrawn $main 10
+redrawn $main main
 
-choose 6
-read_until {更新中心:}
-prompt 3
 choose 2
-prompt 2
+redrawn {核心版本管理 \(shoes\):} 3
 choose 0
-redrawn {更新中心:} 3
-choose 0
-redrawn $main 10
+redrawn $main main
 choose 0
 read_until {已退出}
 expect {

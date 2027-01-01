@@ -50,13 +50,13 @@ set unsupported 0
 set result_output ""
 match_max -d 65536
 spawn $binary
-wait_for {请选择 \[0-10\]} main-menu
+wait_for {服务端管理.*?  请选择: } main-menu
 if {$flow == "quick"} {
     send "1\r"
 } else {
-    send "9\r"
-    wait_for {请选择 \[0-8\]} tools-menu
-    send "2\r"
+    send "10\r"
+    wait_for {请选择 \[0-7\]} tools-menu
+    send "1\r"
 }
 wait_for {请选择 \[0-16\]} protocol-menu
 send "7\r"
@@ -108,7 +108,7 @@ expect {
         send "\r"
         exp_continue
     }
-    -re {请选择 \[0-10\]} {
+    -re {服务端管理.*?  请选择: } {
         record_result $expect_out(buffer)
         if {!$activated} {
             puts stderr "AnyTLS menu returned without successful activation"
@@ -125,19 +125,19 @@ if {[lindex $result 2] != 0 || [lindex $result 3] != 0 || $selected != 1 || !$ac
     puts stderr "AnyTLS $flow mode $mode did not activate and exit successfully"
     exit 1
 }
-# 添加结果页与菜单 3「查看配置」均须展示详情；info CLI 保持与 v0.2.1 兼容。
+# 添加结果页与菜单 5「查看协议配置」均须展示详情；info CLI 保持与 v0.2.1 兼容。
 # 结果页输出只写入临时文件用于断言，读取后立即删除，不进入日志。
 set profile_number [exec python3 -c {import json,sys; from pathlib import Path; print(next(i for i, p in enumerate(json.loads(Path('/etc/shoes/ping-rust-state.json').read_text())['profiles'], 1) if p['port'] == int(sys.argv[1])))} $port]
 set profile_count [exec python3 -c {import json; from pathlib import Path; print(len(json.loads(Path('/etc/shoes/ping-rust-state.json').read_text())['profiles']))}]
 set view_log [exec mktemp]
 spawn $binary
-wait_for {请选择 \[0-10\]} view-main-menu
+wait_for {服务端管理.*?  请选择: } view-main-menu
 if {$profile_count == 1} {
     # 只有一个配置时菜单直接展示结果页，不出现选择列表。
     log_file -a -noappend $view_log
-    send "3\r"
+    send "5\r"
 } else {
-    send "3\r"
+    send "5\r"
     wait_for {请选择配置} view-profile-menu
     wait_for {0\) 返回} view-profile-back
     wait_for {请选择} view-profile-prompt
@@ -147,7 +147,7 @@ if {$profile_count == 1} {
 wait_for {按回车继续} view-result-page
 log_file
 send "\r"
-wait_for {请选择 \[0-10\]} view-main-menu-after
+wait_for {服务端管理.*?  请选择: } view-main-menu-after
 send "0\r"
 expect {
     eof {}
