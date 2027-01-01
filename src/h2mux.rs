@@ -100,4 +100,48 @@ mod tests {
         options.min_streams = 0;
         options.validate().unwrap();
     }
+
+    #[test]
+    fn shoes_value_writes_only_the_fields_of_the_selected_mode() {
+        for padding in [false, true] {
+            let connections = H2MuxOptions {
+                enabled: true,
+                max_connections: 2,
+                min_streams: 3,
+                max_streams: 0,
+                padding,
+            };
+            assert_eq!(
+                connections.shoes_value().unwrap(),
+                json!({
+                    "max_connections": 2,
+                    "min_streams": 3,
+                    "max_streams": 0,
+                    "padding": padding,
+                })
+            );
+            let streams = H2MuxOptions {
+                enabled: true,
+                max_connections: 0,
+                min_streams: 0,
+                max_streams: 8,
+                padding,
+            };
+            assert_eq!(
+                streams.shoes_value().unwrap(),
+                json!({"max_streams": 8, "padding": padding})
+            );
+            assert_eq!(
+                streams.sing_box_value().unwrap(),
+                json!({
+                    "enabled": true,
+                    "protocol": "h2mux",
+                    "max_connections": 0,
+                    "min_streams": 0,
+                    "max_streams": 8,
+                    "padding": padding,
+                })
+            );
+        }
+    }
 }
