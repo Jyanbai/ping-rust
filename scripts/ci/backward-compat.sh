@@ -314,17 +314,21 @@ find /etc/shoes -type f -exec sha256sum {} + | sort -k2 >"$WORK/hash-socks5-auth
 diff -u "$WORK/hash-socks5-auth-edited-before" "$WORK/hash-socks5-auth-edited-after"
 echo 'v0.2.1: edited authenticated SOCKS5 URL matches loopback listener: PASS'
 
-# #215: v0.2.1 rejects unknown chain client protocols such as Hysteria2, so a
-# Hysteria2 chain node moves the whole chain state to chain_proxy_extended and
-# leaves the default (disabled, empty) chain_proxy that v0.2.1 can still read.
-# Earlier steps added legacy profiles, so compare v0.2.1 with itself just
-# before and after the Hysteria2 node instead of with the first capture.
+# #215: v0.2.1 rejects unknown chain client protocols such as Hysteria2, TUIC
+# and AnyTLS, so such a chain node moves the whole chain state to
+# chain_proxy_extended and leaves the default (disabled, empty) chain_proxy that
+# v0.2.1 can still read. Earlier steps added legacy profiles, so compare v0.2.1
+# with itself just before and after the new nodes instead of with the first capture.
 mkdir -p "$WORK/old-before-hy2" "$WORK/old-with-hy2"
 capture "$OLD" "$WORK/old-before-hy2"
 grep -x 'exit=0' "$WORK/old-before-hy2/info"
 cp /etc/shoes/ping-rust-state.json "$WORK/before-hy2-state.json"
 hy2_uri='hysteria2://compat-password@192.0.2.20:8443?sni=hy2.example.com&alpn=h3#compat-hy2'
-expect "$EXPECT_SCRIPT" "$NEW" add "$hy2_uri"
+tuic_uri='tuic://01234567-89ab-4def-8123-456789abcdef:compat-password@192.0.2.21:8443?sni=tuic.example.com&alpn=h3#compat-tuic'
+anytls_uri='anytls://compat-password@192.0.2.22:443?sni=anytls.example.com#compat-anytls'
+for uri in "$hy2_uri" "$tuic_uri" "$anytls_uri"; do
+  expect "$EXPECT_SCRIPT" "$NEW" add "$uri"
+done
 python3 - "$WORK/before-hy2-state.json" /etc/shoes/ping-rust-state.json <<'PY'
 import json
 import sys
@@ -340,10 +344,22 @@ assert after["chain_proxy"] == {
     "rules": [], "default_route": "Direct",
 }, after["chain_proxy"]
 extended = after["chain_proxy_extended"]
-hy2 = [node for node in extended["nodes"] if node["client"]["protocol"]["type"] == "hysteria2"]
-assert len(hy2) == 1 and hy2[0]["name"] == "compat-hy2"
-assert hy2[0]["client"]["quic_settings"]["sni_hostname"] == "hy2.example.com"
-extended["nodes"] = [node for node in extended["nodes"] if node is not hy2[0]]
+added = {node["name"]: node for node in extended["nodes"]
+         if node["name"] in ("compat-hy2", "compat-tuic", "compat-anytls")}
+assert set(added) == {"compat-hy2", "compat-tuic", "compat-anytls"}, sorted(added)
+hy2 = added["compat-hy2"]["client"]
+assert hy2["protocol"]["type"] == "hysteria2"
+assert hy2["quic_settings"]["sni_hostname"] == "hy2.example.com"
+tuic = added["compat-tuic"]["client"]
+assert tuic["protocol"]["type"] == "tuic"
+assert tuic["protocol"]["uuid"] == "01234567-89ab-4def-8123-456789abcdef"
+assert tuic["quic_settings"]["sni_hostname"] == "tuic.example.com"
+anytls = added["compat-anytls"]["client"]
+assert anytls["protocol"]["type"] == "tls"
+assert anytls["protocol"]["sni_hostname"] == "anytls.example.com"
+assert anytls["protocol"]["protocol"]["type"] == "anytls"
+assert "quic_settings" not in anytls
+extended["nodes"] = [node for node in extended["nodes"] if node["name"] not in added]
 assert extended == before["chain_proxy"], "existing chain objects must not change"
 PY
 find /etc/shoes -type f -exec sha256sum {} + | sort -k2 >"$WORK/hash-hy2-before"
@@ -353,4 +369,4 @@ grep -x 'exit=0' "$WORK/old-with-hy2/info"
 diff -r "$WORK/old-before-hy2" "$WORK/old-with-hy2"
 find /etc/shoes -type f -exec sha256sum {} + | sort -k2 >"$WORK/hash-hy2-after"
 diff -u "$WORK/hash-hy2-before" "$WORK/hash-hy2-after"
-echo 'v0.2.1: legacy info/exports unchanged with a Hysteria2 chain node: PASS'
+echo 'v0.2.1: legacy info/exports unchanged with Hysteria2, TUIC and AnyTLS chain nodes: PASS'
