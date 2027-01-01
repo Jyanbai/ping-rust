@@ -89,12 +89,24 @@ fn systemctl(args: &[&str]) -> Result<()> {
 
 /// 第一次申请证书时才安装；已有的定时器保留原来的时刻。
 pub(crate) fn ensure_installed() -> Result<()> {
+    let binary = std::env::current_exe().context("无法确定 ping-rust 的路径")?;
+    ensure_installed_for(&binary)
+}
+
+/// 已安装的定时器是否还在；卸载（保留配置）后它会被删掉。
+pub(crate) fn installed() -> bool {
+    unit_path(TIMER_UNIT).is_file()
+}
+
+/// 用指定的 ping-rust 路径安装定时器（重新安装 ping-rust 时指向新安装的二进制）。
+pub(crate) fn ensure_installed_for(binary: &Path) -> Result<()> {
     utils::require_linux_root()?;
     if !utils::command_exists("systemctl") {
         bail!("自动续期需要 systemd，但本机没有 systemctl");
     }
-    let binary = std::env::current_exe().context("无法确定 ping-rust 的路径")?;
-    let binary = binary.canonicalize().unwrap_or(binary);
+    let binary = binary
+        .canonicalize()
+        .unwrap_or_else(|_| binary.to_path_buf());
     let service = service_contents(&binary)?;
     let service_path = unit_path(SERVICE_UNIT);
     let timer_path = unit_path(TIMER_UNIT);
@@ -134,7 +146,7 @@ pub(crate) fn remove() -> Result<bool> {
 }
 
 pub(crate) fn describe() -> String {
-    if !unit_path(TIMER_UNIT).is_file() {
+    if !installed() {
         return "未安装".to_owned();
     }
     let active = Command::new("systemctl")

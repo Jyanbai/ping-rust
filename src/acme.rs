@@ -511,6 +511,12 @@ async fn renew_command(force: bool) -> Result<()> {
     let _acme_lock = utils::exclusive_lock(Path::new(ACME_LOCK_FILE))?;
     let store = Store::system();
     let in_use = store.domains_in_use(&load_profiles()?);
+    if timer_missing(&in_use, timer::installed()) {
+        match timer::ensure_installed() {
+            Ok(()) => println!("还有节点使用自动证书，已重新安装续期定时器"),
+            Err(error) => eprintln!("重新安装续期定时器失败：{error:#}"),
+        }
+    }
     let lock = Path::new(utils::LOCK_FILE);
     let mut issuer = client::LiveIssuer::new(store.clone());
     let outcome = renew_domains(&store, lock, &in_use, unix_now(), force, &mut issuer).await?;
@@ -638,7 +644,47 @@ fn status_command() -> Result<()> {
         }
     }
     println!("续期定时器：{}", timer::describe());
+    if timer_missing(&in_use, timer::installed()) {
+        println!("{TIMER_MISSING_HINT}");
+    }
     Ok(())
+}
+
+const TIMER_MISSING_HINT: &str =
+    "还有节点使用自动证书，但续期定时器不在（卸载时保留了配置？）；运行 sudo prs acme renew 会重新安装它";
+
+/// 还有节点使用自动证书，续期定时器却不在。
+fn timer_missing(in_use: &BTreeMap<String, Vec<String>>, timer_installed: bool) -> bool {
+    !in_use.is_empty() && !timer_installed
+}
+
+/// 重新安装 ping-rust 后（卸载时保留了配置），如果还有节点使用自动证书，就重建续期定时器，
+/// 让它指向 `binary`。不读输入；没有 root、不是 Linux 或没有 systemd 时什么都不做。
+/// 返回是否重建了定时器。
+pub(crate) fn restore_timer(binary: &Path) -> Result<bool> {
+    if utils::require_linux_root().is_err()
+        || !utils::command_exists("systemctl")
+        || timer::installed()
+    {
+        return Ok(false);
+    }
+    let in_use = Store::system().domains_in_use(&load_profiles()?);
+    if !timer_missing(&in_use, false) {
+        return Ok(false);
+    }
+    timer::ensure_installed_for(binary)?;
+    Ok(true)
+}
+
+/// 安装类命令里调用：成功时提示一行，失败只警告，不让安装失败。
+pub(crate) fn restore_timer_after_install(binary: &Path) {
+    match restore_timer(binary) {
+        Ok(true) => println!("还有节点使用自动证书，已重新安装续期定时器"),
+        Ok(false) => {}
+        Err(error) => eprintln!(
+            "警告：重新安装证书续期定时器失败：{error:#}；可以稍后运行 sudo prs acme renew 重试"
+        ),
+    }
 }
 
 fn confirm(prompt: &str) -> Result<bool> {

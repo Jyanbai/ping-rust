@@ -8,6 +8,8 @@
 import hashlib
 import json
 import os
+import re
+import shutil
 import socket
 import ssl
 import subprocess
@@ -15,6 +17,8 @@ import sys
 import time
 import urllib.request
 from pathlib import Path
+
+import pexpect
 
 BIN = os.environ["PING_RUST"]
 PEBBLE = os.environ["PEBBLE_BIN"]
@@ -28,9 +32,12 @@ SERVICE = Path("/etc/systemd/system/ping-rust-acme.service")
 DOMAIN_A = "a.acme-e2e.test"
 DOMAIN_B = "b.acme-e2e.test"
 DOMAIN_C = "c.acme-e2e.test"
+DOMAIN_D = "d.acme-e2e.test"
+DOMAIN_E = "e.acme-e2e.test"
+DOMAIN_F = "f.acme-e2e.test"
 DOMAIN_FAIL = "fail.acme-e2e.test"
 SERVER = "127.0.0.1"
-PORTS = {"a": 24601, "b": 24602, "c": 24603, "fail": 24604}
+PORTS = {"a": 24601, "b": 24602, "c": 24603, "fail": 24604, "d": 24605, "e": 24606, "f": 24607}
 FAULT_DROPIN = Path("/etc/systemd/system/shoes.service.d/acme-activation-fault.conf")
 FAULT_MARKER = Path("/dev/shm/ping-rust-acme-activation-fault")
 
@@ -67,6 +74,15 @@ def redact(text):
     hidden = ("://", "密码", "password", "█", "▀", "▄", "uuid", "UUID")
     return [line for line in text.splitlines() if line.strip()
             and not any(word in line for word in hidden)]
+
+
+IP_PATTERN = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b|\b[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){2,7}\b")
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def redact_menu(text):
+    """菜单输出另外去掉 ANSI 和 IP：菜单会自动探测本机公网地址。"""
+    return [IP_PATTERN.sub("<ip>", line) for line in redact(ANSI.sub("", text))]
 
 
 def sh(*args, check=True):
@@ -326,6 +342,182 @@ def verify_activation_failure_keeps_certificate():
     assert bundle_digest(DOMAIN_B) == issued
 
 
+def menu():
+    merged = dict(os.environ)
+    merged.update(ACME_ENV)
+    merged["TERM"] = "xterm"
+    # 不写日志文件：结果页有分享链接和凭据。
+    return pexpect.spawn(BIN, env=merged, encoding="utf-8", timeout=180, dimensions=(50, 200))
+
+
+def step(child, pattern, stage):
+    try:
+        return child.expect(pattern)
+    except (pexpect.EOF, pexpect.TIMEOUT) as error:
+        tail = redact_menu(child.before or "")[-15:]
+        raise AssertionError(
+            f"menu stopped at {stage}: {type(error).__name__}\n" + "\n".join(tail)) from None
+
+
+def finish_menu(child, stage):
+    step(child, pexpect.EOF, stage)
+    child.close()
+    assert child.exitstatus == 0 and child.signalstatus is None, (stage, child.exitstatus)
+
+
+MAIN_MENU = r"请选择 \[0-10\]"
+PROTOCOL_MENU = r"请选择 \[0-16\]"
+DNS_CONFIRM = "仍要继续申请证书吗"
+TOS_CONFIRM = "是否同意这份用户协议"
+ADDRESS_PROMPT = "请输入 VPS 公网域名或 IP"
+
+
+def menu_choose_automatic(child, number, port, domain, advanced=False):
+    """从主菜单进入添加，选到自动申请证书并填好域名。"""
+    step(child, MAIN_MENU, "main menu")
+    if advanced:
+        child.sendline("9")
+        step(child, r"请选择 \[0-8\]", "tools menu")
+        child.sendline("2")
+    else:
+        child.sendline("1")
+    step(child, PROTOCOL_MENU, "protocol menu")
+    child.sendline(number)
+    if advanced:
+        step(child, "配置名称", "advanced name")
+        child.sendline(f"menu-acme-{domain.split('.')[0]}")
+        step(child, "监听端口", "advanced port")
+        child.sendline(str(port))
+        step(child, "证书来源:", "advanced certificate sources")
+        step(child, r"请选择 \[0-3\]", "advanced certificate prompt")
+        child.sendline("3")
+        step(child, "已解析到本机的证书域名", "advanced certificate domain")
+        child.sendline(domain)
+        return
+    step(child, "请输入端口", "port")
+    child.sendline(str(port))
+    if number == "6":
+        step(child, "请输入域名/SNI", "NaiveProxy domain")
+        child.sendline(domain)
+        step(child, "TLS 证书模式:", "NaiveProxy certificate modes")
+        step(child, r"请选择 \[0-3\]", "NaiveProxy certificate prompt")
+        child.sendline("3")
+        return
+    step(child, "证书来源:", "certificate sources")
+    step(child, r"请选择 \[0-2\]", "certificate prompt")
+    child.sendline("2")
+    step(child, "已解析到本机的证书域名", "certificate domain")
+    child.sendline(domain)
+
+
+def menu_until_terms(child):
+    """域名解析不到本机时菜单会先警告并询问；测试域名只在 Pebble 的 DNS 里。"""
+    while True:
+        index = step(child, [DNS_CONFIRM, ADDRESS_PROMPT, TOS_CONFIRM], "before terms")
+        if index == 0:
+            child.sendline("y")
+        elif index == 1:
+            child.sendline(SERVER)
+        else:
+            return
+
+
+def menu_until_added(child):
+    seen_success = False
+    while True:
+        index = step(child, [DNS_CONFIRM, ADDRESS_PROMPT, TOS_CONFIRM, "配置添加成功。",
+                             "按回车返回主菜单", MAIN_MENU], "adding")
+        if index == 0:
+            child.sendline("y")
+        elif index == 1:
+            child.sendline(SERVER)
+        elif index == 2:
+            raise AssertionError("terms asked again after the account exists")
+        elif index == 3:
+            seen_success = True
+        elif index == 4:
+            assert seen_success, "result page without success"
+            child.sendline("")
+        else:
+            assert seen_success, "returned to main menu without adding"
+            child.sendline("0")
+            finish_menu(child, "exit after add")
+            return
+
+
+def node_on_port(port):
+    return next(p for p in state()["profiles"] if p["port"] == port)
+
+
+def verify_menu():
+    section("menu: refusing the CA terms changes nothing and the menu keeps running")
+    account = ACME_DIR / "account.json"
+    saved = WORK / "account.json.saved"
+    shutil.copy2(account, saved)
+    account.unlink()
+    try:
+        before = snapshot()
+        child = menu()
+        menu_choose_automatic(child, "10", PORTS["d"], DOMAIN_D)
+        menu_until_terms(child)
+        child.sendline("n")
+        step(child, "没有同意用户协议", "refusal error")
+        step(child, "按回车返回主菜单", "refusal result page")
+        child.sendline("")
+        step(child, MAIN_MENU, "main menu after refusal")
+        child.sendline("0")
+        finish_menu(child, "exit after refusal")
+        assert snapshot() == before and not account.exists()
+        assert not (ACME_DIR / DOMAIN_D / "bundle.pem").exists()
+
+        section("menu: Ctrl-D at the CA terms exits normally and changes nothing")
+        child = menu()
+        menu_choose_automatic(child, "10", PORTS["d"], DOMAIN_D)
+        menu_until_terms(child)
+        child.sendeof()
+        finish_menu(child, "exit on Ctrl-D")
+        assert snapshot() == before and not account.exists()
+    finally:
+        if not account.exists():
+            os.replace(saved, account)
+        saved.unlink(missing_ok=True)
+    assert mode(account) == 0o600
+
+    section("menu: quick add Trojan-TLS with an automatic certificate")
+    child = menu()
+    menu_choose_automatic(child, "10", PORTS["d"], DOMAIN_D)
+    menu_until_added(child)
+    root = WORK / "pebble-root.pem"
+    check_menu_node(PORTS["d"], DOMAIN_D)
+    tls(PORTS["d"], DOMAIN_D, root).close()
+
+    section("menu: NaiveProxy third certificate mode issues a certificate")
+    child = menu()
+    menu_choose_automatic(child, "6", PORTS["e"], DOMAIN_E)
+    menu_until_added(child)
+    check_menu_node(PORTS["e"], DOMAIN_E)
+    tls(PORTS["e"], DOMAIN_E, root).close()
+
+    section("menu: advanced add Hysteria2 with an automatic certificate")
+    child = menu()
+    menu_choose_automatic(child, "2", PORTS["f"], DOMAIN_F, advanced=True)
+    menu_until_added(child)
+    check_menu_node(PORTS["f"], DOMAIN_F)
+
+    # 后面的 v0.2.1 读取只覆盖命令行添加的节点；菜单节点删掉，证书留下。
+    for port in (PORTS["d"], PORTS["e"], PORTS["f"]):
+        run("delete", node_on_port(port)["id"], "--yes")
+
+
+def check_menu_node(port, domain):
+    node = node_on_port(port)
+    bundle = str(ACME_DIR / domain / "bundle.pem")
+    assert node["certificate_path"] == bundle and node["certificate_key_path"] == bundle, node["name"]
+    assert node["self_signed_certificate"] is False
+    assert not meta(domain)["placeholder"]
+    assert mode(ACME_DIR / domain / "bundle.pem") == 0o600
+
+
 def verify_forced_renewal(root):
     section("forced renewal rotates without restart or dropping connections")
     old = tls(PORTS["a"], DOMAIN_A, root)
@@ -446,6 +638,22 @@ def verify_uninstall():
     assert not TIMER.exists() and not SERVICE.exists()
     assert (ACME_DIR / DOMAIN_A / "bundle.pem").is_file()
 
+    section("status points to the fix while nodes still use automatic certificates")
+    status = run("acme", "status").stdout
+    assert "续期定时器：未安装" in status and "sudo prs acme renew" in status, status
+
+    section("reinstalling ping-rust after uninstall (config kept) rebuilds the timer")
+    install_dir = WORK / "reinstall"
+    install_dir.mkdir(parents=True, exist_ok=True)
+    result = run("install-self", "--install-dir", str(install_dir), "--quiet", "--no-bootstrap")
+    assert "已重新安装续期定时器" in result.stdout, result.stdout
+    installed = (install_dir / "ping-rust").resolve()
+    assert TIMER.is_file() and f"ExecStart={installed} acme renew" in SERVICE.read_text()
+    sh("systemctl", "is-enabled", "--quiet", "ping-rust-acme.timer")
+    sh("systemctl", "is-active", "--quiet", "ping-rust-acme.timer")
+    result = run("install-self", "--install-dir", str(install_dir), "--quiet", "--no-bootstrap")
+    assert "已重新安装续期定时器" not in result.stdout, "existing timer rewritten"
+
 
 ACME_ENV = {}
 
@@ -466,6 +674,7 @@ def main():
         verify_refusals()
         verify_issue_and_add(root)
         verify_activation_failure_keeps_certificate()
+        verify_menu()
         verify_forced_renewal(root)
         verify_placeholder(root)
         verify_restore_and_delete()

@@ -69,7 +69,7 @@ expect {
     -re {使用[^\r\n]*padding_scheme} { send "y\r"; exp_continue }
     -re {配置认证失败 fallback} { send "n\r"; exp_continue }
     -re {证书域名/服务器名称} { send "anytls.example.com\r"; exp_continue }
-    -re {使用已有 PEM 证书和私钥} { send "n\r"; exp_continue }
+    -re {证书来源} { send "1\r"; exp_continue }
     -re {选择 SNI 方式} { incr sni; send "1\r"; exp_continue }
     -re {Reality fallback} { send "\r"; exp_continue }
     -re {请输入 VPS 公网域名或 IP} { send "203.0.113.10\r"; exp_continue }
