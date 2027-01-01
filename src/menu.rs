@@ -1660,6 +1660,7 @@ async fn fast_add_config_menu_once() -> Result<MenuControl> {
                 naive_password: None,
                 naive_padding: true,
                 naive_fallback: None,
+                acme: None,
             })
             .await?;
             input::clear_screen()?;
@@ -1966,6 +1967,7 @@ async fn deploy_fast_config(
         naive_password: None,
         naive_padding: true,
         naive_fallback: None,
+        acme: None,
     };
     let result = if let Some(server_name) = server_name {
         fast_add::execute_with_sni(request, server_name).await?
@@ -2456,6 +2458,7 @@ fn uninstall_menu() -> Result<()> {
     let purge = input::confirm("同时永久删除 /etc/shoes 配置与凭据？", false)?;
     crate::utils::require_linux_root()?;
     let _lock = crate::utils::exclusive_lock(std::path::Path::new(crate::utils::LOCK_FILE))?;
+    let renewal_removed = crate::acme::timer::remove()?;
     let unit_removed = service::uninstall_unit()?;
     let binary_removed = installer::uninstall_binary()?;
     let aliases_removed = crate::utils::remove_command_aliases()?;
@@ -2463,8 +2466,8 @@ fn uninstall_menu() -> Result<()> {
         std::fs::remove_dir_all(crate::utils::CONFIG_DIR)?;
     }
     println!(
-        "卸载完成：二进制={}，systemd={}，快捷命令清理={}，配置清理={}",
-        binary_removed, unit_removed, aliases_removed, purge
+        "卸载完成：二进制={}，systemd={}，快捷命令清理={}，配置清理={}，证书续期定时器清理={}",
+        binary_removed, unit_removed, aliases_removed, purge, renewal_removed
     );
     Ok(())
 }

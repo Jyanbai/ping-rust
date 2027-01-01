@@ -1,3 +1,4 @@
+mod acme;
 mod chain_proxy;
 mod cli;
 mod client;

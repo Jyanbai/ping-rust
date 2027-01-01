@@ -1283,7 +1283,16 @@ fn validate_profile_change(
         }
         ProfileChange::NaiveUsername(username) => validate_naive_component("用户名", username)?,
         ProfileChange::NaivePassword(password) => validate_naive_component("密码", password)?,
-        ProfileChange::NaiveServerName(server_name) => validate_server_name(server_name)?,
+        ProfileChange::NaiveServerName(server_name) => {
+            validate_server_name(server_name)?;
+            if state.profiles[index]
+                .certificate_path
+                .as_deref()
+                .is_some_and(crate::acme::is_managed_bundle)
+            {
+                bail!("这个节点使用自动申请的证书，证书只对原域名有效；要换域名，请删除节点后用新域名重新添加");
+            }
+        }
         ProfileChange::RegenerateNaiveCertificate => {
             if !state.profiles[index].self_signed_certificate
                 || state.profiles[index].protocol() != Protocol::NaiveProxy
@@ -5658,5 +5667,44 @@ mod tests {
         };
         assert_eq!(username.as_deref(), Some("default"));
         ensure_servers_match_state(&[server], &[profile]).unwrap();
+    }
+
+    #[test]
+    fn naive_with_automatic_certificate_refuses_server_name_change() {
+        let id = Uuid::new_v4();
+        let bundle = PathBuf::from("/etc/shoes/acme/proxy.example.com/bundle.pem");
+        let mut profile = ManagedProfile {
+            id,
+            name: "naive-acme".into(),
+            port: 443,
+            server_address: Some("203.0.113.10".into()),
+            h2mux: Default::default(),
+            credentials: Credentials::NaiveProxy {
+                username: "user".into(),
+                password: "test-password".into(),
+                server_name: "proxy.example.com".into(),
+                padding: true,
+                udp_enabled: false,
+                fallback: None,
+            },
+            certificate_path: Some(bundle.clone()),
+            certificate_key_path: Some(bundle),
+            self_signed_certificate: false,
+            naive_certificate_validity: None,
+        };
+        let change = ProfileChange::NaiveServerName("other.example.com".into());
+        let state = ManagedState {
+            profiles: vec![profile.clone()],
+            ..Default::default()
+        };
+        let error = validate_profile_change(&state, 0, id, &change).unwrap_err();
+        assert!(error.to_string().contains("重新添加"));
+        profile.certificate_path = Some("/etc/ssl/proxy.pem".into());
+        profile.certificate_key_path = Some("/etc/ssl/proxy.key".into());
+        let state = ManagedState {
+            profiles: vec![profile],
+            ..Default::default()
+        };
+        validate_profile_change(&state, 0, id, &change).unwrap();
     }
 }
