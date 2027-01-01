@@ -328,33 +328,37 @@ fn parse_vmess(input: &str) -> Result<ChainNode> {
             .and_then(serde_json::Value::as_str)
             .with_context(|| format!("VMess 分享链接缺少 {key}"))
     };
+    // 第三方客户端常省略 host、path、sni、insecure；缺省时按空值处理。
+    let optional = |key: &str| -> Result<&str> {
+        match value.get(key) {
+            None | Some(serde_json::Value::Null) => Ok(""),
+            Some(serde_json::Value::String(text)) => Ok(text.as_str()),
+            Some(_) => bail!("VMess 分享链接的 {key} 必须是字符串"),
+        }
+    };
+    // v2rayN 的格式说明把 v、port、aid 写成字符串，本项目导出写成数字，两种都接受。
+    let number = |key: &str| -> Option<u64> {
+        match value.get(key)? {
+            serde_json::Value::String(text) => text.parse().ok(),
+            raw => raw.as_u64(),
+        }
+    };
     let cipher = match field("scy")? {
         "auto" | "" => "any",
         VMESS_WS_TLS_CIPHER => VMESS_WS_TLS_CIPHER,
         _ => bail!("VMess 链式导入仅支持空值、auto 或 aes-128-gcm 加密方式"),
     };
-    if value.get("v").and_then(serde_json::Value::as_u64) != Some(2)
-        || !matches!(
-            value.get("aid").and_then(serde_json::Value::as_u64),
-            Some(0)
-        )
+    if number("v") != Some(2)
+        || number("aid") != Some(0)
         || field("net")? != "ws"
         || field("type")? != "none"
         || field("tls")? != "tls"
     {
-        bail!("VMess 链式导入仅支持本项目的 AEAD + WebSocket + TLS 分享链接");
+        bail!("VMess 链式导入仅支持 AEAD（aid 为 0）+ WebSocket + TLS 分享链接");
     }
     let user_id = field("id")?.to_owned();
     Uuid::parse_str(&user_id).context("VMess 用户 ID 必须是有效 UUID")?;
-    let port = value
-        .get("port")
-        .and_then(serde_json::Value::as_u64)
-        .or_else(|| {
-            value
-                .get("port")
-                .and_then(serde_json::Value::as_str)
-                .and_then(|text| text.parse::<u64>().ok())
-        })
+    let port = number("port")
         .filter(|port| (1..=65535).contains(port))
         .context("VMess 端口必须在 1..=65535 范围内")?;
     let host = field("add")?;
@@ -373,25 +377,33 @@ fn parse_vmess(input: &str) -> Result<ChainNode> {
         }
     ))
     .context("VMess 服务器地址无效")?;
-    let path = field("path")?;
+    let path = match optional("path")? {
+        "" => "/",
+        path => path,
+    };
     if !path.starts_with('/') || path.contains(['?', '#']) || path.chars().any(char::is_control) {
         bail!("VMess WebSocket 路径无效");
     }
-    let ws_host = field("host")?;
-    let sni = field("sni")?;
+    let ws_host = optional("host")?;
+    // 缺 sni 时依次用 WebSocket Host、服务器地址（IPv6 不带方括号）。
+    let sni = match (optional("sni")?, ws_host) {
+        ("", "") => fallback_sni(&url)?,
+        ("", ws_host) => ws_host.to_owned(),
+        (sni, _) => sni.to_owned(),
+    };
     if sni.is_empty() || sni.chars().any(char::is_control) || ws_host.chars().any(char::is_control)
     {
         bail!("VMess SNI 或 WebSocket Host 无效");
     }
-    let insecure = field("insecure")?;
-    let verify = match insecure {
-        "0" => true,
+    // 缺 insecure 时校验证书，这是更安全的默认。
+    let verify = match optional("insecure")? {
+        "" | "0" => true,
         "1" => false,
         _ => bail!("VMess insecure 必须为 0 或 1"),
     };
     let protocol = ShoesClientProtocol::Tls {
         verify,
-        sni_hostname: sni.to_owned(),
+        sni_hostname: sni,
         vision: false,
         protocol: Box::new(ShoesClientProtocol::Websocket {
             matching_path: Some(path.to_owned()),
