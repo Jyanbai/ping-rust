@@ -23,7 +23,7 @@ sudo prs add vless-xhttp-reality --port 443 --xhttp-path /my-path
 
 菜单、`add` 和 `generate` 新建 XHTTP 节点时，实际监听地址只要不是回环就使用下表的局部限制，包括通配地址（`0.0.0.0`、`[::]`）和私网地址。是否套用默认值不由分享链接地址决定。仅绑定回环（`127.0.0.0/8`、`::1` 或 IPv4 映射的回环）的节点不会套用；当前 XHTTP 生成器绑定 `0.0.0.0`，没有回环绑定选项。
 
-写入位置是每个节点的 `protocol.reality_targets.<SNI>.protocol.limits`，见[完整 YAML 示例](../../examples/vless-xhttp-reality.yaml)。只写入 shoes v0.3.7/v0.3.8 支持的这四项：
+写入位置是每个节点的 `protocol.reality_targets.<SNI>.protocol.limits`，见[完整 YAML 示例](../../examples/vless-xhttp-reality.yaml)。只写入 shoes v0.3.7、v0.3.8 与 v0.4.0 都支持的这四项：
 
 | 字段 | 默认值 | 含义 |
 | --- | ---: | --- |
