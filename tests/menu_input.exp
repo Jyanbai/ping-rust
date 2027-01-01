@@ -244,7 +244,8 @@ expect_or_fail {状态: [^\r\n]*(运行中|已停止)} "service status"
 expect_or_fail "协议: \[^\r\n\]*已安装 \\($profile_count个\\)" "node count"
 expect_or_fail "• \[^\r\n\]*VLESS-Reality-Vision \[^\r\n\]*- 端口: $port" "node protocol and port"
 expect_or_fail {12\) [^\r\n]*完全卸载} "full main menu"
-main_menu
+# 标题已被上面的检查读走，这里只等提示符。
+expect_or_fail {  请选择: } "main prompt"
 main_empty_stays
 send_choice abc
 expect_or_fail {✗ 无效选择\r?\n  请选择: } "exact invalid main number"
