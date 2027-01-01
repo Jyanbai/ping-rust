@@ -1204,7 +1204,12 @@ fn print_menu_profile_details(profile: &config::ManagedProfile) {
         .0
         .as_deref()
         .and_then(|uri| client::share_uri_pin(profile, uri));
-    view::print_details(profile, share, pin, cli::menu_qr);
+    // 客户端配置行用已保存的连接地址；没有保存时写占位文字（页面上方已提示手动填写）。
+    let server = view::address_field(profile)
+        .map(|(_, address)| address)
+        .unwrap_or_else(|| "<服务器地址>".to_owned());
+    let clients = client::menu_client_blocks(profile, &server);
+    view::print_details(profile, share, pin, &clients, cli::menu_qr);
 }
 
 fn share_uri_for_view(profile: &config::ManagedProfile) -> (Option<String>, Option<String>) {

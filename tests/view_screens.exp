@@ -24,6 +24,11 @@ proc show {label pattern} {
     regsub -all {\x1b\[[0-9;?]*[A-Za-z]} $screen {} screen
     regsub -all {(UUID|公钥|密码|PSK|Encryption|用户名|ShadowTLS 密码): [^\r\n]+} $screen {\1: <已隐藏>} screen
     regsub -all {(^|[ \t])(?!https://github\.com/)[a-z0-9+]+://[^\r\n]+} $screen {\1<分享链接已隐藏>} screen
+    # 客户端配置行（Surge / Loon / Clash）里的凭据。
+    regsub -all {[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}} $screen {<UUID>} screen
+    regsub -all {"[^"\r\n]*"} $screen {"<已隐藏>"} screen
+    regsub -all {(password|psk|public-key|short-id|shadow-tls-password|uuid|username)(=|: )[^,&\r\n]+} $screen {\1\2<已隐藏>} screen
+    regsub -all {(= socks5, [^,\r\n]+, [0-9]+), [^,\r\n]+, [^,\r\n]+} $screen {\1, <已隐藏>, <已隐藏>} screen
     regsub -all {[0-9]{1,3}(\.[0-9]{1,3}){3}} $screen {<IPv4>} screen
     puts "\n===== $label ====="
     puts [string map {"\r" ""} $screen]

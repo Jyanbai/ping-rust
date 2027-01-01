@@ -8,6 +8,7 @@ use anyhow::Result;
 use colored::Colorize;
 
 use super::{input, ui};
+use crate::client::ClientBlock;
 use crate::config::{AnyTlsSecurity, Credentials, ManagedProfile, TlsSecurity};
 
 /// 原版 `get_protocol_name` 的名称；ping-rust 独有的协议（VLESS-ENC、Trojan-REALITY、VLESS-Sudoku）
@@ -300,7 +301,7 @@ pub(super) fn details(profile: &ManagedProfile) -> Details {
             field("公钥", public_key.clone());
             field("SNI", format!("{server_name}  ShortID: {short_id}"));
             field("Path", xhttp.path.clone());
-            notes.push("注: 请使用分享链接导入支持 XHTTP 的客户端（如 v2rayN、Xray）");
+            notes.push("注: Loon/Surge 暂不支持 XHTTP 传输，请使用分享链接导入支持 XHTTP 的客户端（如 v2rayN、Xray）");
         }
         Credentials::VlessSudoku {
             user_id, sudoku, ..
@@ -453,12 +454,13 @@ pub(super) fn details(profile: &ManagedProfile) -> Details {
     }
 }
 
-/// 画配置详情页：线、标题、线、字段、说明、线、分享链接和二维码、线。
+/// 画配置详情页：线、标题、线、字段、说明、客户端配置段、线、分享链接和二维码、线。
 /// `share` 是 (分享链接, 不能生成链接的原因)；`qr` 把链接画成二维码，窄屏时返回说明。
 pub(super) fn print_details(
     profile: &ManagedProfile,
     share: (Option<String>, Option<String>),
     pin: Option<&str>,
+    clients: &[ClientBlock],
     qr: impl FnOnce(&str) -> std::result::Result<String, String>,
 ) {
     let details = details(profile);
@@ -475,6 +477,19 @@ pub(super) fn print_details(
         println!();
         for note in &details.notes {
             ui::note(note);
+        }
+    }
+    // 原版的“Surge 配置:”“Loon 配置:”“Clash Meta 配置:”，每段前空一行。
+    for block in clients {
+        println!();
+        match block {
+            ClientBlock::Config { title, lines } => {
+                println!("  {}", format!("{title}:").yellow());
+                for line in lines {
+                    println!("  {}", line.cyan());
+                }
+            }
+            ClientBlock::Note(note) => ui::note(note),
         }
     }
     ui::line();
