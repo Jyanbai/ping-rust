@@ -29,7 +29,8 @@ const LAST_RELEASE_WITHOUT_ACME: Version = Version::new(0, 3, 7);
 /// v0.3.7 及更早的 Release 不认识 `chain_proxy_extended`（有 Hysteria2 链式节点时整份链式状态存在这里）：
 /// 链式代理停用时，旧版增删普通节点会丢掉全部链式代理配置；启用时，旧版拒绝所有修改。
 const LAST_RELEASE_WITHOUT_CHAIN_EXTENDED: Version = Version::new(0, 3, 7);
-/// v0.3.8 认识 `chain_proxy_extended` 和 Hysteria2，但不认识 TUIC、AnyTLS、WireGuard 链式节点：读 state 会直接失败。
+/// v0.3.8 认识 `chain_proxy_extended` 和 Hysteria2，但不认识 TUIC、AnyTLS、WireGuard 链式节点：读 state 会直接失败；
+/// 也不认识 TLS 出口的证书固定（`server_fingerprints`）：读到会悄悄丢掉，之后写出的配置完全不校验证书。
 const LAST_RELEASE_WITHOUT_TUIC_ANYTLS_CHAIN: Version = Version::new(0, 3, 8);
 
 #[derive(Debug)]
@@ -182,7 +183,8 @@ fn check_acme_downgrade(
     )
 }
 
-/// 有 Hysteria2 链式节点时，拒绝换到读不懂 `chain_proxy_extended` 的版本，除非用户明确允许。
+/// 有 Hysteria2 等链式节点时，拒绝换到读不懂 `chain_proxy_extended`、读不懂这些节点或会丢掉证书固定的版本，
+/// 除非用户明确允许。
 /// 只有目标版本确实读不懂时才读取受管状态。
 fn check_chain_extended_downgrade(
     target: &Version,
@@ -196,19 +198,42 @@ fn check_chain_extended_downgrade(
         "无法确认是否有旧版不认识的链式节点；请用 sudo 运行，或确认后加 --allow-downgrade",
     )?;
     let without_extended = *target <= LAST_RELEASE_WITHOUT_CHAIN_EXTENDED;
-    let blocked: Vec<String> = nodes
+    let blocked: Vec<_> = nodes
         .iter()
-        .filter(|node| without_extended || node.unknown_to_v0_3_8)
-        .map(|node| format!("{} {}", node.protocol, node.name))
+        .filter(|node| without_extended || node.unknown_to_v0_3_8 || node.certificate_pin)
         .collect();
     if blocked.is_empty() {
         return Ok(());
     }
     let consequence = if without_extended {
-        "链式代理停用时，旧版增删普通节点会丢掉全部链式代理配置（所有链式节点、Pool、Chain 和路由规则）；链式代理启用时，旧版拒绝所有修改"
+        "链式代理停用时，旧版增删普通节点会丢掉全部链式代理配置（所有链式节点、Pool、Chain 和路由规则）；链式代理启用时，旧版拒绝所有修改".to_owned()
     } else {
-        "旧版读不出整份管理状态，所有要读状态的命令都会报错，升级回来才能继续管理"
+        let mut consequences = Vec::new();
+        if blocked.iter().any(|node| node.unknown_to_v0_3_8) {
+            consequences
+                .push("旧版读不出整份管理状态，所有要读状态的命令都会报错，升级回来才能继续管理");
+        }
+        if blocked
+            .iter()
+            .any(|node| node.certificate_pin && !node.unknown_to_v0_3_8)
+        {
+            consequences.push(
+                "旧版会悄悄丢掉带证书固定的节点的指纹，之后写出的配置完全不校验这些节点的服务器证书",
+            );
+        }
+        consequences.join("；")
     };
+    let blocked: Vec<String> = blocked
+        .iter()
+        .map(|node| {
+            let pin = if node.certificate_pin {
+                "（证书固定）"
+            } else {
+                ""
+            };
+            format!("{} {}{pin}", node.protocol, node.name)
+        })
+        .collect();
     bail!(
         "有 {} 个 ping-rust v{target} 不认识的链式节点（{}）。{consequence}。请先删除这些节点；确认要降级，加 --allow-downgrade",
         blocked.len(),
@@ -504,6 +529,18 @@ mod tests {
             name: name.to_owned(),
             protocol,
             unknown_to_v0_3_8,
+            certificate_pin: false,
+        }
+    }
+
+    fn pinned_chain_node(
+        name: &str,
+        protocol: &'static str,
+        unknown_to_v0_3_8: bool,
+    ) -> crate::config::ChainNodeUnknownToOldReleases {
+        crate::config::ChainNodeUnknownToOldReleases {
+            certificate_pin: true,
+            ..chain_node(name, protocol, unknown_to_v0_3_8)
         }
     }
 
@@ -566,6 +603,71 @@ mod tests {
         assert!(error.contains("Hysteria2 edge-hy2"), "{error}");
         assert!(error.contains("丢掉全部链式代理配置"), "{error}");
         check_chain_extended_downgrade(&Version::new(0, 3, 8), true, unreachable_nodes).unwrap();
+    }
+
+    fn pinned() -> Result<Vec<crate::config::ChainNodeUnknownToOldReleases>> {
+        Ok(vec![
+            chain_node("edge-hy2", "Hysteria2", false),
+            pinned_chain_node("edge-vless", "VLESS-TLS", false),
+            pinned_chain_node("edge-trojan", "Trojan-WS-TLS", false),
+        ])
+    }
+
+    #[test]
+    fn refuses_downgrade_to_v0_3_8_that_would_drop_certificate_pins() {
+        for target in [Version::new(0, 3, 8), Version::parse("0.3.8-rc.1").unwrap()] {
+            let error = check_chain_extended_downgrade(&target, false, pinned)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("有 2 个"), "{error}");
+            assert!(
+                error.contains("VLESS-TLS edge-vless（证书固定）"),
+                "{error}"
+            );
+            assert!(
+                error.contains("Trojan-WS-TLS edge-trojan（证书固定）"),
+                "{error}"
+            );
+            assert!(!error.contains("edge-hy2"), "{error}");
+            assert!(error.contains("悄悄丢掉"), "{error}");
+            assert!(error.contains("完全不校验"), "{error}");
+            assert!(!error.contains("读不出整份管理状态"), "{error}");
+            assert!(error.contains("--allow-downgrade"), "{error}");
+        }
+        // v0.3.7 及更早：连扩展字段都不认识，Hysteria2 也一起列出。
+        let error = check_chain_extended_downgrade(&Version::new(0, 3, 7), false, pinned)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("有 3 个"), "{error}");
+        assert!(error.contains("丢掉全部链式代理配置"), "{error}");
+        // 读得懂证书固定的版本和明确放行都不拦。
+        check_chain_extended_downgrade(&Version::new(0, 3, 9), false, unreachable_nodes).unwrap();
+        check_chain_extended_downgrade(&Version::new(0, 3, 8), true, unreachable_nodes).unwrap();
+    }
+
+    #[test]
+    fn pinned_anytls_and_plain_pins_list_both_v0_3_8_consequences() {
+        let error = check_chain_extended_downgrade(&Version::new(0, 3, 8), false, || {
+            Ok(vec![
+                pinned_chain_node("edge-anytls", "AnyTLS", true),
+                pinned_chain_node("edge-vless", "VLESS-TLS", false),
+            ])
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("有 2 个"), "{error}");
+        assert!(error.contains("AnyTLS edge-anytls（证书固定）"), "{error}");
+        assert!(error.contains("读不出整份管理状态"), "{error}");
+        assert!(error.contains("悄悄丢掉"), "{error}");
+
+        // 只有带证书固定的 AnyTLS：旧版先读不出状态，不再提丢指纹。
+        let error = check_chain_extended_downgrade(&Version::new(0, 3, 8), false, || {
+            Ok(vec![pinned_chain_node("edge-anytls", "AnyTLS", true)])
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("读不出整份管理状态"), "{error}");
+        assert!(!error.contains("悄悄丢掉"), "{error}");
     }
 
     #[test]

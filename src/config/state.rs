@@ -212,6 +212,45 @@ mod tests {
     }
 
     #[test]
+    fn certificate_pinned_tls_nodes_move_the_whole_chain_state_out_of_v0_2_1_reach() {
+        // v0.2.1 到 v0.3.8 的 TLS 节点不拒绝未知字段：放在 chain_proxy 里会丢掉指纹、变成不校验证书。
+        let pin = "ab".repeat(32);
+        let user = Uuid::new_v4();
+        let pinned = format!(
+            "vless://{user}@203.0.113.10:443?security=tls&sni=edge.example.com&pcs={pin}#pinned"
+        );
+        let state = state_with(&[pinned.as_str(), "socks5://203.0.113.11:1080#socks"]);
+        let json = serde_json::to_value(&state).unwrap();
+        assert_eq!(
+            json["chain_proxy"],
+            serde_json::to_value(ChainProxyState::default()).unwrap()
+        );
+        let protocol = &json["chain_proxy_extended"]["nodes"][0]["client"]["protocol"];
+        assert_eq!(protocol["type"], "tls", "{json}");
+        assert_eq!(protocol["verify"], false, "{json}");
+        assert_eq!(
+            protocol["server_fingerprints"],
+            serde_json::json!([vec!["ab"; 32].join(":")]),
+            "{json}"
+        );
+        let reloaded = parse_state(&serde_json::to_vec(&state).unwrap()).unwrap();
+        assert_eq!(reloaded.chain_proxy, state.chain_proxy);
+
+        // 不带证书固定的 TLS 节点仍写在旧字段，写法不变（没有 server_fingerprints）。
+        let plain =
+            format!("vless://{user}@203.0.113.10:443?security=tls&sni=edge.example.com#plain");
+        let plain = state_with(&[plain.as_str()]);
+        let json = serde_json::to_value(&plain).unwrap();
+        assert!(json.get("chain_proxy_extended").is_none(), "{json}");
+        assert!(
+            json["chain_proxy"]["nodes"][0]["client"]["protocol"]
+                .get("server_fingerprints")
+                .is_none(),
+            "{json}"
+        );
+    }
+
+    #[test]
     fn rejects_state_with_both_chain_layouts() {
         let legacy = state_with(&["socks5://203.0.113.11:1080#socks"]);
         let extended = state_with(&["hysteria2://secret@203.0.113.10:8443#hy2"]);
