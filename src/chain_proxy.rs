@@ -2580,14 +2580,13 @@ mod tests {
             (
                 "Trojan",
                 "pcs",
-                format!(
-                    "trojan://secret@203.0.113.10:443?security=tls&sni=203.0.113.10&PIN#trojan"
-                ),
+                "trojan://secret@203.0.113.10:443?security=tls&sni=203.0.113.10&PIN#trojan"
+                    .to_owned(),
             ),
             (
                 "AnyTLS",
                 "hpkp",
-                format!("anytls://secret@203.0.113.10:443?sni=203.0.113.10&PIN#anytls"),
+                "anytls://secret@203.0.113.10:443?sni=203.0.113.10&PIN#anytls".to_owned(),
             ),
         ];
         let bad_values = [
