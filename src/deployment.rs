@@ -232,6 +232,10 @@ pub async fn update_and_activate(id: Uuid, change: ProfileChange) -> Result<Gene
     );
     if strategy == ApplyStrategy::NoServiceAction {
         result.finish_update();
+        if observable_port_change {
+            // shoes 没在运行时也要按新端口写回用户规则；配置锁仍由 result 持有。
+            crate::users::refresh_after_node_change_with_lock_held();
+        }
         return Ok(result);
     }
     let activation = if strategy == ApplyStrategy::HotReload {

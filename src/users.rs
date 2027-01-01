@@ -28,6 +28,7 @@ use time::Date;
 use uuid::Uuid;
 
 use crate::{
+    chain_proxy::ChainProxyState,
     config::{self, ManagedProfile, ManagedState, Protocol},
     utils,
 };
@@ -44,6 +45,132 @@ pub(crate) const IP_LIMIT_NOTE: &str =
 
 fn users_path() -> PathBuf {
     PathBuf::from(store::USERS_FILE)
+}
+
+/// 配置目录里用户数据保存的单用户路由（不含使用全局规则的用户）。
+/// 生成 shoes 配置时这些节点用自己的路由，不套用全局分流规则。
+pub(crate) fn profile_routes(directory: &Path) -> Result<BTreeMap<Uuid, config::ProfileRoute>> {
+    let Some(file) = store::load(&directory.join(store::USERS_FILE_NAME))? else {
+        return Ok(BTreeMap::new());
+    };
+    Ok(file
+        .users
+        .iter()
+        .filter_map(|(id, user)| user.route.to_profile_route().map(|route| (*id, route)))
+        .collect())
+}
+
+/// 配置目录里用户数据允许的单用户路由：当前路由，以及正在改路由时记下的原路由。
+/// 一致性检查只放过规则正好等于其中之一的节点；路由为全局规则的节点照常严格比对。
+pub(crate) fn allowed_routes(
+    directory: &Path,
+) -> Result<BTreeMap<Uuid, Vec<config::ProfileRoute>>> {
+    let Some(file) = store::load(&directory.join(store::USERS_FILE_NAME))? else {
+        return Ok(BTreeMap::new());
+    };
+    Ok(file
+        .users
+        .iter()
+        .filter_map(|(id, user)| {
+            let routes: Vec<_> = std::iter::once(&user.route)
+                .chain(user.route_previous.as_ref())
+                .filter_map(UserRoute::to_profile_route)
+                .collect();
+            (!routes.is_empty()).then_some((*id, routes))
+        })
+        .collect())
+}
+
+/// 配置目录里设了单用户路由或正在改路由的节点：同步时核对这些节点的规则。
+pub(crate) fn route_nodes(directory: &Path) -> Result<BTreeSet<Uuid>> {
+    Ok(store::load(&directory.join(store::USERS_FILE_NAME))?
+        .map(|file| {
+            file.users
+                .into_iter()
+                .filter(|(_, user)| !user.route.is_global() || user.route_previous.is_some())
+                .map(|(id, _)| id)
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+/// 解析路由：global、direct、node:名称、chain:名称、pool:名称（名称也可以写 UUID）。
+pub(crate) fn parse_route(text: &str, chain: &ChainProxyState) -> Result<UserRoute> {
+    let text = text.trim();
+    match text {
+        "global" => return Ok(UserRoute::Global),
+        "direct" => return Ok(UserRoute::Direct),
+        _ => {}
+    }
+    let (kind, name) = text
+        .split_once(':')
+        .context("路由写法：global、direct、node:名称、chain:名称或 pool:名称")?;
+    let pick = |items: Vec<(Uuid, &str)>, label: &str| -> Result<Uuid> {
+        items
+            .iter()
+            .find(|(id, item)| *item == name || id.to_string() == name)
+            .map(|(id, _)| *id)
+            .with_context(|| format!("未找到{label} {name}"))
+    };
+    Ok(match kind {
+        "node" => UserRoute::Node {
+            id: pick(
+                chain
+                    .nodes
+                    .iter()
+                    .map(|n| (n.id, n.name.as_str()))
+                    .collect(),
+                "链式代理节点",
+            )?,
+        },
+        "chain" => UserRoute::Chain {
+            id: pick(
+                chain
+                    .chains
+                    .iter()
+                    .map(|c| (c.id, c.name.as_str()))
+                    .collect(),
+                "Chain",
+            )?,
+        },
+        "pool" => UserRoute::Pool {
+            id: pick(
+                chain
+                    .pools
+                    .iter()
+                    .map(|p| (p.id, p.name.as_str()))
+                    .collect(),
+                "负载均衡组",
+            )?,
+        },
+        _ => bail!("路由写法：global、direct、node:名称、chain:名称或 pool:名称"),
+    })
+}
+
+/// 路由的显示文字。
+pub(crate) fn route_label(route: &UserRoute, chain: &ChainProxyState) -> String {
+    fn named<'a>(items: impl IntoIterator<Item = (Uuid, &'a str)>, id: &Uuid) -> String {
+        items
+            .into_iter()
+            .find(|(item, _)| item == id)
+            .map_or_else(|| "（已不存在）".to_owned(), |(_, name)| name.to_owned())
+    }
+    match route {
+        UserRoute::Global => "全局规则".to_owned(),
+        UserRoute::Direct => "直连".to_owned(),
+        UserRoute::Node { id } => format!(
+            "链式节点 {}",
+            named(chain.nodes.iter().map(|n| (n.id, n.name.as_str())), id)
+        ),
+        UserRoute::Chain { id } => format!(
+            "Chain {}",
+            named(chain.chains.iter().map(|c| (c.id, c.name.as_str())), id)
+        ),
+        UserRoute::Pool { id } => format!(
+            "负载均衡组 {}",
+            named(chain.pools.iter().map(|p| (p.id, p.name.as_str())), id)
+        ),
+    }
 }
 
 // ---- 纯逻辑：记录整理、到期、配额、按月重置 ----
@@ -183,6 +310,12 @@ struct Session {
 impl Session {
     /// 调用方必须已持有配置锁。
     fn open(create: bool) -> Result<Option<Self>> {
+        Self::open_with(create, true)
+    }
+
+    /// `attribute` 为 false 时只清零计数器，不把读到的流量记到用户头上（恢复备份时用：
+    /// 这些流量属于恢复前的用户数据，不属于恢复出来的用户）。
+    fn open_with(create: bool, attribute: bool) -> Result<Option<Self>> {
         let path = users_path();
         let (mut file, first_use) = match store::load(&path)? {
             Some(file) => (file, false),
@@ -217,7 +350,7 @@ impl Session {
             .filter(|name| traffic_objects.counters.contains_key(name))
             .collect();
         let deltas = nft::reset_counters(&binary, &names)?;
-        for (key, id) in &keys {
+        for (key, id) in keys.iter().filter(|_| attribute) {
             let (upload, download) = nft::counter_bytes(&deltas, key);
             if let Some(user) = file.users.get_mut(id) {
                 user.upload_bytes = user.upload_bytes.saturating_add(upload);
@@ -435,6 +568,7 @@ pub(crate) async fn add_user(request: AddUserRequest) -> Result<AddedUser> {
         id,
         name: profile_name_for(&session.state, protocol, &request.name, id),
         port,
+        route: request.route.to_profile_route(),
     };
     config::preflight_clone(&session.state, &clone)?;
     session.file.users.insert(
@@ -478,6 +612,119 @@ fn remove_pending(id: Uuid) -> Result<()> {
             file.users.remove(&id);
             store::save(&users_path(), &file)?;
         }
+    }
+    Ok(())
+}
+
+/// 设置单用户路由并立刻写进 shoes 配置；优先于全局分流规则。
+/// 先在用户数据里保存新路由并记下原路由，再改配置，改完清掉原路由；改配置失败时改回原路由。
+/// 中途中断时配置里还是原路由，一致性检查照样放行，`users sync`（含定时同步）会按用户数据重写。
+pub(crate) async fn set_route(id: Uuid, route: UserRoute) -> Result<()> {
+    utils::require_linux_root()?;
+    let previous = {
+        let _lock = lock()?;
+        let mut file = store::load(&users_path())?.context("还没有添加过用户")?;
+        let user = file
+            .users
+            .get_mut(&id)
+            .with_context(|| format!("未找到用户节点 {id}"))?;
+        let previous = std::mem::replace(&mut user.route, route.clone());
+        user.route_previous = (previous != route).then(|| previous.clone());
+        store::save(&users_path(), &file)?;
+        previous
+    };
+    let change = config::ProfileChange::Route(route.to_profile_route());
+    // 成功时配置锁由返回的结果持有，在它释放之前写完用户数据；失败时锁已释放，重新加锁。
+    let (saved, outcome) = match crate::deployment::update_and_activate(id, change).await {
+        Ok(result) => {
+            let saved = save_route(id, route);
+            drop(result);
+            (saved, Ok(()))
+        }
+        Err(error) => {
+            let _lock = lock()?;
+            (save_route(id, previous), Err(error))
+        }
+    };
+    if let Err(save) = saved {
+        eprintln!("警告：更新用户数据里的路由失败：{save:#}；可运行 sudo prs users sync 重试");
+    }
+    outcome
+}
+
+fn save_route(id: Uuid, route: UserRoute) -> Result<()> {
+    let mut file = store::load(&users_path())?.context("用户数据文件不见了")?;
+    let user = file.users.get_mut(&id).context("用户记录不见了")?;
+    user.route = route;
+    user.route_previous = None;
+    user.route_repair_failures = 0;
+    store::save(&users_path(), &file)
+}
+
+/// 自动同步连续重写路由失败这么多次后不再重写，避免每个间隔都重启 shoes。
+const ROUTE_REPAIR_ATTEMPTS: u8 = 3;
+
+/// 配置里的单用户路由和用户数据不一致时（改路由中途中断等）按用户数据重写，
+/// 全部一致后清掉记下的原路由。不持有配置锁时调用。`automatic` 为 true（定时同步）时
+/// 跳过已经连续失败 `ROUTE_REPAIR_ATTEMPTS` 次的节点；手动同步总是重试。
+pub(crate) async fn repair_routes(automatic: bool) -> Result<()> {
+    let directory = Path::new(utils::CONFIG_DIR);
+    if !directory.join(store::USERS_FILE_NAME).exists() {
+        return Ok(());
+    }
+    let mismatched = {
+        let _lock = lock()?;
+        let file = store::load(&users_path())?.unwrap_or_default();
+        config::route_mismatches(directory)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| {
+                !automatic
+                    || file
+                        .users
+                        .get(id)
+                        .is_none_or(|user| user.route_repair_failures < ROUTE_REPAIR_ATTEMPTS)
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut failed = Vec::new();
+    for id in mismatched {
+        // 提交时在配置锁内按当时的用户数据重写，不会把期间刚改过的路由写回旧值。
+        let outcome =
+            crate::deployment::update_and_activate(id, config::ProfileChange::RouteFromUsers)
+                .await
+                .map(drop);
+        let _lock = lock()?;
+        let Some(mut file) = store::load(&users_path())? else {
+            break;
+        };
+        if let Some(user) = file.users.get_mut(&id) {
+            match &outcome {
+                Ok(()) => user.route_repair_failures = 0,
+                Err(_) => user.route_repair_failures = user.route_repair_failures.saturating_add(1),
+            }
+        }
+        store::save(&users_path(), &file)?;
+        if let Err(error) = outcome {
+            failed.push(format!("节点 {id}：{error:#}"));
+        }
+    }
+    let _lock = lock()?;
+    if let Some(mut file) = store::load(&users_path())? {
+        if file
+            .users
+            .values()
+            .any(|user| user.route_previous.is_some())
+            && config::route_mismatches(directory)?.is_empty()
+        {
+            for user in file.users.values_mut() {
+                user.route_previous = None;
+            }
+            store::save(&users_path(), &file)?;
+        }
+    }
+    if !failed.is_empty() {
+        bail!("按用户数据重写路由失败：{}", failed.join("；"));
     }
     Ok(())
 }
@@ -666,7 +913,7 @@ pub(crate) fn resync_after_restore() {
 }
 
 fn rebuild_after_restore() -> Result<()> {
-    let Some(mut session) = Session::open(false)? else {
+    let Some(mut session) = Session::open_with(false, false)? else {
         return Ok(());
     };
     // 备份里的指纹描述的是备份时的规则，和内核里现在的规则无关：两张表都按恢复的数据重建。
@@ -807,6 +1054,9 @@ pub(crate) struct UserView {
     pub ip_limit: Option<u32>,
     pub online_ips: Vec<String>,
     pub route: UserRoute,
+    pub route_label: String,
+    /// 定时同步按用户数据重写这个节点的路由连续失败的次数。
+    pub route_repair_failures: u8,
 }
 
 #[derive(Debug, Serialize)]
@@ -823,7 +1073,7 @@ pub(crate) struct Overview {
     pub timer_installed: bool,
     pub timer_active: bool,
     pub nftables: bool,
-    /// 单用户路由这一版只保存，生成 shoes 配置时还不生效。
+    /// 单用户路由已写进 shoes 配置（旧版本为 false，只保存不生效）。
     pub routes_applied: bool,
 }
 
@@ -889,6 +1139,8 @@ pub(crate) fn overview() -> Result<Overview> {
             ip_limit: user.ip_limit,
             online_ips: nft::online_addresses(&online, &key),
             route: user.route.clone(),
+            route_label: route_label(&user.route, &state.chain_proxy),
+            route_repair_failures: user.route_repair_failures,
         };
         let protocol = profile.protocol();
         match groups
@@ -921,7 +1173,7 @@ pub(crate) fn overview() -> Result<Overview> {
         timer_installed: timer::installed(),
         timer_active: timer::timer_active(),
         nftables: binary.is_some(),
-        routes_applied: false,
+        routes_applied: true,
     })
 }
 
@@ -991,9 +1243,12 @@ pub enum Command {
         /// 到期：天数（如 30）或日期（如 2026-03-01）
         #[arg(long)]
         expire: Option<String>,
-        /// 最多几个 IP 同时使用
+        /// IPv4 和 IPv6 /64 各最多 N 个同时使用（按 IP 计，不是设备数；空闲 2 分钟释放）
         #[arg(long)]
         ip_limit: Option<u32>,
+        /// 路由：global（默认）、direct、node:名称、chain:名称、pool:名称
+        #[arg(long)]
+        route: Option<String>,
         /// 指定端口；默认在 20000-20999 自动选择
         #[arg(long)]
         port: Option<u16>,
@@ -1025,8 +1280,10 @@ pub enum Command {
     Disable { node: String },
     /// 设置到期：天数、日期（YYYY-MM-DD），0 表示永不过期
     Expire { node: String, value: String },
-    /// 设置同时使用的 IP 数上限，0 表示不限（按 IP 计，不是设备数）
+    /// 设置 IP 数上限：IPv4 和 IPv6 /64 各最多 N 个，0 表示不限（按 IP 计，不是设备数）
     IpLimit { node: String, limit: u32 },
+    /// 设置用户路由：global、direct、node:名称、chain:名称、pool:名称
+    Route { node: String, route: String },
     /// 流量统计设置
     Settings {
         /// 启用或停用自动同步
@@ -1089,7 +1346,7 @@ fn print_overview(overview: &Overview) {
                 .map_or_else(|| "不限".to_owned(), |limit| limit.to_string());
             let ips = format!("IPv4 {ipv4}/{limit}，IPv6 /64 {ipv6}/{limit}");
             println!(
-                "  {} 端口 {} 已用 {} / {} 状态 {} 到期 {} IP {} [{}]",
+                "  {} 端口 {} 已用 {} / {} 状态 {} 到期 {} IP {} 路由 {} [{}]",
                 user.name,
                 user.port,
                 format_bytes(user.used_bytes),
@@ -1097,8 +1354,20 @@ fn print_overview(overview: &Overview) {
                 status,
                 expire,
                 ips,
+                user.route_label,
                 user.id
             );
+            if user.route_repair_failures > 0 {
+                println!(
+                    "    路由没有写进 shoes 配置：自动重写已失败 {} 次{}",
+                    user.route_repair_failures,
+                    if user.route_repair_failures >= ROUTE_REPAIR_ATTEMPTS {
+                        "，定时同步不再重试；修好后运行 sudo prs users sync 或重新设置路由"
+                    } else {
+                        ""
+                    }
+                );
+            }
         }
     }
     let settings = &overview.settings;
@@ -1150,9 +1419,14 @@ pub async fn run(command: Command) -> Result<()> {
             quota_gb,
             expire,
             ip_limit,
+            route,
             port,
             allow_insecure,
         } => {
+            let route = match route.as_deref() {
+                None => UserRoute::Global,
+                Some(text) => parse_route(text, &config::load_state()?.chain_proxy)?,
+            };
             let today = store::beijing_now().date();
             let expire_date = match expire.as_deref() {
                 None => None,
@@ -1164,7 +1438,7 @@ pub async fn run(command: Command) -> Result<()> {
                 quota_gb,
                 expire_date,
                 ip_limit: ip_limit.filter(|limit| *limit > 0),
-                route: UserRoute::Global,
+                route,
                 port,
             })
             .await?;
@@ -1247,6 +1521,14 @@ pub async fn run(command: Command) -> Result<()> {
             println!("{IP_LIMIT_NOTE}");
             Ok(())
         }
+        Command::Route { node, route } => {
+            let state = config::load_state()?;
+            let route = parse_route(&route, &state.chain_proxy)?;
+            let label = route_label(&route, &state.chain_proxy);
+            set_route(resolve(&node)?, route).await?;
+            println!("路由已改为：{label}");
+            Ok(())
+        }
         Command::Settings {
             auto_sync,
             interval,
@@ -1279,7 +1561,8 @@ pub async fn run(command: Command) -> Result<()> {
             );
             Ok(())
         }
-        Command::Sync | Command::Restore => {
+        command @ (Command::Sync | Command::Restore) => {
+            let repair = matches!(command, Command::Sync);
             match sync()? {
                 None => println!("还没有使用用户管理"),
                 Some(report) => {
@@ -1287,6 +1570,14 @@ pub async fn run(command: Command) -> Result<()> {
                     for (name, reason) in report.disabled {
                         println!("  {name}：{}", reason.label());
                     }
+                }
+            }
+            // 开机恢复在 shoes 启动前运行，只写 nftables；路由的纠正留给同步。
+            if repair {
+                // systemd 启动的服务带 INVOCATION_ID：那是定时同步，手动运行时总是重试。
+                let automatic = std::env::var_os("INVOCATION_ID").is_some();
+                if let Err(error) = repair_routes(automatic).await {
+                    eprintln!("警告：{error:#}；运行 sudo prs users list 查看，修好后运行 sudo prs users sync 或重新设置路由");
                 }
             }
             Ok(())

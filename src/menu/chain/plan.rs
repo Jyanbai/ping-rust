@@ -4,7 +4,7 @@
 //! 规则用某个节点 = 自动维护的单跳 Chain；负载均衡组 = Pool（用到时再配一条单跳 Chain）；所有流量 = 默认路由。
 //! 这里只计算要提交的修改和要显示的文字，不读写磁盘、不读终端，便于单元测试。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use uuid::Uuid;
 
@@ -13,6 +13,7 @@ use crate::chain_proxy::{
     ChainProxyChange, ChainProxyState, RouteTarget, RoutingRule, RuleRank,
     CUSTOM_RULE_PREFIX as CUSTOM_PREFIX,
 };
+use crate::config::ProfileRoute;
 
 /// 预设规则的名称前缀；旧菜单也用这个名字，覆盖同类规则时按它查找。
 const PRESET_PREFIX: &str = "预设：";
@@ -538,6 +539,8 @@ pub(super) struct Removal {
     pub(super) notes: Vec<String>,
     /// 删除后没有匹配其他规则的流量走哪里。
     pub(super) fallback: String,
+    /// 会被删除的节点、负载均衡组和链路（用来检查单用户路由是否还用着它们）。
+    pub(super) removed: HashSet<Uuid>,
 }
 
 pub(super) fn removal(
@@ -622,6 +625,12 @@ pub(super) fn removal(
             Some(target) => {
                 rules_left += 1;
                 if target != rule.target {
+                    notes.push(format!(
+                        "分流 {} 的出口从 {} 改为 {}",
+                        rule_title(rule, 30),
+                        exit_label(state, &rule.target),
+                        exit_label(state, &target)
+                    ));
                     rule_changes.push(ChainProxyChange::UpdateRule(RoutingRule {
                         target,
                         ..rule.clone()
@@ -639,7 +648,16 @@ pub(super) fn removal(
         }
     }
     let default = match reduce(&state.default_route) {
-        Some(target) => target,
+        Some(target) => {
+            if target != state.default_route {
+                notes.push(format!(
+                    "所有流量的出口从 {} 改为 {}",
+                    exit_label(state, &state.default_route),
+                    exit_label(state, &target)
+                ));
+            }
+            target
+        }
         None => {
             removed_routes.push(format!(
                 "所有流量 → {}",
@@ -681,12 +699,63 @@ pub(super) fn removal(
     // 删除旧版“当前出口”节点时 Delete 会顺带停用；这里按剩下的分流重新决定是否启用。
     let enabled = state.enabled && (rules_left > 0 || default != RouteTarget::Direct);
     changes.push(ChainProxyChange::SetEnabled(enabled));
+    let removed = nodes
+        .iter()
+        .chain(removed_pools.iter())
+        .chain(removed_chains.iter())
+        .copied()
+        .collect();
     Removal {
         changes,
         removed_routes,
         notes,
         fallback: exit_label(state, &default),
+        removed,
     }
+}
+
+/// 单用户路由里还用着这次要删除的节点、负载均衡组或链路的用户节点（profile id）。
+/// 这些路由会让提交失败，所以要在确认前拦下。
+pub(super) fn blocked_user_routes(
+    removal: &Removal,
+    routes: &BTreeMap<Uuid, ProfileRoute>,
+) -> Vec<Uuid> {
+    routes
+        .iter()
+        .filter(|(_, route)| match route {
+            ProfileRoute::Direct => false,
+            ProfileRoute::Node(id) | ProfileRoute::Chain(id) | ProfileRoute::Pool(id) => {
+                removal.removed.contains(id)
+            }
+        })
+        .map(|(profile, _)| *profile)
+        .collect()
+}
+
+/// 单用户路由是否直接或经过链路、负载均衡组用着这个节点（覆盖它会改 shoes 配置）。
+pub(super) fn node_used_by_user_routes(
+    state: &ChainProxyState,
+    node: Uuid,
+    routes: &BTreeMap<Uuid, ProfileRoute>,
+) -> bool {
+    let in_pool = |pool: Uuid| {
+        state
+            .pools
+            .iter()
+            .any(|item| item.id == pool && item.members.contains(&node))
+    };
+    routes.values().any(|route| match route {
+        ProfileRoute::Direct => false,
+        ProfileRoute::Node(id) => *id == node,
+        ProfileRoute::Pool(id) => in_pool(*id),
+        ProfileRoute::Chain(id) => state.chains.iter().any(|chain| {
+            chain.id == *id
+                && chain.hops.iter().any(|hop| match hop {
+                    ChainHop::Node(hop) => *hop == node,
+                    ChainHop::Pool(pool) => in_pool(*pool),
+                })
+        }),
+    })
 }
 
 /// 添加节点：同名节点（不区分 ASCII 大小写）用新链接覆盖，保留原 ID，引用它的规则和组不变。
@@ -971,10 +1040,86 @@ mod tests {
         assert!(!empty.enabled);
         assert!(empty.nodes.is_empty() && empty.chains.is_empty() && empty.pools.is_empty());
 
-        // 没被使用的节点直接删除，不需要确认。
+        // 没有分流被删除，但组少一个成员：这条影响也要在确认前列出来。
         let plan = removal(&state, &[us], &[], &[]);
         assert!(plan.removed_routes.is_empty());
         assert_eq!(plan.notes, ["负载均衡组 轮询组 移除该节点，剩 1 个节点"]);
+    }
+
+    #[test]
+    fn user_routes_that_use_a_deleted_exit_are_found_before_confirming() {
+        let mut state = three_nodes();
+        let [hk, jp, us] = [state.nodes[0].id, state.nodes[1].id, state.nodes[2].id];
+        let state_with_group = applied(
+            &state,
+            vec![ChainProxyChange::AddPool(ChainPool {
+                id: Uuid::new_v4(),
+                name: "组".to_owned(),
+                members: vec![jp],
+            })],
+        );
+        state = state_with_group;
+        let pool = state.pools[0].id;
+        let via_hk = ChainDefinition {
+            id: Uuid::new_v4(),
+            name: "via hk".to_owned(),
+            hops: vec![ChainHop::Node(hk)],
+        };
+        state = applied(&state, vec![ChainProxyChange::AddChain(via_hk.clone())]);
+        let [by_node, by_chain, by_pool, direct] = [(); 4].map(|_| Uuid::new_v4());
+        let routes = BTreeMap::from([
+            (by_node, ProfileRoute::Node(hk)),
+            (by_chain, ProfileRoute::Chain(via_hk.id)),
+            (by_pool, ProfileRoute::Pool(pool)),
+            (direct, ProfileRoute::Direct),
+        ]);
+        // 删除 hk：直接用它的、用它的单跳链路的都拦下；用组的不受影响。
+        let mut blocked = blocked_user_routes(&removal(&state, &[hk], &[], &[]), &routes);
+        blocked.sort();
+        let mut expected = vec![by_node, by_chain];
+        expected.sort();
+        assert_eq!(blocked, expected);
+        // 删除 jp：组只有它，组一并删除，用组的用户被拦下。
+        assert_eq!(
+            blocked_user_routes(&removal(&state, &[jp], &[], &[]), &routes),
+            [by_pool]
+        );
+        assert!(blocked_user_routes(&removal(&state, &[us], &[], &[]), &routes).is_empty());
+        // 覆盖节点时：被用户路由直接、经过链路或经过组用到的都算在用。
+        assert!(node_used_by_user_routes(&state, hk, &routes));
+        assert!(node_used_by_user_routes(&state, jp, &routes));
+        assert!(!node_used_by_user_routes(&state, us, &routes));
+    }
+
+    #[test]
+    fn deleting_a_node_lists_a_rotation_that_loses_one_exit() {
+        let mut state = three_nodes();
+        let [hk, jp] = [state.nodes[0].id, state.nodes[1].id];
+        let [via_hk, via_jp] = [hk, jp].map(|node| ChainDefinition {
+            id: Uuid::new_v4(),
+            name: Uuid::new_v4().to_string(),
+            hops: vec![ChainHop::Node(node)],
+        });
+        state
+            .apply(ChainProxyChange::Batch(vec![
+                ChainProxyChange::AddChain(via_hk.clone()),
+                ChainProxyChange::AddChain(via_jp.clone()),
+                ChainProxyChange::SetRules(vec![RoutingRule {
+                    id: Uuid::new_v4(),
+                    name: "rotate".to_owned(),
+                    enabled: true,
+                    masks: vec!["rotate.example.com".to_owned()],
+                    target: RouteTarget::RoundRobin(vec![via_hk.id, via_jp.id]),
+                }]),
+                ChainProxyChange::SetEnabled(true),
+            ]))
+            .unwrap();
+        let plan = removal(&state, &[hk], &[], &[]);
+        assert!(plan.removed_routes.is_empty());
+        assert_eq!(
+            plan.notes,
+            ["分流 rotate 的出口从 轮流→hk、jp 改为 链路→jp"]
+        );
     }
 
     #[test]
