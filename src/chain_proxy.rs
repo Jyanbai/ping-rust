@@ -328,36 +328,46 @@ fn parse_vmess(input: &str) -> Result<ChainNode> {
             .and_then(serde_json::Value::as_str)
             .with_context(|| format!("VMess 分享链接缺少 {key}"))
     };
+    // 第三方客户端常省略 host、path、sni、insecure；缺省时按空值处理。
+    let optional = |key: &str| -> Result<&str> {
+        match value.get(key) {
+            None | Some(serde_json::Value::Null) => Ok(""),
+            Some(serde_json::Value::String(text)) => Ok(text.as_str()),
+            Some(_) => bail!("VMess 分享链接的 {key} 必须是字符串"),
+        }
+    };
+    // v2rayN 的格式说明把 v、port、aid 写成字符串，本项目导出写成数字，两种都接受。
+    let number = |key: &str| -> Option<u64> {
+        match value.get(key)? {
+            serde_json::Value::String(text) => text.parse().ok(),
+            raw => raw.as_u64(),
+        }
+    };
     let cipher = match field("scy")? {
         "auto" | "" => "any",
         VMESS_WS_TLS_CIPHER => VMESS_WS_TLS_CIPHER,
         _ => bail!("VMess 链式导入仅支持空值、auto 或 aes-128-gcm 加密方式"),
     };
-    if value.get("v").and_then(serde_json::Value::as_u64) != Some(2)
-        || !matches!(
-            value.get("aid").and_then(serde_json::Value::as_u64),
-            Some(0)
-        )
+    if number("v") != Some(2)
+        || number("aid") != Some(0)
         || field("net")? != "ws"
         || field("type")? != "none"
         || field("tls")? != "tls"
     {
-        bail!("VMess 链式导入仅支持本项目的 AEAD + WebSocket + TLS 分享链接");
+        bail!("VMess 链式导入仅支持 AEAD（aid 为 0）+ WebSocket + TLS 分享链接");
     }
     let user_id = field("id")?.to_owned();
     Uuid::parse_str(&user_id).context("VMess 用户 ID 必须是有效 UUID")?;
-    let port = value
-        .get("port")
-        .and_then(serde_json::Value::as_u64)
-        .or_else(|| {
-            value
-                .get("port")
-                .and_then(serde_json::Value::as_str)
-                .and_then(|text| text.parse::<u64>().ok())
-        })
+    let port = number("port")
         .filter(|port| (1..=65535).contains(port))
         .context("VMess 端口必须在 1..=65535 范围内")?;
     let host = field("add")?;
+    // 有些生成器把 IPv6 写成 `[2001:db8::1]`，去掉方括号后再统一加一层。
+    let host = host
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .filter(|inner| inner.contains(':'))
+        .unwrap_or(host);
     let url = Url::parse(&format!(
         "http://{}:{port}",
         if host.contains(':') {
@@ -367,25 +377,33 @@ fn parse_vmess(input: &str) -> Result<ChainNode> {
         }
     ))
     .context("VMess 服务器地址无效")?;
-    let path = field("path")?;
+    let path = match optional("path")? {
+        "" => "/",
+        path => path,
+    };
     if !path.starts_with('/') || path.contains(['?', '#']) || path.chars().any(char::is_control) {
         bail!("VMess WebSocket 路径无效");
     }
-    let ws_host = field("host")?;
-    let sni = field("sni")?;
+    let ws_host = optional("host")?;
+    // 缺 sni 时依次用 WebSocket Host、服务器地址（IPv6 不带方括号）。
+    let sni = match (optional("sni")?, ws_host) {
+        ("", "") => fallback_sni(&url)?,
+        ("", ws_host) => ws_host.to_owned(),
+        (sni, _) => sni.to_owned(),
+    };
     if sni.is_empty() || sni.chars().any(char::is_control) || ws_host.chars().any(char::is_control)
     {
         bail!("VMess SNI 或 WebSocket Host 无效");
     }
-    let insecure = field("insecure")?;
-    let verify = match insecure {
-        "0" => true,
+    // 缺 insecure 时校验证书，这是更安全的默认。
+    let verify = match optional("insecure")? {
+        "" | "0" => true,
         "1" => false,
         _ => bail!("VMess insecure 必须为 0 或 1"),
     };
     let protocol = ShoesClientProtocol::Tls {
         verify,
-        sni_hostname: sni.to_owned(),
+        sni_hostname: sni,
         vision: false,
         protocol: Box::new(ShoesClientProtocol::Websocket {
             matching_path: Some(path.to_owned()),
@@ -509,6 +527,13 @@ fn parse_vless(input: &str) -> Result<ChainNode> {
     {
         bail!("暂不支持 VLESS Encryption 作为链式出口");
     }
+    // fm 是 Sudoku 外观参数；当作普通 VLESS 保存会添加成功但连不上。
+    if url
+        .query_pairs()
+        .any(|(name, _)| name.eq_ignore_ascii_case("fm"))
+    {
+        bail!("当前链式代理出口不支持 Sudoku 外观（fm 参数），不能当作普通 VLESS 导入");
+    }
     let user_id = decode_component(url.username())?;
     Uuid::parse_str(&user_id).context("VLESS 用户 ID 必须是有效 UUID")?;
     let transport = query.get("type").map(String::as_str).unwrap_or("tcp");
@@ -605,7 +630,15 @@ fn wrap_transport(
     query: &BTreeMap<String, String>,
 ) -> Result<ShoesClientProtocol> {
     match transport {
-        "tcp" => Ok(protocol),
+        "tcp" => {
+            if let Some(header) = query
+                .get("headertype")
+                .filter(|header| !header.is_empty() && *header != "none")
+            {
+                bail!("当前链式代理不支持 TCP headerType={header} 伪装，不能当作普通 TCP 导入");
+            }
+            Ok(protocol)
+        }
         "ws" | "websocket" => {
             let path = query.get("path").cloned().unwrap_or_else(|| "/".to_owned());
             if !path.starts_with('/')
@@ -1659,6 +1692,130 @@ mod tests {
             invalid[field] = replacement;
             let uri = format!("vmess://{}", STANDARD.encode(invalid.to_string()));
             assert!(parse_share_uri(&uri).is_err(), "accepted invalid {field}");
+        }
+    }
+
+    #[test]
+    fn rejects_sudoku_and_tcp_header_links_instead_of_importing_plain_nodes() {
+        let user = Uuid::new_v4();
+        let finalmask = percent_encoded(
+            r#"{"tcp":[{"type":"sudoku","settings":{"password":"example","paddingMin":5}}]}"#,
+        );
+        for uri in [
+            format!("vless://{user}@203.0.113.10:443?type=tcp&fm={finalmask}#sudoku"),
+            format!("vless://{user}@203.0.113.10:443?FM={finalmask}"),
+            format!("vless://{user}@203.0.113.10:443?fm="),
+        ] {
+            let error = parse_share_uri(&uri).unwrap_err().to_string();
+            assert!(error.contains("Sudoku"), "{uri}: {error}");
+        }
+
+        for uri in [
+            format!("vless://{user}@example.com:80?type=tcp&headerType=http&host=example.com"),
+            "trojan://pw@example.com:443?headerType=http".to_owned(),
+            "trojan://pw@example.com:443?headertype=srtp".to_owned(),
+        ] {
+            let error = parse_share_uri(&uri).unwrap_err().to_string();
+            assert!(error.contains("headerType"), "{uri}: {error}");
+        }
+
+        for uri in [
+            format!("vless://{user}@example.com:80?type=tcp&headerType=none&security=none"),
+            format!("vless://{user}@example.com:80?type=tcp&headerType=&security=none"),
+            "trojan://pw@example.com:443?headerType=none".to_owned(),
+        ] {
+            assert!(parse_share_uri(&uri).is_ok(), "rejected {uri}");
+        }
+    }
+
+    #[test]
+    fn vmess_accepts_ipv6_address_with_or_without_brackets() {
+        for add in ["[2001:db8::1]", "2001:db8::1"] {
+            let payload = serde_json::json!({
+                "v": 2, "ps": "vmess-v6", "add": add, "port": 443,
+                "id": "b85798ef-e9dc-46a4-9a87-8da4499d36d0", "aid": 0,
+                "scy": "auto", "net": "ws", "type": "none", "host": "example.com",
+                "path": "/vmess", "tls": "tls", "sni": "example.com", "insecure": "0"
+            });
+            let uri = format!("vmess://{}", STANDARD.encode(payload.to_string()));
+            let node = parse_share_uri(&uri).unwrap();
+            assert_eq!(node.address(), "[2001:db8::1]:443", "{add}");
+        }
+    }
+
+    const VMESS_USER: &str = "b85798ef-e9dc-46a4-9a87-8da4499d36d0";
+
+    fn import_vmess(payload: &serde_json::Value) -> Result<ChainNode> {
+        parse_share_uri(&format!("vmess://{}", STANDARD.encode(payload.to_string())))
+    }
+
+    fn vmess_ws_tls(verify: bool, sni: &str, path: &str, ws_host: &str) -> ShoesClientProtocol {
+        ShoesClientProtocol::Tls {
+            verify,
+            sni_hostname: sni.to_owned(),
+            vision: false,
+            protocol: Box::new(ShoesClientProtocol::Websocket {
+                matching_path: Some(path.to_owned()),
+                matching_headers: (!ws_host.is_empty())
+                    .then(|| BTreeMap::from([("Host".to_owned(), ws_host.to_owned())])),
+                protocol: Box::new(ShoesClientProtocol::Vmess {
+                    cipher: "any".to_owned(),
+                    user_id: VMESS_USER.to_owned(),
+                    udp_enabled: true,
+                }),
+            }),
+        }
+    }
+
+    #[test]
+    fn vmess_imports_third_party_field_spellings_but_keeps_ws_tls_only() {
+        // v2rayN 等客户端的写法：v、port、aid 是字符串，不带 sni 和 insecure。
+        let base = serde_json::json!({
+            "v": "2", "ps": "edge", "add": "example.com", "port": "443",
+            "id": VMESS_USER, "aid": "0", "scy": "auto", "net": "ws",
+            "type": "none", "host": "cdn.example.com", "path": "/vmess", "tls": "tls"
+        });
+        let node = import_vmess(&base).unwrap();
+        assert_eq!(node.name, "edge");
+        assert_eq!(node.address(), "example.com:443");
+        assert_eq!(
+            node.client.protocol,
+            vmess_ws_tls(true, "cdn.example.com", "/vmess", "cdn.example.com")
+        );
+
+        // 没有 host 和 path：SNI 用服务器地址，路径用 /。
+        let mut bare = base.clone();
+        for key in ["host", "path"] {
+            bare.as_object_mut().unwrap().remove(key);
+        }
+        assert_eq!(
+            import_vmess(&bare).unwrap().client.protocol,
+            vmess_ws_tls(true, "example.com", "/", "")
+        );
+
+        // 写明的 sni 和 insecure 优先，空 path 用 /。
+        let mut explicit = base.clone();
+        explicit["sni"] = serde_json::json!("edge.example.com");
+        explicit["path"] = serde_json::json!("");
+        explicit["insecure"] = serde_json::json!("1");
+        assert_eq!(
+            import_vmess(&explicit).unwrap().client.protocol,
+            vmess_ws_tls(false, "edge.example.com", "/", "cdn.example.com")
+        );
+
+        // 协议组合仍然只收 AEAD + WebSocket + TLS。
+        for (field, replacement) in [
+            ("v", serde_json::json!("1")),
+            ("aid", serde_json::json!("1")),
+            ("aid", serde_json::json!(64)),
+            ("net", serde_json::json!("tcp")),
+            ("type", serde_json::json!("http")),
+            ("tls", serde_json::json!("")),
+            ("insecure", serde_json::json!("maybe")),
+        ] {
+            let mut invalid = base.clone();
+            invalid[field] = replacement;
+            assert!(import_vmess(&invalid).is_err(), "accepted {field}");
         }
     }
 
