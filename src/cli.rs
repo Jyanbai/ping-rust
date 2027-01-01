@@ -55,6 +55,11 @@ pub enum Command {
         #[command(subcommand)]
         command: crate::sni::Command,
     },
+    /// 管理 Let's Encrypt 自动证书
+    Acme {
+        #[command(subcommand)]
+        command: crate::acme::Command,
+    },
     /// 管理现有 SOCKS5 节点
     Socks5 {
         #[command(subcommand)]
@@ -258,6 +263,13 @@ pub struct AddArgs {
     /// NaiveProxy/其它协议密码
     #[arg(long)]
     pub password: Option<String>,
+    /// 向 Let's Encrypt 自动申请受信任证书并定时续期；需要 --server-name 指定已指向本机的域名，
+    /// 签发时临时使用 80 端口
+    #[arg(long, conflicts_with_all = ["cert", "key", "self_signed"])]
+    pub acme: bool,
+    /// 同意 Let's Encrypt 用户协议（第一次使用自动证书且非交互运行时必需）
+    #[arg(long, requires = "acme")]
+    pub acme_agree_tos: bool,
     /// NaiveProxy 服务器证书
     #[arg(long, requires = "key")]
     pub cert: Option<PathBuf>,
@@ -377,6 +389,7 @@ pub enum PortKind {
 pub async fn run(cli: Cli) -> Result<()> {
     match cli.command.unwrap_or(Command::Menu) {
         Command::Sni { command } => crate::sni::run(command).await,
+        Command::Acme { command } => crate::acme::run(command).await,
         Command::Socks5 {
             command:
                 Socks5Command::Secure {
@@ -739,6 +752,7 @@ pub async fn run(cli: Cli) -> Result<()> {
             crate::utils::require_linux_root()?;
             let _lock =
                 crate::utils::exclusive_lock(std::path::Path::new(crate::utils::LOCK_FILE))?;
+            let renewal_removed = crate::acme::timer::remove()?;
             let unit_removed = service::uninstall_unit()?;
             let binary_removed = installer::uninstall_binary()?;
             let aliases_removed = crate::utils::remove_command_aliases()?;
@@ -749,8 +763,8 @@ pub async fn run(cli: Cli) -> Result<()> {
                 }
             }
             println!(
-                "卸载完成：二进制={}，systemd={}，快捷命令清理={}，配置清理={}",
-                binary_removed, unit_removed, aliases_removed, purge
+                "卸载完成：二进制={}，systemd={}，快捷命令清理={}，配置清理={}，证书续期定时器清理={}",
+                binary_removed, unit_removed, aliases_removed, purge, renewal_removed
             );
             Ok(())
         }
@@ -887,6 +901,7 @@ async fn run_add_inner(mut args: AddArgs) -> Result<()> {
     if args.plain && args.shadowtls {
         bail!("ShadowTLS v3 没有可互操作的标准分享 URI，不能使用 --plain；请使用 sing-box 或 Mihomo 导出");
     }
+    validate_acme_args(&args)?;
     if args.protocol != Protocol::NaiveProxy
         && (args.self_signed
             || args.cert.is_some()
@@ -914,7 +929,7 @@ async fn run_add_inner(mut args: AddArgs) -> Result<()> {
                     config::validate_server_name,
                 )?);
             }
-            if !args.self_signed && args.cert.is_none() {
+            if !args.self_signed && args.cert.is_none() && !args.acme {
                 let choice = crate::menu::select_keyed(
                     "TLS 证书模式",
                     &[
@@ -942,7 +957,7 @@ async fn run_add_inner(mut args: AddArgs) -> Result<()> {
         if args.server_name.is_none() {
             bail!("NaiveProxy requires --server-name matching the TLS certificate");
         }
-        if !args.self_signed && (args.cert.is_none() || args.key.is_none()) {
+        if !args.self_signed && !args.acme && (args.cert.is_none() || args.key.is_none()) {
             bail!("NaiveProxy requires a trusted TLS certificate for production. Provide --server-name, --cert and --key, or explicitly use testing self-signed mode (--self-signed).");
         }
         if args.self_signed && (args.cert.is_some() || args.key.is_some()) {
@@ -953,7 +968,7 @@ async fn run_add_inner(mut args: AddArgs) -> Result<()> {
     let anytls_mode = AnyTlsMode::default();
     let plain_tls = args.plain && client::uses_ordinary_tls(args.protocol, anytls_mode);
     if plain_tls {
-        tls.check(args.cert.is_none())?;
+        tls.check(args.cert.is_none() && !args.acme)?;
     }
     ensure_shoes_for_add_inner(args.yes, false, !plain_tls).await?;
     let request = fast_add::AddRequest {
@@ -990,6 +1005,10 @@ async fn run_add_inner(mut args: AddArgs) -> Result<()> {
         },
         naive_padding: args.padding || !args.no_padding,
         naive_fallback: args.fallback,
+        acme: args.acme.then_some(crate::acme::AddOptions {
+            agree_tos: args.acme_agree_tos,
+            interactive: !args.yes && io::stdin().is_terminal() && io::stdout().is_terminal(),
+        }),
     };
     let result = fast_add::execute_with_tls(request, tls).await?;
     if args.plain {
@@ -1018,6 +1037,23 @@ fn write_plain_add_uri(
     let uri = uri?.context("该协议没有标准分享 URI")?;
     tls.warn(profile, stderr);
     writeln!(stdout, "{uri}")?;
+    Ok(())
+}
+
+/// 自动证书只用于需要 TLS 证书的协议，并且要有指向本机的域名。
+fn validate_acme_args(args: &AddArgs) -> Result<()> {
+    if !args.acme {
+        return Ok(());
+    }
+    if !args.protocol.requires_certificate(AnyTlsMode::default()) {
+        bail!("--acme 只适用于需要 TLS 证书的协议；REALITY、Shadowsocks、Snell、SOCKS5 等不使用证书");
+    }
+    if args.protocol != Protocol::NaiveProxy && args.server_name.is_none() {
+        bail!("--acme 需要用 --server-name 指定已指向本机的域名，例如 --server-name proxy.example.com");
+    }
+    if let Some(server_name) = &args.server_name {
+        crate::acme::normalize_domain(server_name)?;
+    }
     Ok(())
 }
 
@@ -1112,6 +1148,7 @@ async fn bootstrap_default_reality_with_menu(menu: bool) -> Result<bool> {
         naive_password: None,
         naive_padding: true,
         naive_fallback: None,
+        acme: None,
     })
     .await?;
     print_add_result(
@@ -1546,6 +1583,7 @@ fn profile_details_lines(profile: &config::ManagedProfile, share_uri: Option<&st
     } else if profile.h2mux_eligible() {
         lines.push("H2MUX 客户端偏好       = off".to_owned());
     }
+    lines.extend(crate::acme::profile_certificate_details(profile));
     if let Some(uri) = share_uri {
         lines.push("------------- 链接 (URL) -------------".to_owned());
         lines.push(uri.to_owned());
@@ -1935,6 +1973,9 @@ pub async fn show_info(selector: Option<&str>) -> Result<()> {
                     continue;
                 }
                 for line in profile.naive_certificate_details() {
+                    println!("  {line}");
+                }
+                for line in crate::acme::profile_certificate_details(profile) {
                     println!("  {line}");
                 }
                 println!(
@@ -2866,6 +2907,69 @@ mod tests {
                 no_bootstrap: true,
             }) if install_dir == Path::new("/tmp/ping-rust-bin")
         ));
+    }
+
+    #[test]
+    fn parses_automatic_certificate_options() {
+        let cli = Cli::try_parse_from([
+            "prs",
+            "add",
+            "hysteria2",
+            "--acme",
+            "--acme-agree-tos",
+            "--server-name",
+            "proxy.example.com",
+        ])
+        .unwrap();
+        let Some(Command::Add(args)) = cli.command else {
+            panic!("expected add")
+        };
+        assert!(args.acme && args.acme_agree_tos);
+        validate_acme_args(&args).unwrap();
+        for conflict in [
+            vec!["--cert", "/etc/ssl/a.pem", "--key", "/etc/ssl/a.key"],
+            vec!["--self-signed"],
+        ] {
+            let mut argv = vec!["prs", "add", "naiveproxy", "--acme"];
+            argv.extend(conflict);
+            assert!(Cli::try_parse_from(argv).is_err());
+        }
+        assert!(Cli::try_parse_from(["prs", "add", "hysteria2", "--acme-agree-tos"]).is_err());
+        assert!(matches!(
+            Cli::try_parse_from(["ping-rust", "acme", "renew", "--force"])
+                .unwrap()
+                .command,
+            Some(Command::Acme {
+                command: crate::acme::Command::Renew { force: true }
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["ping-rust", "acme", "status"])
+                .unwrap()
+                .command,
+            Some(Command::Acme {
+                command: crate::acme::Command::Status
+            })
+        ));
+    }
+
+    #[test]
+    fn automatic_certificates_need_a_tls_protocol_and_a_domain() {
+        let parse = |argv: &[&str]| {
+            let cli = Cli::try_parse_from(argv.iter().copied()).unwrap();
+            let Some(Command::Add(args)) = cli.command else {
+                panic!("expected add")
+            };
+            args
+        };
+        let reality = parse(&["prs", "add", "reality", "--acme", "--server-name", "a.example.com"]);
+        assert!(validate_acme_args(&reality).unwrap_err().to_string().contains("REALITY"));
+        let missing = parse(&["prs", "add", "trojan-tls", "--acme"]);
+        assert!(validate_acme_args(&missing).unwrap_err().to_string().contains("--server-name"));
+        let address = parse(&["prs", "add", "tuic", "--acme", "--server-name", "203.0.113.10"]);
+        assert!(validate_acme_args(&address).is_err());
+        // NaiveProxy 可以在终端里再输入域名。
+        assert!(validate_acme_args(&parse(&["prs", "add", "naiveproxy", "--acme"])).is_ok());
     }
 
     #[test]
