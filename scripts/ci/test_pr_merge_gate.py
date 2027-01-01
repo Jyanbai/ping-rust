@@ -86,6 +86,35 @@ class CollectorAPI:
         self.statuses.append(state)
 
 
+class _TwoSuites(CollectorAPI):
+    """ci.yml 照旧成功，另加一个 other.yml 套件，状态由 other 决定；other 为 None 时这个套件缺失。"""
+    def __init__(self, case, other):
+        super().__init__(case)
+        self.other = other
+        self.descriptions = []
+
+    def other_run(self):
+        return dict(copy.deepcopy(self.run), id=2, path='.github/workflows/other.yml', **self.other)
+
+    def pages(self, path, key=None):
+        rows = super().pages(path, key)
+        if path.startswith('actions/runs?') and self.other:
+            rows.append(self.other_run())
+        return rows
+
+    def request(self, path):
+        if path == 'actions/runs/2':
+            return self.other_run()
+        return super().request(path)
+
+    def status(self, sha, state, description):
+        super().status(sha, state, description)
+        self.descriptions.append(description)
+
+
+def two_suites_api(case, other):
+    return _TwoSuites(case, other)
+
 class GateTests(unittest.TestCase):
     def test_scheduled_scan_retains_heads_and_continues_after_pr_lookup_failure(self):
         from unittest.mock import patch
@@ -265,30 +294,19 @@ class GateTests(unittest.TestCase):
                 self.assertFalse([c for c in api.calls if '/attempts/' in c])
 
     def test_running_checks_still_fail_when_anything_else_is_unmet(self):
-        """有检查失败、审查有 P0/P1、缺审查结论或缺运行时，即使还有检查在跑也发 failure。"""
-        class TwoSuites(CollectorAPI):
-            def __init__(self, case, other):
-                super().__init__(case)
-                self.other = other
-
-            def pages(self, path, key=None):
-                rows = super().pages(path, key)
-                if path.startswith('actions/runs?') and self.other:
-                    rows.append(dict(copy.deepcopy(self.run), id=2, path='.github/workflows/other.yml', **self.other))
-                return rows
-
-            def request(self, path):
-                if path == 'actions/runs/2':
-                    return dict(copy.deepcopy(self.run), id=2, path='.github/workflows/other.yml', **self.other)
-                return super().request(path)
-
+        """有检查失败、审查有 P0/P1、审查结论不可信或格式不对、缺运行时，即使还有检查在跑也发 failure。"""
+        TwoSuites = two_suites_api
         policy = {'ci.yml': {'unit': ['Test']}, 'other.yml': {'unit': ['Test']}}
         running = {'status': 'in_progress', 'conclusion': None}
         for name, other, comments in [
             ('another suite failed', {'status': 'completed', 'conclusion': 'failure'}, None),
             ('another suite cancelled', {'status': 'completed', 'conclusion': 'cancelled'}, None),
             ('review has P1', running, [verdict_comment('a' * 40, 'b' * 40, findings=1, blocking=1)]),
-            ('review missing', running, []),
+            ('review base mismatch', running, [verdict_comment('a' * 40, 'c' * 40)]),
+            ('review edited', running, [verdict_comment('a' * 40, 'b' * 40, updated_at='2026-12-31T15:00:00Z')]),
+            ('review marker malformed', running, [verdict_comment('a' * 40, 'b' * 40, body='<!-- claude-review-verdict sha=x -->')]),
+            ('marked comment typed by hand', running, [verdict_comment('a' * 40, 'b' * 40, performed_via_github_app=None)]),
+            ('marked comment by outsider', running, [verdict_comment('a' * 40, 'b' * 40, author_association='NONE')]),
             ('suite missing', None, None),
         ]:
             with self.subTest(name=name):
@@ -299,6 +317,36 @@ class GateTests(unittest.TestCase):
                     api.comments = comments
                 self.assertTrue(inspect_pr(api, 7, policy))
                 self.assertEqual(api.statuses[-1], 'failure')
+
+    def test_unfinished_checks_without_verdict_publish_pending(self):
+        """检查还没跑完、当前 head 也还没有审查结论、其他都满足时发 pending；描述不能说其余条件已满足。"""
+        policy = {'ci.yml': {'unit': ['Test']}, 'other.yml': {'unit': ['Test']}}
+        running = {'status': 'in_progress', 'conclusion': None}
+        for name, comments in [('no comments', []),
+                               ('verdict for an older head only', [verdict_comment('c' * 40, 'b' * 40)])]:
+            with self.subTest(name=name):
+                api = two_suites_api(self, running)
+                api.comments = comments
+                self.assertTrue(inspect_pr(api, 7, policy))
+                self.assertEqual(api.statuses, ['pending', 'pending'])
+                self.assertIn('审查', api.descriptions[-1])
+                self.assertNotIn('其余条件已满足', api.descriptions[-1])
+                self.assertNotIn('未满足', api.descriptions[-1])
+        # 只有检查在跑、审查已满足时的描述不同，便于区分。
+        api = two_suites_api(self, running)
+        self.assertTrue(inspect_pr(api, 7, policy))
+        self.assertEqual(api.statuses, ['pending', 'pending'])
+        self.assertNotIn('审查结论尚未发布', api.descriptions[-1])
+
+    def test_finished_checks_without_verdict_still_fail(self):
+        """检查都跑完了、仍然没有审查结论时发 failure。"""
+        for comments in [[], [verdict_comment('c' * 40, 'b' * 40)]]:
+            with self.subTest(comments=len(comments)):
+                api = CollectorAPI(self)
+                api.comments = comments
+                errors = inspect_pr(api, 7, self.policy)
+                self.assertEqual(errors, ['缺少当前 head 的独立审查结论'])
+                self.assertEqual(api.statuses, ['pending', 'failure'])
 
     def setUp(self):
         self.sha = "a" * 40
@@ -777,6 +825,14 @@ class GateWorkflowTests(unittest.TestCase):
         doc = (ROOT / 'docs/PR_MERGE_GATE.md').read_text(encoding='utf-8')
         self.assertIn('### 只有定时检查或手动触发才会发现的情况', doc)
         self.assertIn('actions/workflows/pr-merge-gate.yml/dispatches', doc)
+
+    def test_doc_does_not_claim_ruleset_blocks_stale_branches(self):
+        """门禁不检查分支是否包含最新 main，Ruleset 也还没配置；文档不能说会被拦住。"""
+        doc = (ROOT / 'docs/PR_MERGE_GATE.md').read_text(encoding='utf-8')
+        section = doc[doc.index('### 只有定时检查或手动触发才会发现的情况'):doc.index('### 状态')]
+        self.assertNotIn('这种情况靠 Ruleset', section)
+        self.assertIn('门禁不检查 PR 分支是否包含最新 main', section)
+        self.assertIn('重跑检查并复审', section)
 
     def test_pull_request_shaped_event_is_not_a_separate_entry(self):
         """脚本不再有 pull_request 事件入口：这种事件和定时检查一样扫描全部打开的 PR。"""
