@@ -1,5 +1,6 @@
 """Exercise the Mihomo evidence harness without clients, systemd or sockets."""
 
+import base64
 import gzip
 import hashlib
 import io
@@ -10,7 +11,8 @@ import unittest
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
+from urllib.parse import parse_qsl, urlsplit
 
 import mihomo_tls_acceptance as mihomo
 import tls_client_acceptance as tls
@@ -24,9 +26,9 @@ class MihomoAcceptanceTests(unittest.TestCase):
 
     def test_matrix_requires_each_row_once_with_expected_evidence(self):
         complete = [{"protocol": slug, "candidate": candidate, "verdict": "pass",
-                     "evidence": sorted(mihomo.PASS_EVIDENCE[case])[0]}
-                    for slug in tls.PROTOCOLS for candidate, case in mihomo.CANDIDATES.items()]
-        self.assertEqual(len(complete), 161)
+                     "evidence": sorted(mihomo.PASS_EVIDENCE[mihomo.expected_case(slug, candidate)])[0]}
+                    for slug in tls.PROTOCOLS for candidate in mihomo.CANDIDATES]
+        self.assertEqual(len(complete), 189)
         self.assertEqual(mihomo.matrix_status(complete), 0)
         for rows in (complete[:-1], complete + complete[:1], complete[:-1] + complete[:1],
                      complete[:-1] + [dict(complete[-1], evidence="check")],
@@ -40,6 +42,28 @@ class MihomoAcceptanceTests(unittest.TestCase):
                 for rows in (missing, missing + complete[:1], complete + [row],
                              missing + [dict(row, evidence=wrong_evidence)]):
                     self.assertEqual(mihomo.matrix_status(rows), 1)
+
+    def test_uri_rows_expect_pins_only_where_mihomo_reads_them(self):
+        def rows(evidence_for):
+            return [{"protocol": slug, "candidate": candidate, "verdict": "pass",
+                     "evidence": evidence_for(slug, candidate)}
+                    for slug in tls.PROTOCOLS for candidate in mihomo.CANDIDATES]
+
+        expected = rows(lambda slug, candidate: sorted(mihomo.PASS_EVIDENCE[mihomo.expected_case(slug, candidate)])[0])
+        self.assertEqual(mihomo.matrix_status(expected), 0)
+        self.assertEqual(mihomo.URI_PIN_HONOURED,
+                         {"hysteria2", "vless-tls", "vless-ws-tls", "trojan-tls", "anytls"})
+        for slug in tls.PROTOCOLS:
+            honoured = slug in mihomo.URI_PIN_HONOURED
+            self.assertEqual(mihomo.expected_case(slug, "uri/matching-leaf"), "matching-leaf" if honoured else "no-pin")
+            self.assertEqual(mihomo.expected_case(slug, "uri/no-pin"), "no-pin")
+            self.assertEqual(mihomo.expected_case(slug, "hex-lower/matching-leaf"), "matching-leaf")
+            for candidate in mihomo.URI_CASES:
+                row, = (row for row in expected if (row["protocol"], row["candidate"]) == (slug, candidate))
+                wrong = "certificate" if row["evidence"] != "certificate" else "marker"
+                with self.subTest(slug=slug, candidate=candidate):
+                    self.assertEqual(mihomo.matrix_status(
+                        [item if item is not row else dict(row, evidence=wrong) for item in expected]), 1)
 
     def test_marker_and_attributed_rejection_are_required(self):
         for case in ("wrong-pin", "different-key", "same-key-reissued"):
@@ -76,6 +100,13 @@ class MihomoAcceptanceTests(unittest.TestCase):
             failure + f"tls: x509: certificate is valid for other.example.com, not {tls.SERVER_NAME}", "probe"),
             (True, "hostname"))
         self.assertEqual(mihomo.route_evidence(failure + "unexpected EOF", "probe"), (False, None))
+        grouped = success.replace("using probe", "using probe[Hysteria2-443]")
+        self.assertEqual(mihomo.route_evidence(grouped, "probe", "probe[Hysteria2-443]"), (True, None))
+        self.assertEqual(mihomo.route_evidence(success, "probe", "probe[Hysteria2-443]"), (False, None))
+        self.assertEqual(mihomo.route_evidence(grouped.replace("[Hysteria2-443]", "[DIRECT]"), "probe",
+                                               "probe[Hysteria2-443]"), (False, None))
+        self.assertEqual(mihomo.route_evidence(failure + "tls: certificate fingerprint mismatch", "probe",
+                                               "probe[Hysteria2-443]"), (True, "pin-mismatch"))
         for unrelated in (success.replace("using probe", "using DIRECT"),
                           success.replace(f":{tls.ORIGIN_PORT}", f":{tls.ORIGIN_PORT}0"),
                           failure.replace("dial probe", "dial DIRECT") + "certificate fingerprint mismatch",
@@ -239,12 +270,12 @@ class MihomoAcceptanceTests(unittest.TestCase):
                       patch("sys.stderr", new_callable=io.StringIO)):
                     results = mihomo.Results(Path(root, "results.jsonl"))
                     mihomo.run_protocol(slug, protocol, node.port, prs, work, backend, None, results)
-                command.assert_called_once()
-                args, phase = command.call_args.args
-                self.assertEqual(args, [*tls.SUDO, prs, "export", "clash-meta", "--profile", node.profile,
-                                        "--server", tls.LOOPBACK])
-                self.assertEqual(phase, "export")
-                self.assertEqual(command.call_args.kwargs["log"].parent, work)
+                # #205：第二次调用取分享链接；这里返回的是 YAML，链接候选按 export 失败记录，不影响原有断言。
+                self.assertEqual(command.call_args_list, [
+                    call([*tls.SUDO, prs, "export", "clash-meta", "--profile", node.profile, "--server", tls.LOOPBACK],
+                         "export", log=work / "product-export-cli"),
+                    call([*tls.SUDO, prs, "url", node.profile, "--server-address", tls.LOOPBACK, "--allow-insecure"],
+                         "export", log=work / "uri-legacy-cli")])
                 alternate.assert_called_once()
                 self.assertEqual(active_leaf, "original")
                 self.assertEqual(len(configs), 2)
@@ -315,7 +346,7 @@ class MihomoAcceptanceTests(unittest.TestCase):
             results = mihomo.Results(Path(root, "results.jsonl"))
             with patch.object(tls, "checked", side_effect=tls.Failure("export")):
                 mihomo.run_protocol(slug, protocol, node.port, None, Path(root, "private"), backend, None, results)
-            self.assertEqual(len(results.rows), 23)
+            self.assertEqual(len(results.rows), 27)
             self.assertEqual({row["candidate"] for row in results.rows}, set(mihomo.CANDIDATES))
             self.assertEqual(alternate.call_count, 3)
             self.assertEqual(backend.observe.call_count, 17)
@@ -324,6 +355,138 @@ class MihomoAcceptanceTests(unittest.TestCase):
                              [("fail", "export"), ("fail", "positive-control")])
             blocked = [row["evidence"] for row in results.rows if row["candidate"].startswith("colon-upper/")]
             self.assertEqual(blocked, ["check"] + ["positive-control"] * 4)
+
+    def test_uri_candidates_drop_only_the_skip_flags_and_add_the_pin(self):
+        digest = "ab" * 32
+        for slug, legacy in LEGACY_URIS.items():
+            with self.subTest(slug=slug):
+                pinned, name = mihomo.pinned_uri(legacy, slug, digest)
+                bare, bare_name = mihomo.pinned_uri(legacy, slug)
+                self.assertEqual((name, bare_name), (f"{slug}-443",) * 2)
+                if slug == "vmess-ws-tls":
+                    original = vmess_payload(legacy)
+                    del original["insecure"]
+                    self.assertEqual(vmess_payload(pinned), dict(original, pcs=digest))
+                    self.assertEqual(vmess_payload(bare), original)
+                    continue
+                before, after, plain = urlsplit(legacy), urlsplit(pinned), urlsplit(bare)
+                self.assertEqual(after._replace(query=""), before._replace(query=""))
+                kept = [pair for pair in parse_qsl(before.query) if pair[0] not in {"insecure", "allowInsecure"}]
+                self.assertEqual(parse_qsl(after.query), kept + [(mihomo.URI_PIN_FIELDS[slug], digest)])
+                self.assertEqual(parse_qsl(plain.query), kept)
+                self.assertNotIn("insecure", after.query.lower())
+        self.assertEqual({slug: field for slug, field in mihomo.URI_PIN_FIELDS.items()},
+                         {"hysteria2": "pinSHA256", "tuic": "pcs", "trojan-tls": "pcs", "anytls": "hpkp",
+                          "vless-tls": "pcs", "vless-ws-tls": "pcs", "vmess-ws-tls": "pcs"})
+        hysteria2 = LEGACY_URIS["hysteria2"]
+        for legacy, slug in ((hysteria2.replace("&allowInsecure=1", ""), "hysteria2"),
+                             (hysteria2.replace("insecure=1", "insecure=0"), "hysteria2"),
+                             (hysteria2.replace("#", f"&pinSHA256={digest}#"), "hysteria2"),
+                             (hysteria2.split("#")[0], "hysteria2"), (hysteria2, "tuic"),
+                             (LEGACY_URIS["vmess-ws-tls"].replace("vmess://", "vless://"), "vmess-ws-tls"),
+                             ("vmess://" + base64.b64encode(json.dumps(dict(vmess_payload(LEGACY_URIS["vmess-ws-tls"]),
+                                                                           insecure="0")).encode()).decode(),
+                              "vmess-ws-tls"),
+                             ("vmess://not base64", "vmess-ws-tls")):
+            with self.subTest(legacy=legacy), self.assertRaisesRegex(tls.Failure, "export"):
+                mihomo.pinned_uri(legacy, slug, digest)
+
+    def test_legacy_uri_must_be_exactly_one_line(self):
+        node = tls.ManagedNode("tuic", tls.PROTOCOLS["tuic"], "probe", 12345, "test-profile", "100")
+        for output in ("", "\n", "tuic://a\ntuic://b\n"):
+            with self.subTest(output=output), patch.object(tls, "checked", return_value=output):
+                with self.assertRaisesRegex(tls.Failure, "export"):
+                    mihomo.legacy_uri(Path("prs"), Path("private"), node)
+        with patch.object(tls, "checked", return_value="tuic://a\n"):
+            self.assertEqual(mihomo.legacy_uri(Path("prs"), Path("private"), node), "tuic://a")
+
+    def test_uri_probes_import_the_link_through_a_provider_and_reuse_it_after_reissue(self):
+        digest = "ab" * 32
+        for slug, protocol in tls.PROTOCOLS.items():
+            with self.subTest(slug=slug), tempfile.TemporaryDirectory() as root:
+                work, prs = Path(root, "private"), Path(root, "prs")
+                node = tls.ManagedNode(slug, protocol, "probe", 443, "00000000-0000-4000-8000-000000000001", "100")
+                honoured = slug in mihomo.URI_PIN_HONOURED
+                certificate = replace(self.rejected, rejection="certificate")
+                seen = {}
+
+                @contextmanager
+                def rotate(_work, _node, case, _digest):
+                    yield "101", digest
+
+                def observe(case, config, _work, label, _server, pid, *, outbound, provider=None, used=None):
+                    if not label.startswith("uri-"):
+                        return replace(self.connected, check_ok=False)
+                    self.assertEqual(json.loads(config), mihomo.uri_config(label))
+                    self.assertEqual(json.loads(config)["rules"], ["MATCH,uri-probe"])
+                    self.assertEqual((outbound, used), ("uri-probe", f"uri-probe[{slug}-443]"))
+                    seen[label] = (case, provider, pid)
+                    if case == "matching-leaf":
+                        return self.connected
+                    return certificate if case == "no-pin" else self.rejected
+
+                def checked(args, phase, **_kwargs):
+                    if "url" in args:
+                        return LEGACY_URIS[slug] + "\n"
+                    raise tls.Failure("export")
+
+                backend = Mock()
+                backend.observe.side_effect = observe
+                with (patch.object(tls, "generate_node", return_value=node),
+                      patch.object(mihomo, "experimental_proxy", return_value={"name": "candidate-probe"}),
+                      patch.object(mihomo, "leaf_digest", return_value=digest), patch.object(mihomo, "verify_leaf_name"),
+                      patch.object(tls, "checked", side_effect=checked),
+                      patch.object(mihomo, "alternate_leaf", side_effect=rotate),
+                      patch("sys.stderr", new_callable=io.StringIO)):
+                    results = mihomo.Results(Path(root, "results.jsonl"))
+                    mihomo.run_protocol(slug, protocol, node.port, prs, work, backend, None, results)
+                pinned = mihomo.pinned_uri(LEGACY_URIS[slug], slug, digest)[0]
+                self.assertEqual(seen["uri-matching-leaf"],
+                                 ("matching-leaf" if honoured else "no-pin", pinned, "100"))
+                self.assertEqual(seen["uri-same-key-reissued"],
+                                 ("same-key-reissued" if honoured else "no-pin", pinned, "101"))
+                self.assertEqual(seen["uri-no-pin"], ("no-pin", mihomo.pinned_uri(LEGACY_URIS[slug], slug)[0], "100"))
+                self.assertNotEqual(seen["uri-wrong-pin"][1], pinned)
+                self.assertEqual([row for row in results.rows if row["candidate"].startswith("uri/")],
+                                 [{"protocol": slug, "candidate": candidate, "verdict": "pass", "evidence": evidence}
+                                  for candidate, evidence in (
+                                      ("uri/matching-leaf", "marker" if honoured else "certificate"),
+                                      ("uri/no-pin", "certificate"),
+                                      ("uri/wrong-pin", "pin-mismatch" if honoured else "certificate"),
+                                      ("uri/same-key-reissued", "pin-mismatch" if honoured else "certificate"))])
+                self.assertNotIn(digest, results.output.read_text())
+
+    def test_honoured_uri_without_a_live_positive_blocks_its_negatives(self):
+        slug = "hysteria2"
+        node = tls.ManagedNode(slug, tls.PROTOCOLS[slug], "probe", 443, "00000000-0000-4000-8000-000000000001", "100")
+        backend = Mock()
+        backend.observe.return_value = replace(self.connected, check_ok=False)
+        with (tempfile.TemporaryDirectory() as root, patch.object(tls, "generate_node", return_value=node),
+              patch.object(mihomo, "experimental_proxy", return_value={"name": "probe"}),
+              patch.object(mihomo, "leaf_digest", return_value="ab" * 32), patch.object(mihomo, "verify_leaf_name"),
+              patch.object(tls, "checked", side_effect=lambda args, *_a, **_k: LEGACY_URIS[slug]
+                           if "url" in args else (_ for _ in ()).throw(tls.Failure("export"))),
+              patch.object(mihomo, "alternate_leaf") as alternate, patch("sys.stderr", new_callable=io.StringIO)):
+            results = mihomo.Results(Path(root, "results.jsonl"))
+            mihomo.run_protocol(slug, node.protocol, node.port, None, Path(root, "private"), backend, None, results)
+        alternate.assert_not_called()
+        self.assertEqual([(row["candidate"], row["evidence"]) for row in results.rows
+                          if row["candidate"].startswith("uri/")],
+                         [("uri/matching-leaf", "check"), ("uri/no-pin", "positive-control"),
+                          ("uri/wrong-pin", "positive-control"), ("uri/same-key-reissued", "positive-control")])
+
+    def test_uri_provider_file_is_written_under_mihomo_home(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(tls, "command") as command:
+            work = Path(root)
+            (work / "home").mkdir()
+            backend = mihomo.Mihomo(work / "mihomo", work / "home")
+            config = json.dumps(mihomo.uri_config("uri-matching-leaf"))
+            observed = backend.observe("matching-leaf", config, work, "uri-matching-leaf", None, "100",
+                                       outbound="uri-probe", provider="hysteria2://test-only", used="uri-probe[x]")
+            self.assertFalse(observed.check_ok)
+            self.assertEqual((work / "home/uri-providers/uri-matching-leaf.txt").read_text(encoding="utf-8"),
+                             "hysteria2://test-only\n")
+            self.assertEqual(command.call_args.args[0][-2].read_text(encoding="utf-8"), config)
 
     def test_missing_downloaded_binary_cannot_pass(self):
         with tempfile.TemporaryDirectory() as root, patch.object(tls, "checked") as command:
@@ -377,6 +540,31 @@ source "$1" --download-mihomo-only "$2"
             self.assertEqual(json.loads(path.read_text()),
                              {"protocol": "-", "candidate": "-", "verdict": "fail", "evidence": "internal"})
             self.assertEqual(stderr.getvalue(), path.read_text())
+
+
+def vmess_payload(uri):
+    return json.loads(base64.b64decode(uri.removeprefix("vmess://"), validate=True))
+
+
+_UUID = "00000000-0000-4000-8000-000000000002"
+LEGACY_URIS = {
+    "hysteria2": "hysteria2://test%20only@127.0.0.1:443?sni=node.example.com&alpn=h3"
+                 "&insecure=1&allowInsecure=1#hysteria2-443",
+    "tuic": f"tuic://{_UUID}:test-only@127.0.0.1:443?congestion_control=bbr&alpn=h3&sni=node.example.com"
+            "&insecure=1&allowInsecure=1#tuic-443",
+    "trojan-tls": "trojan://test-only@127.0.0.1:443?security=tls&insecure=1&allowInsecure=1"
+                  "&sni=node.example.com&fp=chrome&type=tcp#trojan-tls-443",
+    "vless-tls": f"vless://{_UUID}@127.0.0.1:443?encryption=none&flow=xtls-rprx-vision&security=tls"
+                 "&sni=node.example.com&fp=chrome&insecure=1&allowInsecure=1&type=tcp#vless-tls-443",
+    "vless-ws-tls": f"vless://{_UUID}@127.0.0.1:443?encryption=none&security=tls&sni=node.example.com&fp=chrome"
+                    "&insecure=1&allowInsecure=1&type=ws&host=node.example.com&path=%2Ftest#vless-ws-tls-443",
+    "anytls": "anytls://test-only@127.0.0.1:443/?sni=node.example.com&insecure=1&allowInsecure=1#anytls-443",
+    "vmess-ws-tls": "vmess://" + base64.b64encode(json.dumps({
+        "v": 2, "ps": "vmess-ws-tls-443", "add": "127.0.0.1", "port": 443, "id": _UUID, "aid": 0,
+        "scy": "aes-128-gcm", "net": "ws", "type": "none", "host": "node.example.com", "path": "/test",
+        "tls": "tls", "sni": "node.example.com", "alpn": "http/1.1", "fp": "chrome", "insecure": "1",
+    }, separators=(",", ":")).encode()).decode(),
+}
 
 
 if __name__ == "__main__":

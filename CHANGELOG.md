@@ -2,11 +2,23 @@
 
 ## 未发布
 
-- 链式代理可以导入 TUIC v5（`tuic://`）和 AnyTLS（`anytls://`）分享链接作为出口（#215）。TUIC 是原生 QUIC，只能作为 Chain 的第一跳，需要 shoes v0.3.8 及以上稳定版，支持 `udp_relay_mode` 的 native 和 quic；AnyTLS 可以放在任意一跳，UDP 走 UDP-over-TCP，不支持 Reality。有这些节点时链式代理状态同样写进 `chain_proxy_extended`；v0.3.8 不认识这两种节点，回退到 v0.3.8 会读不出管理状态，降级前请先删除它们，`self-update` 换到 v0.3.8 及更早版本会被拒绝，加 `--allow-downgrade` 才放行。
-- 链式代理可以导入 Hysteria2 分享链接（`hysteria2://`、`hy2://`）作为出口，支持 Salamander 混淆、端口跳跃和证书指纹；Hysteria2 只能作为 Chain 的第一跳，需要 shoes v0.3.8 及以上稳定版（#215）。有 Hysteria2 节点时链式代理状态写进新字段 `chain_proxy_extended`，v0.2.1 仍能读取；降级前请先删除这些节点；有这些节点时 `self-update` 换到 v0.3.7 及更早版本会被拒绝，加 `--allow-downgrade` 才放行。
-- 默认 shoes 升级到 v0.4.0（commit `9ca63e80`）。ping-rust 生成的配置不含 v0.4.0 删除的字段，受管协议和 state 格式不变，已有节点无需迁移，也不需要重新导出客户端配置。请先升级 ping-rust，再升级 shoes。
-- 仍装着 v0.3.8 源码构建的节点保留热重载。
-- 行为变化：v0.4.0 的 VLESS/VMess 入站对 XUDP 先按主机名匹配规则，链式代理的域名规则也作用于经 XUDP 的 UDP；命中规则而出口不支持 UDP 时请求失败。
+- 链式代理可以导入 TUIC v5（`tuic://`）和 AnyTLS（`anytls://`）分享链接作为出口（#263，#215 的第 2 步）。TUIC 是原生 QUIC，只能作为 Chain 的第一跳，需要 shoes v0.3.8 及以上稳定版，支持 `udp_relay_mode` 的 native 和 quic；AnyTLS 可以放在任意一跳，UDP 走 UDP-over-TCP，不支持 Reality。有这些节点时链式代理状态同样写进 `chain_proxy_extended`；v0.3.8 不认识这两种节点，回退到 v0.3.8 会读不出管理状态，降级前请先删除它们，`self-update` 换到 v0.3.8 及更早版本会被拒绝，加 `--allow-downgrade` 才放行。
+
+## 0.3.8
+
+- 自动申请证书：Hysteria2、TUIC、VLESS-TLS-Vision、VLESS-WS-TLS、Trojan-TLS、VMess-WS-TLS、AnyTLS（TLS 模式）和 NaiveProxy 可以向 Let's Encrypt 申请受信任证书，菜单在端口之后多一步“证书来源”，命令行用 `prs add … --acme`；`ping-rust-acme.timer` 每天两次检查续期，shoes v0.3.5 及以上换证不重载配置、不断开连接；新增 `prs acme status`、`prs acme renew [--force]`（#252、#255）。签发和续期时临时占用 TCP 80。只在 CI 里用 Pebble 测试 CA 验证过，未向真实 Let's Encrypt 签发过证书。
+- 链式代理可以导入 Hysteria2 出口（`hysteria2://`、`hy2://`），支持 Salamander 混淆、端口跳跃、`sni`、`alpn`、`insecure` 和 `pinSHA256`；Hysteria2 只能作为 Chain 的第一跳，需要 shoes v0.3.8 及以上稳定版（#259，#215 的第 1 步）。有 Hysteria2 节点时链式代理状态写进新字段 `chain_proxy_extended`，v0.2.1 仍能读取；这时 `self-update` 拒绝换到 v0.3.7 及更早版本，`--allow-downgrade` 明确放行。
+- 默认 shoes 升级到 v0.4.0（commit `9ca63e80`，#254）。ping-rust 生成的配置不含 v0.4.0 删除的字段，受管协议不变，已有节点无需迁移，也不需要重新导出客户端配置。请先升级 ping-rust，再升级 shoes。仍装着 v0.3.7、v0.3.8 源码构建的节点保留热重载。
+- 行为变化：v0.4.0 的 VLESS/VMess 入站对 XUDP 先按主机名匹配规则，链式代理的域名规则也作用于经 XUDP 的 UDP；命中规则而出口不支持 UDP 时请求失败（#254）。
+- 行为变化：链式 H2MUX 从 shoes v0.4.0 起共享连接，并按设置的连接数或 streams 限制工作；v0.4.0 之前这些限制不生效，只有 padding 生效（#254 审查）。
+- 修复 H2MUX 最大 streams 模式写出 shoes v0.4.0 拒绝的字段：只写 `max_streams` 和 `padding`，读盘、恢复备份、升级 shoes 和修改链式设置时自动转换旧写法（#249）。
+- 链式代理导入分享链接的修复：Shadowsocks 2022 多用户链接（#243）；密码含 `/`、`?`、`#` 的旧式 Shadowsocks 链接（#244）；IPv6 链接地址多一层方括号、默认 SNI 带方括号、旧式 ss 链接漏检插件，Reality 的 SNI 是 IP 时改为导入时报错（#248）；带 `fm` 的 VLESS-Sudoku 链接和带 `headerType` 伪装的 TCP 链接明确拒绝，VMess 接受带方括号的 IPv6 和 v2rayN 等客户端的字段写法，协议组合仍只收 AEAD + WebSocket + TLS（#256）。
+- 分享链接、二维码和 NekoBox 导出里密码和名称的空格编码为 `%20`，不再写成 `+`（#253）。
+- 有节点使用自动申请的证书时，`self-update` 拒绝换到 v0.3.7 及更早版本，`--allow-downgrade` 明确放行；`uninstall --purge` 一并删除恢复备份时自动留下的 `/etc/shoes.pre-restore-<时间戳>`；恢复备份后确认服务保持运行，起不来时回滚原配置和服务（#257）。
+- CI 与流程：Claude 接手规划、实现、审查和回修，`PR Merge Gate` 改为核对 Claude 会话的独立审查结论，修掉三个误报，检查未跑完时发 pending（#245、#246、#250、#251）；升级 install-action，rust-cache 固定正式版 v2.9.3（#247）；分支推送不再重复跑 CI，PR 新提交取消旧运行（#260）。不放宽任何门禁。
+- Cargo.toml、Cargo.lock 和当前版本文档同步为 0.3.8。state 格式只在有 Hysteria2 链式节点时多出 `chain_proxy_extended`，其余不变。
+
+升级要求、降级限制与已知问题见 [v0.3.8 发版说明](docs/RELEASE_NOTES_v0.3.8.md)。
 
 ## 0.3.7
 

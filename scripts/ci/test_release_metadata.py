@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-VERSION = "0.3.7"
+VERSION = "0.3.8"
 
 
 class ReleaseMetadataTest(unittest.TestCase):
@@ -101,7 +101,7 @@ class ReleaseMetadataTest(unittest.TestCase):
             "两种情况都按以下顺序操作",
             "停用后备份会丢失原启用状态，删除后备份会缺少原节点和凭据",
             "包含两项功能同时启用的配置",
-            f"只有 ping-rust v{VERSION} 及以上、shoes v0.3.8 及以上稳定版才能恢复",
+            "只有 ping-rust v0.3.7 及以上、shoes v0.3.8 及以上稳定版才能恢复",
         ):
             with self.subTest(requirement=requirement):
                 self.assertIn(requirement, downgrade)
@@ -135,6 +135,35 @@ class ReleaseMetadataTest(unittest.TestCase):
         self.assertIn("只把 ping-rust 退回 v0.3.6、shoes 仍为 v0.3.8", actions)
         self.assertIn("[降级限制](#降级限制)", actions)
 
+    def test_release_notes_cover_v038_upgrade_order_and_downgrade_limits(self):
+        notes = (ROOT / "docs" / f"RELEASE_NOTES_v{VERSION}.md").read_text(encoding="utf-8")
+        summary = notes.split("## 本版变更\n", 1)[0]
+        self.assertIn("**请先升级 ping-rust，再升级 shoes。**", summary)
+        self.assertIn("**未向真实 Let's Encrypt 签发过证书**", notes)
+        changes = notes.split("## 本版变更\n", 1)[1].split("\n## ", 1)[0]
+        for requirement in (
+            "XUDP 先按主机名匹配规则",
+            "H2MUX 客户端共享连接，并按设置的连接数或 streams 限制工作",
+        ):
+            with self.subTest(requirement=requirement):
+                self.assertIn(requirement, changes)
+        downgrade = notes.split("## 降级限制\n", 1)[1].split("\n## ", 1)[0]
+        for requirement in (
+            "降级前先删除使用自动证书的节点",
+            "`self-update` 会拒绝换到 v0.3.7 及更早版本",
+            "`--allow-downgrade`",
+            "`chain_proxy_extended`",
+            "链式代理启用时，旧版会拒绝所有修改，包括增删普通节点",
+            "旧版任何一次写入（例如添加或删除普通节点）都会丢掉 `chain_proxy_extended`",
+            "降级前请先删除所有 Hysteria2 链式节点",
+            "有这类节点时，`self-update` 会拒绝换到 v0.3.7 及更早版本，并列出节点名",
+            "直接用旧版 install.sh 或旧二进制安装、不经过 `self-update` 时，这些检查都不会生效",
+        ):
+            with self.subTest(requirement=requirement):
+                self.assertIn(requirement, downgrade)
+        actions = notes.split("## 升级后需要你操作的事项\n", 1)[1].split("\n## ", 1)[0]
+        self.assertTrue(actions.startswith("\n- **先升级 ping-rust，再升级 shoes。**"))
+
     def test_release_notes_only_upgrade_shoes_when_needed(self):
         notes = (ROOT / "docs" / f"RELEASE_NOTES_v{VERSION}.md").read_text(encoding="utf-8")
         upgrade = notes.split("## 升级与配置迁移\n", 1)[1].split("\n## ", 1)[0]
@@ -142,10 +171,10 @@ class ReleaseMetadataTest(unittest.TestCase):
             f"```bash\nsudo ping-rust self-update --version v{VERSION}\n```",
             upgrade,
         )
-        self.assertIn("已使用 shoes v0.3.7 时，只需更新 ping-rust", upgrade)
+        self.assertIn("已使用 shoes v0.3.8 时，只需更新 ping-rust", upgrade)
         self.assertRegex(
             upgrade,
-            r"仅在[^\n]*低于 v0\.3\.7[^\n]*确需升级[^\n]*\n\n"
+            r"仅在[^\n]*低于 v0\.4\.0[^\n]*确需升级[^\n]*\n\n"
             r"```bash\nsudo ping-rust update --method release\n```",
         )
 
@@ -154,7 +183,7 @@ class ReleaseMetadataTest(unittest.TestCase):
         upgrade = notes.split("## 升级与配置迁移\n", 1)[1].split("\n## ", 1)[0]
         self.assertRegex(
             upgrade,
-            r"继续使用 v0\.3\.7 固定 pin（`verified-pin`）[^\n]*升级到 v0\.3\.8 固定 pin[^\n]*\n\n"
+            r"继续使用 v0\.3\.8 固定 pin（`verified-pin`）[^\n]*升级到 v0\.4\.0 固定 pin[^\n]*\n\n"
             r"```bash\nsudo ping-rust update --method cargo\n```",
         )
         self.assertRegex(

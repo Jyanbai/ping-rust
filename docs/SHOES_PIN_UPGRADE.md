@@ -17,7 +17,7 @@ v0.3.6 对规则通配主机名不再接受旧的 `masks: '*.example.com'` 字�
 ## v0.4.0 升级记录
 
 - 上游 v0.3.8..v0.4.0 共 35 个提交。配置破坏性变更见上游 CHANGELOG 的 Breaking configuration changes：删除 `global_limits`、`client_proxy`、`client_proxies`、TLS 客户端 `shadowtls_password`、VMess `aead`/`force_aead`、TLS 服务端 `sni_targets`/`targets`/`default_target`，并对所有嵌套协议拒绝未知字段。ping-rust 生成的配置不含这些字段，`scripts/ci/validate-shoes-schema.sh` 对每种生成协议做负向检查。
-- H2MUX：`max_connections: 0` 被拒，`max_streams` 大于 0 时不能再写另外两个字段，已在 #249 适配（读盘、恢复备份、升级 shoes 时转换旧写法）。
+- H2MUX：`max_connections: 0` 被拒，`max_streams` 大于 0 时不能再写另外两个字段，已在 #249 适配（读盘、恢复备份、升级 shoes 时转换旧写法）。行为变化：上游 v0.4.0 CHANGELOG 写明 H2MUX 客户端从这一版起共享连接，并执行以前不生效的连接数和 streams 限制。链式节点开了 H2MUX 的，升级后出站连接按设置的连接数或 streams 限制多路复用，不再像 v0.3.8 那样只有 padding 生效。
 - WireGuard 默认 `tcp_buffer_size` 128 KiB、Fake DNS `state_file` 权限要求：ping-rust 不生成这两类配置。
 - 行为变化：VLESS/VMess 入站对 XUDP 先按主机名匹配规则，再查 DNS；发往上游代理的普通名字由上游解析。链式代理的域名规则因此作用于经 XUDP 的 UDP，`tests/chain_proxy_e2e.rs` 的 `xudp_hostname_rule_routes_udp_through_the_chain_exit` 覆盖。
 - `src/process.rs` 的 `RELOAD_DEBOUNCE` 仍为 5 秒，watcher 仍监听配置父目录，`src/file_watcher.rs` 只改了测试超时。`--version` 仍为三行；`--dry-run`、`generate-vless-encryption`、`generate-reality-keypair` 不变；`rust-version` 仍为 1.99.1。
