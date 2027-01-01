@@ -1000,7 +1000,7 @@ async fn ensure_installed_chain_quic_udp_routing(state: &ManagedState) -> Result
 #[cfg(test)]
 const QUIC_UDP_ROUTING_BLOCKER: Option<&str> = Some("无法确认版本");
 
-/// Hysteria2 出口要求已安装的 shoes 是 v0.3.8 及以上稳定版（与 QUIC 入站同一个门槛）。
+/// Hysteria2、TUIC 出口要求已安装的 shoes 是 v0.3.8 及以上稳定版（与 QUIC 入站同一个门槛）。
 async fn ensure_installed_native_quic_outbounds(state: &ManagedState) -> Result<()> {
     let Some(node) = state
         .chain_proxy
@@ -2848,9 +2848,18 @@ fn load_state_for_update() -> Result<ManagedState> {
     }
 }
 
-/// ping-rust v0.3.7 及更早版本读不懂的链式节点（目前是 Hysteria2）名称；没有受管状态时为空。
+/// 旧版 ping-rust 读不懂的链式节点。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ChainNodeUnknownToOldReleases {
+    pub name: String,
+    pub protocol: &'static str,
+    /// v0.3.8 认识 Hysteria2，但不认识 TUIC、AnyTLS。
+    pub unknown_to_v0_3_8: bool,
+}
+
+/// ping-rust v0.3.7 及更早版本读不懂的链式节点（Hysteria2、TUIC、AnyTLS）；没有受管状态时为空。
 /// 不用 sudo 时 /etc/shoes 是 0700，`try_exists` 会报错而不是把它当成不存在。
-pub(crate) fn chain_nodes_unknown_to_old_releases() -> Result<Vec<String>> {
+pub(crate) fn chain_nodes_unknown_to_old_releases() -> Result<Vec<ChainNodeUnknownToOldReleases>> {
     let path = Path::new(utils::STATE_FILE);
     if !path
         .try_exists()
@@ -2863,7 +2872,11 @@ pub(crate) fn chain_nodes_unknown_to_old_releases() -> Result<Vec<String>> {
         .nodes
         .iter()
         .filter(|node| node.unknown_to_v0_2_1())
-        .map(|node| node.name.clone())
+        .map(|node| ChainNodeUnknownToOldReleases {
+            name: node.name.clone(),
+            protocol: node.protocol_name(),
+            unknown_to_v0_3_8: node.unknown_to_v0_3_8(),
+        })
         .collect())
 }
 

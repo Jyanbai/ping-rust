@@ -18,7 +18,7 @@ use uuid::Uuid;
 use crate::{client::VMESS_WS_TLS_CIPHER, h2mux::H2MuxOptions, utils};
 
 #[cfg(test)]
-mod hysteria2_e2e_tests;
+mod outbound_e2e_tests;
 pub(crate) mod routing_presets;
 mod state;
 #[allow(unused_imports)]
@@ -98,7 +98,7 @@ impl ChainNode {
         self.client.protocol.supports_udp_over_tcp()
     }
 
-    /// shoes 只允许原生 QUIC 出口（Hysteria2）放在 client chain 的第一跳。
+    /// shoes 只允许原生 QUIC 出口（Hysteria2、TUIC）放在 client chain 的第一跳。
     pub fn first_hop_only(&self) -> bool {
         self.client.protocol.is_native_quic()
     }
@@ -108,9 +108,14 @@ impl ChainNode {
         self.client.protocol.is_native_quic()
     }
 
-    /// v0.2.1 不认识的节点类型。只要有一个，整份链式代理状态就写进扩展字段。
+    /// v0.2.1 不认识的节点类型（Hysteria2、TUIC、AnyTLS）。只要有一个，整份链式代理状态就写进扩展字段。
     pub(crate) fn unknown_to_v0_2_1(&self) -> bool {
-        self.client.protocol.is_native_quic()
+        self.client.protocol.unknown_to_v0_2_1()
+    }
+
+    /// v0.3.8 只认识 Hysteria2，不认识 TUIC、AnyTLS：读到这些节点时整份 state 读取失败。
+    pub(crate) fn unknown_to_v0_3_8(&self) -> bool {
+        self.client.protocol.unknown_to_v0_3_8()
     }
 }
 
@@ -118,7 +123,7 @@ impl ChainNode {
 pub struct ShoesClientConfig {
     pub address: String,
     pub protocol: ShoesClientProtocol,
-    /// 原生 QUIC 出口（Hysteria2）的 TLS 设置。其他协议没有这个字段，已有节点的 state 不变。
+    /// 原生 QUIC 出口（Hysteria2、TUIC）的 TLS 设置。其他协议没有这个字段，已有节点的 state 不变。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quic_settings: Option<QuicClientSettings>,
 }
@@ -145,6 +150,13 @@ pub enum Hysteria2Obfs {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Hysteria2Hopping {
     pub ports: String,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TuicUdpRelayMode {
+    Native,
+    Quic,
 }
 
 #[derive(Serialize)]
@@ -228,6 +240,21 @@ pub enum ShoesClientProtocol {
         #[serde(default = "default_true")]
         udp_enabled: bool,
     },
+    /// TUIC v5，原生 QUIC，只能作为第一跳；TLS 设置在节点的 `quic_settings`。
+    Tuic {
+        uuid: String,
+        password: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        udp_relay_mode: Option<TuicUdpRelayMode>,
+        #[serde(default = "default_true")]
+        udp_enabled: bool,
+    },
+    /// AnyTLS，总是套在 `Tls` 里；UDP 走 UDP-over-TCP。
+    Anytls {
+        password: String,
+        #[serde(default = "default_true")]
+        udp_enabled: bool,
+    },
     Reality {
         public_key: String,
         short_id: String,
@@ -296,6 +323,8 @@ impl ShoesClientProtocol {
             Self::Vmess { .. } => "VMess",
             Self::Trojan { .. } => "Trojan",
             Self::Hysteria2 { .. } => "Hysteria2",
+            Self::Tuic { .. } => "TUIC",
+            Self::Anytls { .. } => "AnyTLS",
             Self::Reality { protocol, .. } => match protocol.as_ref() {
                 Self::Vless { .. } => "VLESS-Reality",
                 _ => "Reality",
@@ -309,6 +338,7 @@ impl ShoesClientProtocol {
                 },
                 Self::Vless { .. } => "VLESS-TLS",
                 Self::Trojan { .. } => "Trojan-TLS",
+                Self::Anytls { .. } => "AnyTLS",
                 Self::Http { .. } => "HTTPS",
                 _ => "TLS",
             },
@@ -323,7 +353,9 @@ impl ShoesClientProtocol {
             | Self::Vless { udp_enabled, .. }
             | Self::Vmess { udp_enabled, .. }
             // Hysteria2 走原生 QUIC 数据报，不是 UDP-over-TCP，但对菜单的含义相同：出口能转发 UDP。
-            | Self::Hysteria2 { udp_enabled, .. } => *udp_enabled,
+            | Self::Hysteria2 { udp_enabled, .. }
+            | Self::Tuic { udp_enabled, .. }
+            | Self::Anytls { udp_enabled, .. } => *udp_enabled,
             // shoes 0.3.6 still leaves Trojan UDP client handling unimplemented.
             Self::Trojan { .. } => false,
             Self::Reality { protocol, .. }
@@ -334,7 +366,27 @@ impl ShoesClientProtocol {
     }
 
     fn is_native_quic(&self) -> bool {
-        matches!(self, Self::Hysteria2 { .. })
+        matches!(self, Self::Hysteria2 { .. } | Self::Tuic { .. })
+    }
+
+    fn unknown_to_v0_2_1(&self) -> bool {
+        match self {
+            Self::Hysteria2 { .. } | Self::Tuic { .. } | Self::Anytls { .. } => true,
+            Self::Reality { protocol, .. }
+            | Self::Tls { protocol, .. }
+            | Self::Websocket { protocol, .. } => protocol.unknown_to_v0_2_1(),
+            _ => false,
+        }
+    }
+
+    fn unknown_to_v0_3_8(&self) -> bool {
+        match self {
+            Self::Tuic { .. } | Self::Anytls { .. } => true,
+            Self::Reality { protocol, .. }
+            | Self::Tls { protocol, .. }
+            | Self::Websocket { protocol, .. } => protocol.unknown_to_v0_3_8(),
+            _ => false,
+        }
     }
 }
 
@@ -368,7 +420,8 @@ pub fn parse_share_uri_with_notices(input: &str) -> Result<(ChainNode, Vec<Strin
         .context("分享链接必须包含 ://")?;
     let node = match scheme.as_str() {
         "hy2" | "hysteria2" => return parse_hysteria2(input),
-        "tuic" => bail!("ping-rust 目前不支持将 TUIC 作为链式代理出口"),
+        "tuic" => return parse_tuic(input),
+        "anytls" => return parse_anytls(input),
         "wireguard" | "wg" | "warp" => {
             bail!("ping-rust 目前不支持将 WireGuard/WARP 作为链式代理出口")
         }
@@ -379,10 +432,6 @@ pub fn parse_share_uri_with_notices(input: &str) -> Result<(ChainNode, Vec<Strin
         "vless" => parse_vless(input),
         "trojan" => parse_trojan(input),
         "vmess" => parse_vmess(input),
-        "anytls" => bail!(
-            "当前版本尚未启用 {} 分享链接导入；未验证的格式不会被近似转换",
-            scheme
-        ),
         _ => bail!("不支持的链式代理分享链接协议：{scheme}"),
     }?;
     Ok((node, Vec::new()))
@@ -421,21 +470,13 @@ fn parse_hysteria2(input: &str) -> Result<(ChainNode, Vec<String>)> {
         bail!("Hysteria2 分享链接缺少服务器地址");
     }
 
-    let mut query = BTreeMap::new();
-    for (key, value) in url.query_pairs() {
-        let key = key.to_ascii_lowercase();
-        if query.insert(key.clone(), value.into_owned()).is_some() {
-            bail!("Hysteria2 分享链接重复了参数 {key}");
-        }
-    }
-    let mut ignored = Vec::new();
-    for key in query.keys() {
-        if HYSTERIA2_IGNORED_PARAMETERS.contains(&key.as_str()) {
-            ignored.push(key.as_str());
-        } else if !HYSTERIA2_PARAMETERS.contains(&key.as_str()) {
-            bail!("Hysteria2 分享链接包含 ping-rust 不认识的参数 {key}；为避免生成不同的配置，已拒绝导入");
-        }
-    }
+    let query = unique_query(&url, "Hysteria2")?;
+    let ignored = check_parameters(
+        &query,
+        "Hysteria2",
+        &HYSTERIA2_PARAMETERS,
+        &HYSTERIA2_IGNORED_PARAMETERS,
+    )?;
     let mut notices = Vec::new();
     if !ignored.is_empty() {
         notices.push(format!(
@@ -485,16 +526,69 @@ fn parse_hysteria2(input: &str) -> Result<(ChainNode, Vec<String>)> {
     if fingerprint.is_some() {
         notices.push("服务器证书按 pinSHA256 指纹校验，不检查签发机构".to_owned());
     } else if insecure {
-        notices.push("链接要求不校验服务器证书（insecure=1），连接可能被冒充".to_owned());
+        notices.push(INSECURE_NOTICE.to_owned());
     }
-    let settings = QuicClientSettings {
+    let settings = native_quic_settings(&url, &query, insecure, fingerprint);
+
+    let protocol = ShoesClientProtocol::Hysteria2 {
+        password,
+        obfs,
+        hopping,
+        udp_enabled: true,
+    };
+    let mut node = build_node(&url, protocol)?;
+    node.client.quic_settings = Some(settings).filter(|settings| !settings.is_default());
+    Ok((node, notices))
+}
+
+const INSECURE_NOTICE: &str = "链接要求不校验服务器证书（insecure=1），连接可能被冒充";
+
+/// 查询参数的键不区分大小写；同一个参数出现两次时拒绝，不猜用哪一个。
+fn unique_query(url: &Url, protocol: &str) -> Result<BTreeMap<String, String>> {
+    let mut query = BTreeMap::new();
+    for (key, value) in url.query_pairs() {
+        let key = key.to_ascii_lowercase();
+        if query.insert(key.clone(), value.into_owned()).is_some() {
+            bail!("{protocol} 分享链接重复了参数 {key}");
+        }
+    }
+    Ok(query)
+}
+
+/// 认识的参数照常转换；只影响本机偏好、shoes 没有对应设置的参数忽略并返回，由调用方提醒；
+/// 其他参数一律拒绝，不近似转换。
+fn check_parameters<'a>(
+    query: &'a BTreeMap<String, String>,
+    protocol: &str,
+    known: &[&str],
+    ignored: &[&str],
+) -> Result<Vec<&'a str>> {
+    let mut skipped = Vec::new();
+    for key in query.keys() {
+        if ignored.contains(&key.as_str()) {
+            skipped.push(key.as_str());
+        } else if !known.contains(&key.as_str()) {
+            bail!("{protocol} 分享链接包含 ping-rust 不认识的参数 {key}；为避免生成不同的配置，已拒绝导入");
+        }
+    }
+    Ok(skipped)
+}
+
+/// Hysteria2 和 TUIC 共用的 `quic_settings`：SNI（没写时用域名地址）、ALPN、证书校验和指纹。
+fn native_quic_settings(
+    url: &Url,
+    query: &BTreeMap<String, String>,
+    insecure: bool,
+    fingerprint: Option<String>,
+) -> QuicClientSettings {
+    QuicClientSettings {
         verify: !insecure && fingerprint.is_none(),
         sni_hostname: query
             .get("sni")
             .or_else(|| query.get("peer"))
             .filter(|value| !value.is_empty())
             .cloned()
-            .or_else(|| domain_sni(&url)),
+            .or_else(|| domain_sni(url)),
         alpn_protocols: query
             .get("alpn")
             .map(|value| {
@@ -507,17 +601,132 @@ fn parse_hysteria2(input: &str) -> Result<(ChainNode, Vec<String>)> {
             })
             .unwrap_or_default(),
         server_fingerprints: fingerprint.into_iter().collect(),
-    };
+    }
+}
 
-    let protocol = ShoesClientProtocol::Hysteria2 {
+/// TUIC 链接里 shoes 没有对应设置、只影响本机性能的参数：忽略并提醒。
+const TUIC_IGNORED_PARAMETERS: [&str; 3] =
+    ["congestion_control", "reduce_rtt", "zero_rtt_handshake"];
+const TUIC_PARAMETERS: [&str; 7] = [
+    "sni",
+    "alpn",
+    "insecure",
+    "allowinsecure",
+    "allow_insecure",
+    "udp_relay_mode",
+    "disable_sni",
+];
+
+fn parse_tuic(input: &str) -> Result<(ChainNode, Vec<String>)> {
+    let url = Url::parse(input).context("TUIC 分享链接格式无效")?;
+    let uuid = decode_component(url.username())?;
+    // shoes 只接受 32 或 36 个字符的十六进制 UUID；Uuid::parse_str 还接受带花括号和 urn: 的写法。
+    if !matches!(uuid.len(), 32 | 36) || Uuid::parse_str(&uuid).is_err() {
+        bail!("TUIC 链接的用户名必须是 UUID（uuid:password@主机:端口）");
+    }
+    let password = url
+        .password()
+        .map(decode_component)
+        .transpose()?
+        .filter(|password| !password.is_empty())
+        .context("TUIC 密码不能为空（uuid:password@主机:端口）")?;
+    if password.chars().any(char::is_control) {
+        bail!("TUIC 密码不能包含控制字符");
+    }
+
+    let query = unique_query(&url, "TUIC")?;
+    let ignored = check_parameters(&query, "TUIC", &TUIC_PARAMETERS, &TUIC_IGNORED_PARAMETERS)?;
+    let mut notices = Vec::new();
+    if !ignored.is_empty() {
+        notices.push(format!(
+            "已忽略 {}：shoes 的 TUIC 客户端自己选择拥塞控制，不使用 0-RTT",
+            ignored.join("、")
+        ));
+    }
+    if query
+        .get("disable_sni")
+        .is_some_and(|value| !matches!(value.as_str(), "" | "0" | "false"))
+    {
+        bail!("shoes 的 TUIC 客户端总是发送 SNI，不支持 disable_sni=1；为避免生成不同的配置，已拒绝导入");
+    }
+    let udp_relay_mode = match query.get("udp_relay_mode").map(String::as_str) {
+        None | Some("") => None,
+        Some("native") => Some(TuicUdpRelayMode::Native),
+        Some("quic") => Some(TuicUdpRelayMode::Quic),
+        Some(other) => bail!("不支持的 TUIC udp_relay_mode {other}，只支持 native 或 quic"),
+    };
+    let insecure = query_flag_map(&query, &["insecure", "allowinsecure", "allow_insecure"]);
+    if insecure {
+        notices.push(INSECURE_NOTICE.to_owned());
+    }
+    let settings = native_quic_settings(&url, &query, insecure, None);
+
+    let protocol = ShoesClientProtocol::Tuic {
+        uuid,
         password,
-        obfs,
-        hopping,
+        udp_relay_mode,
         udp_enabled: true,
     };
     let mut node = build_node(&url, protocol)?;
     node.client.quic_settings = Some(settings).filter(|settings| !settings.is_default());
     Ok((node, notices))
+}
+
+/// AnyTLS 链接里只影响客户端外观、shoes 不模拟的参数：忽略并提醒。
+const ANYTLS_IGNORED_PARAMETERS: [&str; 1] = ["fp"];
+const ANYTLS_PARAMETERS: [&str; 5] = ["sni", "servername", "insecure", "allowinsecure", "security"];
+
+fn parse_anytls(input: &str) -> Result<(ChainNode, Vec<String>)> {
+    let url = Url::parse(input).context("AnyTLS 分享链接格式无效")?;
+    let mut password = decode_component(url.username())?;
+    if let Some(secret) = url.password() {
+        // 密码里没有转义的冒号会被 URL 解析成用户名和密码两段，原样拼回。
+        password = format!("{password}:{}", decode_component(secret)?);
+    }
+    if password.is_empty() {
+        bail!("AnyTLS 密码不能为空");
+    }
+    if password.chars().any(char::is_control) {
+        bail!("AnyTLS 密码不能包含控制字符");
+    }
+
+    let query = unique_query(&url, "AnyTLS")?;
+    let reality = "AnyTLS+Reality 没有标准分享链接，shoes 链式出口也只支持 TLS 外层；已拒绝导入";
+    match query.get("security").map(String::as_str) {
+        None | Some("" | "tls") => {}
+        Some("reality") => bail!(reality),
+        Some(other) => bail!("不支持的 AnyTLS security={other}，只支持 tls"),
+    }
+    if query.contains_key("pbk") || query.contains_key("sid") {
+        bail!(reality);
+    }
+    let ignored = check_parameters(
+        &query,
+        "AnyTLS",
+        &ANYTLS_PARAMETERS,
+        &ANYTLS_IGNORED_PARAMETERS,
+    )?;
+    let mut notices = Vec::new();
+    if !ignored.is_empty() {
+        notices.push(format!(
+            "已忽略 {}：shoes 不模拟浏览器 TLS 指纹",
+            ignored.join("、")
+        ));
+    }
+    let insecure = query_flag_map(&query, &["insecure", "allowinsecure"]);
+    if insecure {
+        notices.push(INSECURE_NOTICE.to_owned());
+    }
+    let protocol = ShoesClientProtocol::Tls {
+        verify: !insecure,
+        sni_hostname: required_sni(&url, &query)?,
+        vision: false,
+        protocol: Box::new(ShoesClientProtocol::Anytls {
+            password,
+            udp_enabled: true,
+        }),
+    };
+    Ok((build_node(&url, protocol)?, notices))
 }
 
 impl QuicClientSettings {
@@ -2095,6 +2304,223 @@ mod tests {
         }
     }
 
+    const TUIC_UUID: &str = "01234567-89ab-4def-8123-456789abcdef";
+
+    #[test]
+    fn parses_tuic_links_into_native_quic_nodes() {
+        // ping-rust 自己导出的自签 TUIC 链接。
+        let (node, notices) = parse_share_uri_with_notices(&format!(
+            "tuic://{TUIC_UUID}:p%40ss@203.0.113.10:8443?congestion_control=bbr&alpn=h3&sni=tuic.example.com&insecure=1&allowInsecure=1#edge"
+        ))
+        .unwrap();
+        assert_eq!(node.name, "edge");
+        assert_eq!(node.protocol_name(), "TUIC");
+        assert_eq!(node.address(), "203.0.113.10:8443");
+        assert!(node.first_hop_only());
+        assert!(node.needs_native_quic_client());
+        assert!(node.unknown_to_v0_2_1());
+        assert!(node.supports_udp_over_tcp());
+        assert!(!node.h2mux_eligible());
+        assert_eq!(
+            node.client.protocol,
+            ShoesClientProtocol::Tuic {
+                uuid: TUIC_UUID.to_owned(),
+                password: "p@ss".to_owned(),
+                udp_relay_mode: None,
+                udp_enabled: true,
+            }
+        );
+        assert_eq!(
+            node.client.quic_settings,
+            Some(QuicClientSettings {
+                verify: false,
+                sni_hostname: Some("tuic.example.com".to_owned()),
+                alpn_protocols: vec!["h3".to_owned()],
+                server_fingerprints: Vec::new(),
+            })
+        );
+        assert!(notices
+            .iter()
+            .any(|notice| notice.contains("congestion_control")));
+        assert!(notices.iter().any(|notice| notice.contains("insecure=1")));
+        let value = node.shoes_value().unwrap();
+        assert_eq!(value["protocol"]["type"], "tuic");
+        assert_eq!(value["protocol"]["uuid"], TUIC_UUID);
+        assert!(value["protocol"].get("udp_relay_mode").is_none());
+
+        // 域名地址当 SNI，udp_relay_mode=quic 原样传给 shoes。
+        let (node, notices) = parse_share_uri_with_notices(&format!(
+            "tuic://{}:secret@tuic.example.com:443?udp_relay_mode=quic&disable_sni=0",
+            TUIC_UUID.replace('-', "")
+        ))
+        .unwrap();
+        assert!(notices.is_empty(), "{notices:?}");
+        let value = node.shoes_value().unwrap();
+        assert_eq!(value["protocol"]["udp_relay_mode"], "quic");
+        assert_eq!(value["quic_settings"]["sni_hostname"], "tuic.example.com");
+        assert!(value["quic_settings"].get("verify").is_none());
+        let reloaded: ChainNode =
+            serde_json::from_str(&serde_json::to_string(&node).unwrap()).unwrap();
+        assert_eq!(reloaded, node);
+    }
+
+    #[test]
+    fn rejects_invalid_tuic_links() {
+        for (uri, expected) in [
+            (
+                "tuic://not-a-uuid:secret@203.0.113.10:443".to_owned(),
+                "UUID",
+            ),
+            (
+                "tuic://{01234567-89ab-4def-8123-456789abcdef}:secret@203.0.113.10:443".to_owned(),
+                "UUID",
+            ),
+            (
+                format!("tuic://{TUIC_UUID}@203.0.113.10:443"),
+                "密码不能为空",
+            ),
+            (format!("tuic://{TUIC_UUID}:secret@203.0.113.10"), "端口"),
+            (
+                format!("tuic://{TUIC_UUID}:secret@203.0.113.10:443?udp_relay_mode=raw"),
+                "native 或 quic",
+            ),
+            (
+                format!("tuic://{TUIC_UUID}:secret@203.0.113.10:443?disable_sni=1"),
+                "disable_sni",
+            ),
+            (
+                format!("tuic://{TUIC_UUID}:secret@203.0.113.10:443?heartbeat=10s"),
+                "不认识的参数 heartbeat",
+            ),
+            (
+                format!("tuic://{TUIC_UUID}:secret@203.0.113.10:443?alpn=h3&alpn=h2"),
+                "重复了参数 alpn",
+            ),
+        ] {
+            let error = match parse_share_uri(&uri) {
+                Ok(node) => panic!("accepted {uri}: {node:?}"),
+                Err(error) => format!("{error:#}"),
+            };
+            assert!(error.contains(expected), "{uri}: {error}");
+        }
+    }
+
+    #[test]
+    fn parses_anytls_links_into_tls_wrapped_nodes() {
+        // ping-rust 自己导出的自签 AnyTLS 链接。
+        let (node, notices) = parse_share_uri_with_notices(
+            "anytls://p%40ss:word@203.0.113.10:8443/?sni=anytls.example.com&insecure=1&allowInsecure=1&fp=chrome#edge",
+        )
+        .unwrap();
+        assert_eq!(node.name, "edge");
+        assert_eq!(node.protocol_name(), "AnyTLS");
+        assert!(!node.first_hop_only());
+        assert!(!node.needs_native_quic_client());
+        assert!(node.unknown_to_v0_2_1());
+        assert!(node.supports_udp_over_tcp());
+        assert!(!node.h2mux_eligible());
+        assert_eq!(node.client.quic_settings, None);
+        assert_eq!(
+            node.client.protocol,
+            ShoesClientProtocol::Tls {
+                verify: false,
+                sni_hostname: "anytls.example.com".to_owned(),
+                vision: false,
+                protocol: Box::new(ShoesClientProtocol::Anytls {
+                    password: "p@ss:word".to_owned(),
+                    udp_enabled: true,
+                }),
+            }
+        );
+        assert!(notices.iter().any(|notice| notice.contains("fp")));
+        assert!(notices.iter().any(|notice| notice.contains("insecure=1")));
+        let value = node.shoes_value().unwrap();
+        assert_eq!(value["protocol"]["type"], "tls");
+        assert_eq!(value["protocol"]["protocol"]["type"], "anytls");
+
+        // 没写 SNI 时用服务器地址，默认校验证书。
+        let (node, notices) =
+            parse_share_uri_with_notices("anytls://secret@anytls.example.com:443?security=tls")
+                .unwrap();
+        assert!(notices.is_empty(), "{notices:?}");
+        let ShoesClientProtocol::Tls {
+            verify,
+            sni_hostname,
+            ..
+        } = &node.client.protocol
+        else {
+            panic!("expected a TLS-wrapped AnyTLS node");
+        };
+        assert!(*verify);
+        assert_eq!(sni_hostname, "anytls.example.com");
+    }
+
+    #[test]
+    fn rejects_invalid_anytls_links() {
+        let public_key = URL_SAFE_NO_PAD.encode([7_u8; 32]);
+        for (uri, expected) in [
+            ("anytls://@203.0.113.10:443".to_owned(), "密码不能为空"),
+            (
+                format!(
+                    "anytls://secret@203.0.113.10:443?security=reality&pbk={public_key}&sid=01"
+                ),
+                "Reality",
+            ),
+            (
+                format!("anytls://secret@203.0.113.10:443?pbk={public_key}"),
+                "Reality",
+            ),
+            (
+                "anytls://secret@203.0.113.10:443?security=none".to_owned(),
+                "只支持 tls",
+            ),
+            (
+                "anytls://secret@203.0.113.10:443?padding=1".to_owned(),
+                "不认识的参数 padding",
+            ),
+        ] {
+            let error = match parse_share_uri(&uri) {
+                Ok(node) => panic!("accepted {uri}: {node:?}"),
+                Err(error) => format!("{error:#}"),
+            };
+            assert!(error.contains(expected), "{uri}: {error}");
+        }
+    }
+
+    #[test]
+    fn pinned_shoes_accepts_imported_tuic_and_anytls_nodes() {
+        let Some(binary) = crate::shoes_e2e::shoes_binary(
+            "chain_proxy::tests::pinned_shoes_accepts_imported_tuic_and_anytls_nodes",
+            &[
+                crate::shoes_e2e::SHOES_E2E_BIN,
+                crate::shoes_e2e::TEST_SHOES,
+            ],
+        ) else {
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("probe.yaml");
+        for uri in [
+            format!("tuic://{TUIC_UUID}:secret@203.0.113.10:8443?sni=tuic.example.com&alpn=h3&insecure=1"),
+            format!("tuic://{TUIC_UUID}:secret@[2001:db8::1]:443?udp_relay_mode=quic"),
+            "anytls://secret@203.0.113.10:8443/?sni=anytls.example.com&insecure=1".to_owned(),
+            "anytls://secret@anytls.example.com:443".to_owned(),
+        ] {
+            let node = parse_share_uri(&uri).unwrap();
+            std::fs::write(&path, probe_config(&node, 19080).unwrap()).unwrap();
+            let output = std::process::Command::new(&binary)
+                .arg("--dry-run")
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{uri}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
     #[test]
     fn pinned_shoes_accepts_imported_hysteria2_nodes() {
         let Some(binary) = crate::shoes_e2e::shoes_binary(
@@ -2155,7 +2581,7 @@ mod tests {
 
     #[test]
     fn rejects_unimplemented_outbounds_and_invalid_combinations() {
-        // Hysteria2 自本 PR 起可以导入，覆盖见 parses_hysteria2_links_into_native_quic_nodes。
+        // Hysteria2、TUIC、AnyTLS 已可以导入（见各自的解析测试）；这条 TUIC 链接的用户名不是 UUID，仍应拒绝。
         for uri in [
             "tuic://id:secret@example.com:443",
             "wireguard://example.com:51820",

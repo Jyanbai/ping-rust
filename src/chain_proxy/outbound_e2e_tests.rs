@@ -1,4 +1,4 @@
-//! Hysteria2 链式出口对真实 sing-box 服务端的端到端测试。
+//! Hysteria2、TUIC、AnyTLS 链式出口对真实 sing-box 服务端的端到端测试。
 //!
 //! 需要固定版本的 shoes（`PING_RUST_SHOES_E2E_BIN`）和 sing-box（`PING_RUST_SING_BOX_BIN`），
 //! 默认忽略。CI 的 “Chain outbounds with sing-box” job 设置这两个变量后用 `--ignored` 运行；
@@ -22,8 +22,9 @@ use super::*;
 const SING_BOX_BIN: &str = "PING_RUST_SING_BOX_BIN";
 const PASSWORD: &str = "chain-e2e-password";
 const OBFS_PASSWORD: &str = "chain-e2e-obfs";
-const SERVER_NAME: &str = "hy2.example.com";
-const BODY: &[u8] = b"ping-rust-hysteria2-e2e";
+const TUIC_UUID: &str = "01234567-89ab-4def-8123-456789abcdef";
+const SERVER_NAME: &str = "e2e.example.com";
+const BODY: &[u8] = b"ping-rust-chain-outbound-e2e";
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct ChildGuard(Child);
@@ -114,30 +115,35 @@ struct SingBox {
     _process: ChildGuard,
     _directory: tempfile::TempDir,
     hysteria2_port: u16,
+    tuic_port: u16,
+    anytls_port: u16,
     socks_port: u16,
     fingerprint: String,
 }
 
-/// sing-box 同时开 Hysteria2 入站（自签证书，ALPN h3）和一个 SOCKS5 入站。
-/// SOCKS5 入站既是就绪信号，也是两跳 Chain 的第二跳。
+/// sing-box 同时开 Hysteria2、TUIC（自签证书，ALPN h3）、AnyTLS（自签证书）入站和一个 SOCKS5 入站。
+/// SOCKS5 入站既是就绪信号，也是两跳 Chain 的一跳。
 fn start_sing_box(binary: &Path, obfs: bool) -> SingBox {
     let CertifiedKey { cert, key_pair } =
         generate_simple_self_signed(vec![SERVER_NAME.to_owned()]).unwrap();
     let fingerprint = hex::encode(Sha256::digest(cert.der()));
     let hysteria2_port = free_udp_port();
+    let tuic_port = free_udp_port();
+    let anytls_port = free_tcp_port();
     let socks_port = free_tcp_port();
+    let quic_tls = json!({
+        "enabled": true,
+        "alpn": ["h3"],
+        "certificate": [cert.pem()],
+        "key": [key_pair.serialize_pem()]
+    });
     let mut hysteria2 = json!({
         "type": "hysteria2",
         "tag": "hy2-in",
         "listen": "127.0.0.1",
         "listen_port": hysteria2_port,
         "users": [{"password": PASSWORD}],
-        "tls": {
-            "enabled": true,
-            "alpn": ["h3"],
-            "certificate": [cert.pem()],
-            "key": [key_pair.serialize_pem()]
-        }
+        "tls": quic_tls.clone()
     });
     if obfs {
         hysteria2["obfs"] = json!({"type": "salamander", "password": OBFS_PASSWORD});
@@ -146,6 +152,26 @@ fn start_sing_box(binary: &Path, obfs: bool) -> SingBox {
         "log": {"level": "warn"},
         "inbounds": [
             hysteria2,
+            {
+                "type": "tuic",
+                "tag": "tuic-in",
+                "listen": "127.0.0.1",
+                "listen_port": tuic_port,
+                "users": [{"name": "e2e", "uuid": TUIC_UUID, "password": PASSWORD}],
+                "tls": quic_tls
+            },
+            {
+                "type": "anytls",
+                "tag": "anytls-in",
+                "listen": "127.0.0.1",
+                "listen_port": anytls_port,
+                "users": [{"name": "e2e", "password": PASSWORD}],
+                "tls": {
+                    "enabled": true,
+                    "certificate": [cert.pem()],
+                    "key": [key_pair.serialize_pem()]
+                }
+            },
             {"type": "socks", "tag": "socks-in", "listen": "127.0.0.1", "listen_port": socks_port}
         ],
         "outbounds": [{"type": "direct", "tag": "direct"}]
@@ -167,6 +193,8 @@ fn start_sing_box(binary: &Path, obfs: bool) -> SingBox {
         _process: ChildGuard(child),
         _directory: directory,
         hysteria2_port,
+        tuic_port,
+        anytls_port,
         socks_port,
         fingerprint,
     }
@@ -291,7 +319,7 @@ fn fetch(proxy: u16, origin: SocketAddr) -> io::Result<Vec<u8>> {
 fn assert_fetches(proxy: u16, origin: SocketAddr, case: &str) {
     match fetch(proxy, origin) {
         Ok(body) => assert_eq!(body, BODY, "{case}"),
-        Err(error) => panic!("{case}: 经 Hysteria2 出口的 TCP 请求失败：{error}"),
+        Err(error) => panic!("{case}: 经链式出口的 TCP 请求失败：{error}"),
     }
 }
 
@@ -346,11 +374,32 @@ fn hysteria2_link(server: &SingBox, extra: &str) -> String {
     )
 }
 
+fn tuic_link(server: &SingBox, uuid: &str, password: &str, extra: &str) -> String {
+    format!(
+        "tuic://{uuid}:{password}@127.0.0.1:{}?sni={SERVER_NAME}&alpn=h3&congestion_control=bbr{extra}#e2e-tuic",
+        server.tuic_port
+    )
+}
+
+fn anytls_link(server: &SingBox, password: &str, extra: &str) -> String {
+    format!(
+        "anytls://{password}@127.0.0.1:{}?sni={SERVER_NAME}{extra}#e2e-anytls",
+        server.anytls_port
+    )
+}
+
+fn assert_udp_echoes(proxy: u16, echo: SocketAddr, case: &str) {
+    let payload = format!("ping-rust-udp-{case}");
+    let reply = udp_round_trip(proxy, echo, payload.as_bytes())
+        .unwrap_or_else(|error| panic!("{case}: 经链式出口的 UDP 请求失败：{error}"));
+    assert_eq!(reply, payload.as_bytes(), "{case}");
+}
+
 #[test]
 #[ignore = "需要 shoes 和 sing-box；CI 的 Chain outbounds with sing-box job 用 --ignored 运行"]
 fn hysteria2_links_reach_sing_box_over_tcp_and_udp() {
     let (shoes, sing_box) = binaries(
-        "chain_proxy::hysteria2_e2e_tests::hysteria2_links_reach_sing_box_over_tcp_and_udp",
+        "chain_proxy::outbound_e2e_tests::hysteria2_links_reach_sing_box_over_tcp_and_udp",
     );
     let origin = start_origin();
     let echo = start_udp_echo();
@@ -376,7 +425,7 @@ fn hysteria2_links_reach_sing_box_over_tcp_and_udp() {
 #[ignore = "需要 shoes 和 sing-box；CI 的 Chain outbounds with sing-box job 用 --ignored 运行"]
 fn hysteria2_wrong_credentials_and_certificates_fail() {
     let (shoes, sing_box) = binaries(
-        "chain_proxy::hysteria2_e2e_tests::hysteria2_wrong_credentials_and_certificates_fail",
+        "chain_proxy::outbound_e2e_tests::hysteria2_wrong_credentials_and_certificates_fail",
     );
     let origin = start_origin();
     let server = start_sing_box(&sing_box, true);
@@ -424,7 +473,7 @@ fn hysteria2_wrong_credentials_and_certificates_fail() {
 #[ignore = "需要 shoes 和 sing-box；CI 的 Chain outbounds with sing-box job 用 --ignored 运行"]
 fn hysteria2_first_hop_chain_reaches_a_second_socks_hop() {
     let (shoes, sing_box) = binaries(
-        "chain_proxy::hysteria2_e2e_tests::hysteria2_first_hop_chain_reaches_a_second_socks_hop",
+        "chain_proxy::outbound_e2e_tests::hysteria2_first_hop_chain_reaches_a_second_socks_hop",
     );
     let origin = start_origin();
     let server = start_sing_box(&sing_box, false);
@@ -448,4 +497,127 @@ fn hysteria2_first_hop_chain_reaches_a_second_socks_hop() {
     state.validate().unwrap();
     let entry = start_shoes(&shoes, crate::config::chain_value(&state, chain.id));
     assert_fetches(entry.socks_port, origin, "Hysteria2 → SOCKS5 两跳 Chain");
+}
+
+#[test]
+#[ignore = "需要 shoes 和 sing-box；CI 的 Chain outbounds with sing-box job 用 --ignored 运行"]
+fn tuic_links_reach_sing_box_over_tcp_and_udp() {
+    let (shoes, sing_box) =
+        binaries("chain_proxy::outbound_e2e_tests::tuic_links_reach_sing_box_over_tcp_and_udp");
+    let origin = start_origin();
+    let echo = start_udp_echo();
+    let server = start_sing_box(&sing_box, false);
+    for mode in ["", "&udp_relay_mode=native", "&udp_relay_mode=quic"] {
+        let link = tuic_link(&server, TUIC_UUID, PASSWORD, &format!("&insecure=1{mode}"));
+        let node = parse_share_uri(&link).unwrap();
+        let entry = start_shoes(&shoes, node.shoes_value().unwrap());
+        let case = format!("TUIC{mode}");
+        assert_fetches(entry.socks_port, origin, &case);
+        assert_udp_echoes(entry.socks_port, echo, &case);
+    }
+}
+
+#[test]
+#[ignore = "需要 shoes 和 sing-box；CI 的 Chain outbounds with sing-box job 用 --ignored 运行"]
+fn tuic_wrong_credentials_and_certificates_fail() {
+    let (shoes, sing_box) =
+        binaries("chain_proxy::outbound_e2e_tests::tuic_wrong_credentials_and_certificates_fail");
+    let origin = start_origin();
+    let server = start_sing_box(&sing_box, false);
+    let cases = [
+        (
+            "错误的 UUID",
+            tuic_link(
+                &server,
+                "11111111-2222-4333-8444-555555555555",
+                PASSWORD,
+                "&insecure=1",
+            ),
+        ),
+        (
+            "错误的密码",
+            tuic_link(&server, TUIC_UUID, "wrong-password", "&insecure=1"),
+        ),
+        // 默认校验证书：自签证书必须被拒绝，不能静默放行。
+        ("默认证书校验", tuic_link(&server, TUIC_UUID, PASSWORD, "")),
+    ];
+    for (case, link) in cases {
+        let node = parse_share_uri(&link).unwrap();
+        let entry = start_shoes(&shoes, node.shoes_value().unwrap());
+        assert_fetch_fails(entry.socks_port, origin, case);
+    }
+}
+
+#[test]
+#[ignore = "需要 shoes 和 sing-box；CI 的 Chain outbounds with sing-box job 用 --ignored 运行"]
+fn anytls_links_reach_sing_box_over_tcp_and_udp() {
+    let (shoes, sing_box) =
+        binaries("chain_proxy::outbound_e2e_tests::anytls_links_reach_sing_box_over_tcp_and_udp");
+    let origin = start_origin();
+    let echo = start_udp_echo();
+    let server = start_sing_box(&sing_box, false);
+    let node = parse_share_uri(&anytls_link(&server, PASSWORD, "&insecure=1")).unwrap();
+    let entry = start_shoes(&shoes, node.shoes_value().unwrap());
+    assert_fetches(entry.socks_port, origin, "AnyTLS");
+    assert_udp_echoes(entry.socks_port, echo, "AnyTLS");
+}
+
+#[test]
+#[ignore = "需要 shoes 和 sing-box；CI 的 Chain outbounds with sing-box job 用 --ignored 运行"]
+fn anytls_wrong_password_and_certificate_fail() {
+    let (shoes, sing_box) =
+        binaries("chain_proxy::outbound_e2e_tests::anytls_wrong_password_and_certificate_fail");
+    let origin = start_origin();
+    let server = start_sing_box(&sing_box, false);
+    let cases = [
+        (
+            "错误的密码",
+            anytls_link(&server, "wrong-password", "&insecure=1"),
+        ),
+        // 默认校验证书：自签证书必须被拒绝，不能静默放行。
+        ("默认证书校验", anytls_link(&server, PASSWORD, "")),
+    ];
+    for (case, link) in cases {
+        let node = parse_share_uri(&link).unwrap();
+        let entry = start_shoes(&shoes, node.shoes_value().unwrap());
+        assert_fetch_fails(entry.socks_port, origin, case);
+    }
+}
+
+#[test]
+#[ignore = "需要 shoes 和 sing-box；CI 的 Chain outbounds with sing-box job 用 --ignored 运行"]
+fn anytls_works_as_the_second_hop_after_tuic_or_socks() {
+    let (shoes, sing_box) = binaries(
+        "chain_proxy::outbound_e2e_tests::anytls_works_as_the_second_hop_after_tuic_or_socks",
+    );
+    let origin = start_origin();
+    let echo = start_udp_echo();
+    let server = start_sing_box(&sing_box, false);
+    let tuic = parse_share_uri(&tuic_link(&server, TUIC_UUID, PASSWORD, "&insecure=1")).unwrap();
+    let socks = parse_share_uri(&format!(
+        "socks5://127.0.0.1:{}#first-hop",
+        server.socks_port
+    ))
+    .unwrap();
+    let anytls = parse_share_uri(&anytls_link(&server, PASSWORD, "&insecure=1")).unwrap();
+    for (case, first) in [("TUIC → AnyTLS", &tuic), ("SOCKS5 → AnyTLS", &socks)] {
+        let chain = ChainDefinition {
+            id: Uuid::new_v4(),
+            name: "then-anytls".to_owned(),
+            hops: vec![ChainHop::Node(first.id), ChainHop::Node(anytls.id)],
+        };
+        let state = ChainProxyState {
+            nodes: vec![tuic.clone(), socks.clone(), anytls.clone()],
+            chains: vec![chain.clone()],
+            default_route: RouteTarget::Chain(chain.id),
+            ..ChainProxyState::default()
+        };
+        state.validate().unwrap();
+        let entry = start_shoes(&shoes, crate::config::chain_value(&state, chain.id));
+        assert_fetches(entry.socks_port, origin, case);
+        // UDP 只测 TUIC 第一跳；SOCKS5 第一跳只测 TCP。
+        if first.id == tuic.id {
+            assert_udp_echoes(entry.socks_port, echo, case);
+        }
+    }
 }

@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- 链式代理可以导入 TUIC v5（`tuic://`）和 AnyTLS（`anytls://`）分享链接作为出口（#215）。TUIC 是原生 QUIC，只能作为 Chain 的第一跳，需要 shoes v0.3.8 及以上稳定版，支持 `udp_relay_mode` 的 native 和 quic；AnyTLS 可以放在任意一跳，UDP 走 UDP-over-TCP，不支持 Reality。有这些节点时链式代理状态同样写进 `chain_proxy_extended`；v0.3.8 不认识这两种节点，回退到 v0.3.8 会读不出管理状态，降级前请先删除它们，`self-update` 换到 v0.3.8 及更早版本会被拒绝，加 `--allow-downgrade` 才放行。
 - 链式代理可以导入 Hysteria2 分享链接（`hysteria2://`、`hy2://`）作为出口，支持 Salamander 混淆、端口跳跃和证书指纹；Hysteria2 只能作为 Chain 的第一跳，需要 shoes v0.3.8 及以上稳定版（#215）。有 Hysteria2 节点时链式代理状态写进新字段 `chain_proxy_extended`，v0.2.1 仍能读取；降级前请先删除这些节点；有这些节点时 `self-update` 换到 v0.3.7 及更早版本会被拒绝，加 `--allow-downgrade` 才放行。
 - 默认 shoes 升级到 v0.4.0（commit `9ca63e80`）。ping-rust 生成的配置不含 v0.4.0 删除的字段，受管协议和 state 格式不变，已有节点无需迁移，也不需要重新导出客户端配置。请先升级 ping-rust，再升级 shoes。
 - 仍装着 v0.3.8 源码构建的节点保留热重载。

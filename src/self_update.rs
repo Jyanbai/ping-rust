@@ -29,6 +29,8 @@ const LAST_RELEASE_WITHOUT_ACME: Version = Version::new(0, 3, 7);
 /// v0.3.7 及更早的 Release 不认识 `chain_proxy_extended`（有 Hysteria2 链式节点时整份链式状态存在这里）：
 /// 链式代理停用时，旧版增删普通节点会丢掉全部链式代理配置；启用时，旧版拒绝所有修改。
 const LAST_RELEASE_WITHOUT_CHAIN_EXTENDED: Version = Version::new(0, 3, 7);
+/// v0.3.8 认识 `chain_proxy_extended` 和 Hysteria2，但不认识 TUIC、AnyTLS 链式节点：读 state 会直接失败。
+const LAST_RELEASE_WITHOUT_TUIC_ANYTLS_CHAIN: Version = Version::new(0, 3, 8);
 
 #[derive(Debug)]
 pub enum UpdateReport {
@@ -185,21 +187,32 @@ fn check_acme_downgrade(
 fn check_chain_extended_downgrade(
     target: &Version,
     allow_downgrade: bool,
-    nodes: impl FnOnce() -> Result<Vec<String>>,
+    nodes: impl FnOnce() -> Result<Vec<crate::config::ChainNodeUnknownToOldReleases>>,
 ) -> Result<()> {
-    if allow_downgrade || *target > LAST_RELEASE_WITHOUT_CHAIN_EXTENDED {
+    if allow_downgrade || *target > LAST_RELEASE_WITHOUT_TUIC_ANYTLS_CHAIN {
         return Ok(());
     }
     let nodes = nodes().context(
-        "无法确认是否有 Hysteria2 链式节点；请用 sudo 运行，或确认后加 --allow-downgrade",
+        "无法确认是否有旧版不认识的链式节点；请用 sudo 运行，或确认后加 --allow-downgrade",
     )?;
-    if nodes.is_empty() {
+    let without_extended = *target <= LAST_RELEASE_WITHOUT_CHAIN_EXTENDED;
+    let blocked: Vec<String> = nodes
+        .iter()
+        .filter(|node| without_extended || node.unknown_to_v0_3_8)
+        .map(|node| format!("{} {}", node.protocol, node.name))
+        .collect();
+    if blocked.is_empty() {
         return Ok(());
     }
+    let consequence = if without_extended {
+        "链式代理停用时，旧版增删普通节点会丢掉全部链式代理配置（所有链式节点、Pool、Chain 和路由规则）；链式代理启用时，旧版拒绝所有修改"
+    } else {
+        "旧版读不出整份管理状态，所有要读状态的命令都会报错，升级回来才能继续管理"
+    };
     bail!(
-        "有 {} 个 Hysteria2 链式节点（{}）。ping-rust v{target} 不认识这些节点：链式代理停用时，旧版增删普通节点会丢掉全部链式代理配置（所有链式节点、Pool、Chain 和路由规则）；链式代理启用时，旧版拒绝所有修改。请先删除这些节点；确认要降级，加 --allow-downgrade",
-        nodes.len(),
-        nodes.join("、")
+        "有 {} 个 ping-rust v{target} 不认识的链式节点（{}）。{consequence}。请先删除这些节点；确认要降级，加 --allow-downgrade",
+        blocked.len(),
+        blocked.join("、")
     )
 }
 
@@ -478,12 +491,32 @@ mod tests {
         Ok(vec!["naive-acme".to_owned()])
     }
 
-    fn unreachable_nodes() -> Result<Vec<String>> {
+    fn unreachable_nodes<T>() -> Result<Vec<T>> {
         panic!("不需要读取受管状态")
     }
 
-    fn hysteria2_nodes() -> Result<Vec<String>> {
-        Ok(vec!["edge-hy2".to_owned()])
+    fn chain_node(
+        name: &str,
+        protocol: &'static str,
+        unknown_to_v0_3_8: bool,
+    ) -> crate::config::ChainNodeUnknownToOldReleases {
+        crate::config::ChainNodeUnknownToOldReleases {
+            name: name.to_owned(),
+            protocol,
+            unknown_to_v0_3_8,
+        }
+    }
+
+    fn hysteria2_nodes() -> Result<Vec<crate::config::ChainNodeUnknownToOldReleases>> {
+        Ok(vec![chain_node("edge-hy2", "Hysteria2", false)])
+    }
+
+    fn mixed_nodes() -> Result<Vec<crate::config::ChainNodeUnknownToOldReleases>> {
+        Ok(vec![
+            chain_node("edge-hy2", "Hysteria2", false),
+            chain_node("edge-tuic", "TUIC", true),
+            chain_node("edge-anytls", "AnyTLS", true),
+        ])
     }
 
     #[test]
@@ -506,9 +539,33 @@ mod tests {
     #[test]
     fn hysteria2_downgrade_guard_allows_override_newer_targets_and_no_nodes() {
         check_chain_extended_downgrade(&Version::new(0, 3, 7), true, unreachable_nodes).unwrap();
-        check_chain_extended_downgrade(&Version::new(0, 3, 8), false, unreachable_nodes).unwrap();
+        // v0.3.8 认识 Hysteria2；TUIC、AnyTLS 要看节点（见 refuses_downgrade_to_v0_3_8_with_tuic_or_anytls_chain_nodes）。
+        check_chain_extended_downgrade(&Version::new(0, 3, 8), false, hysteria2_nodes).unwrap();
+        check_chain_extended_downgrade(&Version::new(0, 3, 9), false, unreachable_nodes).unwrap();
         check_chain_extended_downgrade(&Version::new(0, 4, 0), false, unreachable_nodes).unwrap();
         check_chain_extended_downgrade(&Version::new(0, 3, 7), false, || Ok(Vec::new())).unwrap();
+    }
+
+    #[test]
+    fn refuses_downgrade_to_v0_3_8_with_tuic_or_anytls_chain_nodes() {
+        for target in [Version::new(0, 3, 8), Version::parse("0.3.8-rc.1").unwrap()] {
+            let error = check_chain_extended_downgrade(&target, false, mixed_nodes)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("有 2 个"), "{error}");
+            assert!(error.contains("TUIC edge-tuic"), "{error}");
+            assert!(error.contains("AnyTLS edge-anytls"), "{error}");
+            assert!(!error.contains("edge-hy2"), "{error}");
+            assert!(error.contains("读不出整份管理状态"), "{error}");
+            assert!(error.contains("--allow-downgrade"), "{error}");
+        }
+        let error = check_chain_extended_downgrade(&Version::new(0, 3, 7), false, mixed_nodes)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("有 3 个"), "{error}");
+        assert!(error.contains("Hysteria2 edge-hy2"), "{error}");
+        assert!(error.contains("丢掉全部链式代理配置"), "{error}");
+        check_chain_extended_downgrade(&Version::new(0, 3, 8), true, unreachable_nodes).unwrap();
     }
 
     #[test]
