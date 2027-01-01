@@ -857,6 +857,10 @@ jobs:
           else:
               assert scheme + '://' in details
               assert '二维码 (QR)' in details and any(block in details for block in '▀▄█')
+              if os.environ.get('EXPECT_REFUSAL') == 'pin':
+                  # #205：只带叶证书 DER SHA-256 的 pcs，不带跳过校验的参数。
+                  assert re.search(r'[?&]pcs=[0-9a-f]{64}(?=[&#\s])', details), 'missing pcs pin'
+                  assert 'insecure=' not in details.lower()
           PYVIEW
             sudo rm -f "$view_log"
           }
@@ -932,9 +936,10 @@ jobs:
           PY
           )"
           sudo "$PRS" delete "$shadowtls_fast_profile_id" --yes >/dev/null
-          run_menu_add 9 25451 vless 1
-          run_menu_add 11 25452 vless 1
-          run_menu_add 10 25453 trojan 1
+          # #205：VLESS-TLS-Vision、VLESS-WS-TLS、Trojan-TLS 的自签链接只带 pcs；VMess-WS-TLS 仍拒绝。
+          run_menu_add 9 25451 vless pin
+          run_menu_add 11 25452 vless pin
+          run_menu_add 10 25453 trojan pin
           run_menu_add 12 25454 trojan
           run_menu_add 14 25455 vmess 1
           run_menu_add 15 25456 socks5

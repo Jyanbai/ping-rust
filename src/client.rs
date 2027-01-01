@@ -90,6 +90,72 @@ pub(crate) fn uses_ordinary_tls(protocol: config::Protocol, mode: config::AnyTls
     protocol != config::Protocol::NaiveProxy && protocol.requires_certificate(mode)
 }
 
+/// #205：标准分享链接里能固定自签证书的协议及其 pin 参数名。值是叶证书完整 DER 的 SHA-256
+/// （与 Clash Meta `fingerprint` 相同）。依据是 Mihomo v1.19.33 原样导入链接的 CI 实测
+/// （`scripts/ci/mihomo_tls_acceptance.py` 的 `uri/*` 行）；VMess JSON 和 TUIC 链接里的 pin
+/// 没有被读出，继续拒绝。链接只写 pin、不写跳过校验的参数，不认识 pin 的客户端会以证书错误失败。
+pub(crate) fn share_uri_pin_field(protocol: config::Protocol) -> Option<&'static str> {
+    match protocol {
+        config::Protocol::Hysteria2 => Some("pinSHA256"),
+        config::Protocol::VlessTlsVision
+        | config::Protocol::VlessWsTls
+        | config::Protocol::TrojanTls => Some("pcs"),
+        config::Protocol::AnyTls => Some("hpkp"),
+        _ => None,
+    }
+}
+
+/// 自签 TLS 节点的标准分享链接如何处理证书：默认只写 pin；`--allow-insecure` 仍给出旧链接。
+enum UriCertificate {
+    Legacy,
+    Pinned(&'static str, String),
+}
+
+impl UriCertificate {
+    fn append(&self, query: &mut Serializer<String>, self_signed: bool) {
+        match self {
+            Self::Pinned(field, pin) => {
+                query.append_pair(field, pin);
+            }
+            Self::Legacy if self_signed => {
+                query
+                    .append_pair("insecure", "1")
+                    .append_pair("allowInsecure", "1");
+            }
+            Self::Legacy => {}
+        }
+    }
+}
+
+fn share_uri_certificate(profile: &ManagedProfile, tls: TlsExport) -> Result<UriCertificate> {
+    if self_signed_tls(profile) && !matches!(tls, TlsExport::AllowInsecure) {
+        if let Some(field) = share_uri_pin_field(profile.protocol()) {
+            if let Credentials::AnyTls { users, .. } = &profile.credentials {
+                single_anytls_password(users)?;
+            }
+            return Ok(UriCertificate::Pinned(
+                field,
+                clash_meta_certificate_fingerprint(profile)?,
+            ));
+        }
+    }
+    tls.check_profile(profile)?;
+    Ok(UriCertificate::Legacy)
+}
+
+/// 链接里写了证书固定参数时返回参数名；`--allow-insecure` 的旧链接返回 `None`。
+pub(crate) fn share_uri_pin(profile: &ManagedProfile, uri: &str) -> Option<&'static str> {
+    let field = share_uri_pin_field(profile.protocol()).filter(|_| self_signed_tls(profile))?;
+    let query = uri.split_once('?')?.1.split('#').next()?;
+    query
+        .split('&')
+        .any(|pair| {
+            pair.strip_prefix(field)
+                .is_some_and(|rest| rest.starts_with('='))
+        })
+        .then_some(field)
+}
+
 pub(crate) fn self_signed_tls(profile: &ManagedProfile) -> bool {
     let mode = if matches!(
         profile.credentials,
@@ -193,12 +259,12 @@ pub(crate) fn stored_share_uri_with_tls(
     override_server: Option<&str>,
     tls: TlsExport,
 ) -> Result<String> {
-    tls.check_profile(profile)?;
+    let certificate = share_uri_certificate(profile, tls)?;
     let server = override_server
         .or(profile.socks5_loopback())
         .or(profile.server_address.as_deref())
         .context("该配置没有保存公网地址；请使用 --server-address 指定")?;
-    legacy_share_uri(profile, server)
+    build_share_uri(profile, server, &certificate)
 }
 
 fn validate_socks5_export(profile: &ManagedProfile, server: &str) -> Result<()> {
@@ -258,7 +324,11 @@ pub(crate) fn render_with_tls(
         ClientFormat::Nekobox if matches!(profile.credentials, Credentials::NaiveProxy { .. }) => {
             bail!("当前 NekoBox 导入路径未验证 NaiveProxy；请使用包含 Naive 支持的 sing-box JSON")
         }
-        ClientFormat::Nekobox => share_uri_with_tls(profile, &server, tls),
+        // #205：NekoBox 的链接解析器和内核配置都没有证书固定字段，七种自签 TLS 协议继续拒绝。
+        ClientFormat::Nekobox => {
+            tls.check_profile(profile)?;
+            legacy_share_uri(profile, &server)
+        }
     }
 }
 
@@ -909,11 +979,19 @@ pub(crate) fn share_uri_with_tls(
     server: &str,
     tls: TlsExport,
 ) -> Result<String> {
-    tls.check_profile(profile)?;
-    legacy_share_uri(profile, server)
+    let certificate = share_uri_certificate(profile, tls)?;
+    build_share_uri(profile, server, &certificate)
 }
 
 fn legacy_share_uri(profile: &ManagedProfile, server: &str) -> Result<String> {
+    build_share_uri(profile, server, &UriCertificate::Legacy)
+}
+
+fn build_share_uri(
+    profile: &ManagedProfile,
+    server: &str,
+    certificate: &UriCertificate,
+) -> Result<String> {
     validate_socks5_export(profile, server)?;
     let server = normalize_server_address(server)?;
     let host = authority_host(&server);
@@ -993,11 +1071,7 @@ fn legacy_share_uri(profile: &ManagedProfile, server: &str) -> Result<String> {
             query
                 .append_pair("sni", server_name)
                 .append_pair("alpn", "h3");
-            if profile.self_signed_certificate {
-                query
-                    .append_pair("insecure", "1")
-                    .append_pair("allowInsecure", "1");
-            }
+            certificate.append(&mut query, profile.self_signed_certificate);
             Ok(format!(
                 "hysteria2://{}@{host}:{}?{}#{fragment}",
                 encode(password),
@@ -1016,11 +1090,7 @@ fn legacy_share_uri(profile: &ManagedProfile, server: &str) -> Result<String> {
                 .append_pair("congestion_control", "bbr")
                 .append_pair("alpn", "h3")
                 .append_pair("sni", server_name);
-            if profile.self_signed_certificate {
-                query
-                    .append_pair("insecure", "1")
-                    .append_pair("allowInsecure", "1");
-            }
+            certificate.append(&mut query, profile.self_signed_certificate);
             Ok(format!(
                 "tuic://{user_id}:{}@{host}:{}?{}#{fragment}",
                 encode(password),
@@ -1073,11 +1143,7 @@ fn legacy_share_uri(profile: &ManagedProfile, server: &str) -> Result<String> {
             }
             let mut query = Serializer::new(String::new());
             query.append_pair("sni", server_name);
-            if profile.self_signed_certificate {
-                query
-                    .append_pair("insecure", "1")
-                    .append_pair("allowInsecure", "1");
-            }
+            certificate.append(&mut query, profile.self_signed_certificate);
             Ok(format!(
                 "anytls://{}@{host}:{}/?{}#{fragment}",
                 encode(password),
@@ -1101,11 +1167,7 @@ fn legacy_share_uri(profile: &ManagedProfile, server: &str) -> Result<String> {
                 .append_pair("security", "tls")
                 .append_pair("sni", server_name)
                 .append_pair("fp", config::REALITY_FINGERPRINT);
-            if profile.self_signed_certificate {
-                query
-                    .append_pair("insecure", "1")
-                    .append_pair("allowInsecure", "1");
-            }
+            certificate.append(&mut query, profile.self_signed_certificate);
             if let Some(path) = websocket_path {
                 query
                     .append_pair("type", "ws")
@@ -1130,11 +1192,7 @@ fn legacy_share_uri(profile: &ManagedProfile, server: &str) -> Result<String> {
             match security {
                 config::TlsSecurity::Tls => {
                     query.append_pair("security", "tls");
-                    if profile.self_signed_certificate {
-                        query
-                            .append_pair("insecure", "1")
-                            .append_pair("allowInsecure", "1");
-                    }
+                    certificate.append(&mut query, profile.self_signed_certificate);
                 }
                 config::TlsSecurity::Reality {
                     public_key,
@@ -1301,16 +1359,33 @@ mod tests {
                 users.truncate(1);
             }
             let server = "203.0.113.10";
-            for result in [
-                share_uri(&profile, server),
-                render(&profile, ClientFormat::Nekobox, server),
-            ] {
+            // #205：五种协议的标准链接改为只带 pin；VMess、TUIC 和七种 NekoBox 导出继续拒绝。
+            let pin_field = share_uri_pin_field(profile.protocol());
+            assert_eq!(
+                pin_field.is_some(),
+                !matches!(name, "vmess-ws-tls" | "tuic"),
+                "{name}"
+            );
+            let uri = share_uri(&profile, server);
+            if pin_field.is_some() {
+                // 夹具里的证书路径不存在：必须报读取证书失败，不能退回跳过校验的旧链接。
+                let error = uri.unwrap_err().to_string();
+                assert!(error.contains("读取自签名公有证书失败"), "{name}: {error}");
+            } else {
                 assert_eq!(
-                    result.err().map(|error| error.to_string()).as_deref(),
+                    uri.err().map(|error| error.to_string()).as_deref(),
                     Some(TLS_EXPORT_REJECTION),
                     "{name}"
                 );
             }
+            assert_eq!(
+                render(&profile, ClientFormat::Nekobox, server)
+                    .err()
+                    .map(|error| error.to_string())
+                    .as_deref(),
+                Some(TLS_EXPORT_REJECTION),
+                "{name}"
+            );
             let directory = tempfile::tempdir().unwrap();
             let path = directory.path().join("client-config");
             let legacy = legacy_share_uri(&profile, server).unwrap();
@@ -1343,6 +1418,47 @@ mod tests {
             stderr.clear();
 
             profile.certificate_path = Some(PUBLIC_CERT.into());
+            if let Some(field) = pin_field {
+                let pinned =
+                    share_uri(&profile, server).unwrap_or_else(|error| panic!("{name}: {error:#}"));
+                let expected = legacy.replace(
+                    "insecure=1&allowInsecure=1",
+                    &format!("{field}={CERTIFICATE_PIN}"),
+                );
+                assert_ne!(expected, legacy, "{name}");
+                assert_eq!(pinned, expected, "{name}");
+                assert!(!pinned.to_ascii_lowercase().contains("insecure"), "{name}");
+                assert_eq!(share_uri_pin(&profile, &pinned), Some(field), "{name}");
+                assert_eq!(share_uri_pin(&profile, &legacy), None, "{name}");
+                for tls in [TlsExport::Verify, TlsExport::Menu] {
+                    assert_eq!(
+                        stored_share_uri_with_tls(&profile, Some(server), tls).unwrap(),
+                        pinned,
+                        "{name}"
+                    );
+                }
+                assert_eq!(insecure_share_uri(&profile, server).unwrap(), legacy);
+            } else {
+                assert_eq!(
+                    share_uri(&profile, server).unwrap_err().to_string(),
+                    TLS_EXPORT_REJECTION,
+                    "{name}"
+                );
+                assert_eq!(
+                    stored_share_uri_with_tls(&profile, Some(server), TlsExport::Menu)
+                        .unwrap_err()
+                        .to_string(),
+                    SELF_SIGNED_TLS_REFUSAL,
+                    "{name}"
+                );
+            }
+            assert_eq!(
+                render(&profile, ClientFormat::Nekobox, server)
+                    .unwrap_err()
+                    .to_string(),
+                TLS_EXPORT_REJECTION,
+                "{name}"
+            );
             let capture = |tls, stderr: &mut Vec<u8>| {
                 export_profile(
                     &profile,
@@ -1395,6 +1511,48 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn share_uri_pin_fields_follow_the_mihomo_link_evidence() {
+        for (name, field) in [
+            ("hysteria2", Some("pinSHA256")),
+            ("vless-tls", Some("pcs")),
+            ("vless-ws-tls", Some("pcs")),
+            ("trojan-tls", Some("pcs")),
+            ("anytls", Some("hpkp")),
+            ("vmess-ws-tls", None),
+            ("tuic", None),
+            ("trojan-reality", None),
+            ("naiveproxy", None),
+        ] {
+            let protocol = <config::Protocol as ValueEnum>::from_str(name, false).unwrap();
+            assert_eq!(share_uri_pin_field(protocol), field, "{name}");
+        }
+        let mut profile = anytls_profile(AnyTlsSecurity::Tls);
+        profile.certificate_path = Some(PUBLIC_CERT.into());
+        for (uri, pinned) in [
+            ("anytls://p@203.0.113.5:443/?sni=a&hpkp=00#x", true),
+            ("anytls://p@203.0.113.5:443/?hpkp=00", true),
+            ("anytls://p@203.0.113.5:443/?hpkpx=00#x", false),
+            ("anytls://p@203.0.113.5:443/?sni=a#hpkp=00", false),
+            ("anytls://p@203.0.113.5:443/?sni=a&insecure=1", false),
+        ] {
+            assert_eq!(share_uri_pin(&profile, uri).is_some(), pinned, "{uri}");
+        }
+        profile.self_signed_certificate = false;
+        assert_eq!(
+            share_uri_pin(&profile, "anytls://p@203.0.113.5:443/?hpkp=00"),
+            None
+        );
+        // 多用户 AnyTLS 即使能固定证书，也不能静默挑一个用户生成链接。
+        let mut multi = anytls_profile(AnyTlsSecurity::Tls);
+        multi.certificate_path = Some(PUBLIC_CERT.into());
+        let Credentials::AnyTls { users, .. } = &mut multi.credentials else {
+            unreachable!("test profile is AnyTLS");
+        };
+        users.push(users[0].clone());
+        assert!(share_uri(&multi, "203.0.113.5").is_err());
     }
 
     #[test]

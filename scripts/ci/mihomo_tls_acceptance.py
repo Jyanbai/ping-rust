@@ -24,9 +24,14 @@ PRODUCT_EXPORT, PRODUCT_REISSUED = "product-export", "product-export/reissued"
 URI_CASES = {"uri/matching-leaf": "matching-leaf", "uri/no-pin": "no-pin",
              "uri/wrong-pin": "wrong-pin", "uri/same-key-reissued": "same-key-reissued"}
 URI_MATCHING, URI_NO_PIN, URI_WRONG_PIN, URI_REISSUED = URI_CASES
+# #205 产品：`prs url` 默认输出原样导入；不支持固定的协议必须仍被 ping-rust 拒绝。
+PRODUCT_URI, PRODUCT_URI_REISSUED = "product-uri", "product-uri/reissued"
+PRODUCT_URI_CASES = (PRODUCT_URI, PRODUCT_URI_REISSUED)
+PRODUCT_URI_REFUSAL = "无法固定自签证书"
 CANDIDATES = {
     "no-pin": "no-pin", **{f"{spelling}/{case}": case for spelling in SPELLINGS for case in PIN_CASES},
     PRODUCT_EXPORT: "matching-leaf", PRODUCT_REISSUED: "same-key-reissued", **URI_CASES,
+    PRODUCT_URI: "matching-leaf", PRODUCT_URI_REISSUED: "same-key-reissued",
 }
 URI_SCHEMES = {
     "hysteria2": "hysteria2", "tuic": "tuic", "trojan-tls": "trojan", "anytls": "anytls",
@@ -44,7 +49,7 @@ URI_GROUP, URI_PROVIDER = "uri-probe", "uri"
 PASS_EVIDENCE = {
     "no-pin": {"certificate"}, "matching-leaf": {"marker"}, "wrong-pin": {"pin-mismatch"},
     "different-key": {"pin-mismatch"}, "same-key-reissued": {"pin-mismatch"},
-    "mismatched-name": {"name-checked", "name-not-checked"},
+    "mismatched-name": {"name-checked", "name-not-checked"}, "refused": {"refused"},
 }
 EVIDENCE = tls.PHASES | set().union(*PASS_EVIDENCE.values()) | {"download-mihomo", "node-profile", "hostname"}
 WRONG_NAME = "other.example.com"
@@ -80,6 +85,8 @@ class Results:
 def expected_case(slug, candidate):
     if candidate in URI_CASES and slug not in URI_PIN_HONOURED:
         return "no-pin"
+    if candidate in PRODUCT_URI_CASES and slug not in URI_PIN_HONOURED:
+        return "refused"
     return CANDIDATES.get(candidate)
 
 
@@ -300,6 +307,31 @@ def pinned_uri(legacy, slug, digest=None):
         raise tls.Failure("export") from None
 
 
+def uri_shape(uri):
+    parts = urlsplit(uri)
+    return parts._replace(query=""), sorted(parse_qsl(parts.query, keep_blank_values=True, strict_parsing=True))
+
+
+def product_share_uri(ping_rust, work, node, legacy, digest):
+    """Return the default `prs url` link as (uri, name), or None when ping-rust refuses it as expected."""
+    result = tls.command([*tls.SUDO, ping_rust, "url", node.profile, "--server-address", tls.LOOPBACK],
+                         "export", log=work / "product-uri-cli")
+    if node.slug not in URI_PIN_HONOURED:
+        if result.returncode and not result.stdout.strip() and PRODUCT_URI_REFUSAL in result.stderr:
+            return None
+        raise tls.Failure("export")
+    lines = result.stdout.splitlines()
+    if result.returncode or len(lines) != 1 or result.stderr.strip():
+        raise tls.Failure("export")
+    candidate, name = pinned_uri(legacy, node.slug, digest)
+    try:
+        if uri_shape(lines[0]) != uri_shape(candidate):
+            raise ValueError
+    except ValueError:
+        raise tls.Failure("export") from None
+    return lines[0], name
+
+
 def uri_provider_path(label):
     return f"./uri-providers/{label}.txt"
 
@@ -425,6 +457,33 @@ def run_protocol(slug, protocol, port, ping_rust, work, backend, server, results
         if uri_phase is not None:
             probe_uri(URI_REISSUED, node.pid, phase=uri_phase)
 
+    def probe_product_uri(candidate, pid):
+        if honoured:
+            return probe_uri(candidate, pid, product_link)
+        try:
+            refused = product_share_uri(ping_rust, work, node, legacy, digest) is None
+        except tls.Failure as error:
+            results.record(slug, candidate, "fail", str(error))
+            return False
+        results.record(slug, candidate, "pass" if refused else "fail", "refused" if refused else "export")
+        return refused
+
+    product_link, product_phase = None, uri_phase if uri_links is None else None
+    if product_phase is None:
+        try:
+            product_link = product_share_uri(ping_rust, work, node, legacy, digest)
+        except tls.Failure as error:
+            product_phase = str(error)
+    if product_phase is None and not honoured:
+        results.record(slug, PRODUCT_URI, "pass", "refused")
+    elif product_phase is None:
+        if not probe_uri(PRODUCT_URI, node.pid, product_link):
+            product_phase = "positive-control"
+    else:
+        probe_uri(PRODUCT_URI, node.pid, phase=product_phase)
+    if product_phase is not None:
+        probe_uri(PRODUCT_URI_REISSUED, node.pid, phase=product_phase)
+
     passing = {spelling for spelling in SPELLINGS if probe_candidate("matching-leaf", node.pid, digest, spelling)}
     probe_candidate("no-pin", node.pid, phase=None if passing else "positive-control")
     wrong_digest = f"{int(digest[0], 16) ^ 1:x}{digest[1:]}"
@@ -434,10 +493,11 @@ def run_protocol(slug, protocol, port, ping_rust, work, backend, server, results
     for case in ("different-key", "same-key-reissued", "mismatched-name"):
         reuse_export = case == "same-key-reissued" and product_passed
         reuse_uri = case == "same-key-reissued" and uri_links is not None and uri_phase is None
+        reuse_product_uri = case == "same-key-reissued" and product_phase is None
         for spelling in SPELLINGS:
             if spelling not in passing:
                 probe_candidate(case, node.pid, spelling=spelling, phase="positive-control")
-        if not (passing or reuse_export or reuse_uri):
+        if not (passing or reuse_export or reuse_uri or reuse_product_uri):
             continue
         entered = False
         try:
@@ -450,6 +510,8 @@ def run_protocol(slug, protocol, port, ping_rust, work, backend, server, results
                     probe(PRODUCT_REISSUED, pid, exported, outbound=node.name)
                 if reuse_uri:
                     probe_uri(URI_REISSUED, pid, uri_links[URI_MATCHING])
+                if reuse_product_uri:
+                    probe_product_uri(PRODUCT_URI_REISSUED, pid)
         except tls.Failure as error:
             if entered or str(error) in {"port-conflict", "restore-certificate"}:
                 raise
@@ -460,6 +522,8 @@ def run_protocol(slug, protocol, port, ping_rust, work, backend, server, results
                 probe(PRODUCT_REISSUED, node.pid, phase=str(error))
             if reuse_uri:
                 probe_uri(URI_REISSUED, node.pid, phase=str(error))
+            if reuse_product_uri:
+                probe_uri(PRODUCT_URI_REISSUED, node.pid, phase=str(error))
 
 
 def main():

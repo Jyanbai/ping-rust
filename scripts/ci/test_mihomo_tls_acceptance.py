@@ -28,7 +28,7 @@ class MihomoAcceptanceTests(unittest.TestCase):
         complete = [{"protocol": slug, "candidate": candidate, "verdict": "pass",
                      "evidence": sorted(mihomo.PASS_EVIDENCE[mihomo.expected_case(slug, candidate)])[0]}
                     for slug in tls.PROTOCOLS for candidate in mihomo.CANDIDATES]
-        self.assertEqual(len(complete), 189)
+        self.assertEqual(len(complete), 203)
         self.assertEqual(mihomo.matrix_status(complete), 0)
         for rows in (complete[:-1], complete + complete[:1], complete[:-1] + complete[:1],
                      complete[:-1] + [dict(complete[-1], evidence="check")],
@@ -58,7 +58,10 @@ class MihomoAcceptanceTests(unittest.TestCase):
             self.assertEqual(mihomo.expected_case(slug, "uri/matching-leaf"), "matching-leaf" if honoured else "no-pin")
             self.assertEqual(mihomo.expected_case(slug, "uri/no-pin"), "no-pin")
             self.assertEqual(mihomo.expected_case(slug, "hex-lower/matching-leaf"), "matching-leaf")
-            for candidate in mihomo.URI_CASES:
+            self.assertEqual(mihomo.expected_case(slug, "product-uri"), "matching-leaf" if honoured else "refused")
+            self.assertEqual(mihomo.expected_case(slug, "product-uri/reissued"),
+                             "same-key-reissued" if honoured else "refused")
+            for candidate in (*mihomo.URI_CASES, *mihomo.PRODUCT_URI_CASES):
                 row, = (row for row in expected if (row["protocol"], row["candidate"]) == (slug, candidate))
                 wrong = "certificate" if row["evidence"] != "certificate" else "marker"
                 with self.subTest(slug=slug, candidate=candidate):
@@ -346,7 +349,7 @@ class MihomoAcceptanceTests(unittest.TestCase):
             results = mihomo.Results(Path(root, "results.jsonl"))
             with patch.object(tls, "checked", side_effect=tls.Failure("export")):
                 mihomo.run_protocol(slug, protocol, node.port, None, Path(root, "private"), backend, None, results)
-            self.assertEqual(len(results.rows), 27)
+            self.assertEqual(len(results.rows), 29)
             self.assertEqual({row["candidate"] for row in results.rows}, set(mihomo.CANDIDATES))
             self.assertEqual(alternate.call_count, 3)
             self.assertEqual(backend.observe.call_count, 17)
@@ -415,7 +418,7 @@ class MihomoAcceptanceTests(unittest.TestCase):
                     yield "101", digest
 
                 def observe(case, config, _work, label, _server, pid, *, outbound, provider=None, used=None):
-                    if not label.startswith("uri-"):
+                    if not label.startswith(("uri-", "product-uri")):
                         return replace(self.connected, check_ok=False)
                     self.assertEqual(json.loads(config), mihomo.uri_config(label))
                     self.assertEqual(json.loads(config)["rules"], ["MATCH,uri-probe"])
@@ -430,12 +433,20 @@ class MihomoAcceptanceTests(unittest.TestCase):
                         return LEGACY_URIS[slug] + "\n"
                     raise tls.Failure("export")
 
+                product = product_uri(slug, digest) if honoured else None
+                product_calls = []
+
+                def product_share_uri(*args):
+                    product_calls.append(args[-2:])
+                    return None if product is None else (product, f"{slug}-443")
+
                 backend = Mock()
                 backend.observe.side_effect = observe
                 with (patch.object(tls, "generate_node", return_value=node),
                       patch.object(mihomo, "experimental_proxy", return_value={"name": "candidate-probe"}),
                       patch.object(mihomo, "leaf_digest", return_value=digest), patch.object(mihomo, "verify_leaf_name"),
                       patch.object(tls, "checked", side_effect=checked),
+                      patch.object(mihomo, "product_share_uri", side_effect=product_share_uri),
                       patch.object(mihomo, "alternate_leaf", side_effect=rotate),
                       patch("sys.stderr", new_callable=io.StringIO)):
                     results = mihomo.Results(Path(root, "results.jsonl"))
@@ -447,6 +458,17 @@ class MihomoAcceptanceTests(unittest.TestCase):
                                  ("same-key-reissued" if honoured else "no-pin", pinned, "101"))
                 self.assertEqual(seen["uri-no-pin"], ("no-pin", mihomo.pinned_uri(LEGACY_URIS[slug], slug)[0], "100"))
                 self.assertNotEqual(seen["uri-wrong-pin"][1], pinned)
+                self.assertEqual(product_calls, [(LEGACY_URIS[slug], digest)] * (1 if honoured else 2))
+                if honoured:
+                    self.assertEqual(seen["product-uri"], ("matching-leaf", product, "100"))
+                    self.assertEqual(seen["product-uri-reissued"], ("same-key-reissued", product, "101"))
+                else:
+                    self.assertNotIn("product-uri", seen)
+                self.assertEqual([row for row in results.rows if row["candidate"].startswith("product-uri")],
+                                 [{"protocol": slug, "candidate": candidate, "verdict": "pass",
+                                   "evidence": evidence if honoured else "refused"}
+                                  for candidate, evidence in (("product-uri", "marker"),
+                                                              ("product-uri/reissued", "pin-mismatch"))])
                 self.assertEqual([row for row in results.rows if row["candidate"].startswith("uri/")],
                                  [{"protocol": slug, "candidate": candidate, "verdict": "pass", "evidence": evidence}
                                   for candidate, evidence in (
@@ -466,6 +488,7 @@ class MihomoAcceptanceTests(unittest.TestCase):
               patch.object(mihomo, "leaf_digest", return_value="ab" * 32), patch.object(mihomo, "verify_leaf_name"),
               patch.object(tls, "checked", side_effect=lambda args, *_a, **_k: LEGACY_URIS[slug]
                            if "url" in args else (_ for _ in ()).throw(tls.Failure("export"))),
+              patch.object(mihomo, "product_share_uri", return_value=(product_uri(slug, "ab" * 32), "hysteria2-443")),
               patch.object(mihomo, "alternate_leaf") as alternate, patch("sys.stderr", new_callable=io.StringIO)):
             results = mihomo.Results(Path(root, "results.jsonl"))
             mihomo.run_protocol(slug, node.protocol, node.port, None, Path(root, "private"), backend, None, results)
@@ -474,6 +497,40 @@ class MihomoAcceptanceTests(unittest.TestCase):
                           if row["candidate"].startswith("uri/")],
                          [("uri/matching-leaf", "check"), ("uri/no-pin", "positive-control"),
                           ("uri/wrong-pin", "positive-control"), ("uri/same-key-reissued", "positive-control")])
+        self.assertEqual([(row["candidate"], row["evidence"]) for row in results.rows
+                          if row["candidate"].startswith("product-uri")],
+                         [("product-uri", "check"), ("product-uri/reissued", "positive-control")])
+
+    def test_product_share_uri_must_match_the_evidence_link_or_stay_refused(self):
+        digest = "ab" * 32
+
+        def run(slug, returncode=0, stdout="", stderr=""):
+            node = tls.ManagedNode(slug, tls.PROTOCOLS[slug], "probe", 443, "test-profile", "100")
+            result = subprocess.CompletedProcess([], returncode, stdout, stderr)
+            with patch.object(tls, "command", return_value=result) as command:
+                value = mihomo.product_share_uri(Path("prs"), Path("private"), node, LEGACY_URIS[slug], digest)
+            self.assertEqual(command.call_args.args[0],
+                             [*tls.SUDO, Path("prs"), "url", "test-profile", "--server-address", tls.LOOPBACK])
+            self.assertEqual(command.call_args.kwargs["log"], Path("private/product-uri-cli"))
+            return value
+
+        for slug in mihomo.URI_PIN_HONOURED:
+            with self.subTest(slug=slug):
+                product = product_uri(slug, digest)
+                self.assertEqual(run(slug, stdout=product + "\n"), (product, f"{slug}-443"))
+                for bad in ({"stdout": product.replace(digest, "cd" * 32) + "\n"},
+                            {"stdout": LEGACY_URIS[slug] + "\n"}, {"stdout": product + "\n" + product + "\n"},
+                            {"stdout": product + "\n", "stderr": "警告"}, {"returncode": 1, "stdout": product},
+                            {"stdout": ""}):
+                    with self.assertRaisesRegex(tls.Failure, "export"):
+                        run(slug, **bad)
+        for slug in set(tls.PROTOCOLS) - mihomo.URI_PIN_HONOURED:
+            with self.subTest(slug=slug):
+                self.assertIsNone(run(slug, returncode=1, stderr="无法固定自签证书，继续导出会使客户端不校验服务器身份"))
+                for bad in ({"stdout": LEGACY_URIS[slug] + "\n"}, {"returncode": 1, "stderr": "其他错误"},
+                            {"returncode": 1, "stdout": "x", "stderr": "无法固定自签证书"}):
+                    with self.assertRaisesRegex(tls.Failure, "export"):
+                        run(slug, **bad)
 
     def test_uri_provider_file_is_written_under_mihomo_home(self):
         with tempfile.TemporaryDirectory() as root, patch.object(tls, "command") as command:
@@ -540,6 +597,11 @@ source "$1" --download-mihomo-only "$2"
             self.assertEqual(json.loads(path.read_text()),
                              {"protocol": "-", "candidate": "-", "verdict": "fail", "evidence": "internal"})
             self.assertEqual(stderr.getvalue(), path.read_text())
+
+
+def product_uri(slug, digest):
+    """The product puts the pin where the legacy flags were; the evidence candidate appends it."""
+    return LEGACY_URIS[slug].replace("insecure=1&allowInsecure=1", f"{mihomo.URI_PIN_FIELDS[slug]}={digest}")
 
 
 def vmess_payload(uri):

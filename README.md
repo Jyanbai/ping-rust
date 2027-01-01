@@ -640,15 +640,15 @@ Clash Meta 和 sing-box 默认为下表中的自签 TLS 节点固定证书。Cla
 
 | 协议 | sing-box JSON | Clash Meta | 分享链接 / 二维码 | NekoBox |
 | --- | --- | --- | --- | --- |
-| Trojan-TLS | SPKI 固定 | 叶证书 DER 固定 | 默认拒绝 | 默认拒绝 |
-| VLESS-TLS-Vision | SPKI 固定 | 叶证书 DER 固定 | 默认拒绝 | 默认拒绝 |
-| VLESS-WS-TLS | SPKI 固定 | 叶证书 DER 固定 | 默认拒绝 | 默认拒绝 |
+| Trojan-TLS | SPKI 固定 | 叶证书 DER 固定 | `pcs` 固定 | 默认拒绝 |
+| VLESS-TLS-Vision | SPKI 固定 | 叶证书 DER 固定 | `pcs` 固定 | 默认拒绝 |
+| VLESS-WS-TLS | SPKI 固定 | 叶证书 DER 固定 | `pcs` 固定 | 默认拒绝 |
 | VMess-WS-TLS | SPKI 固定 | 叶证书 DER 固定（H2MUX 仍拒绝） | 默认拒绝 | 默认拒绝 |
-| Hysteria2 | SPKI 固定 | 叶证书 DER 固定 | 默认拒绝 | 默认拒绝 |
+| Hysteria2 | SPKI 固定 | 叶证书 DER 固定 | `pinSHA256` 固定 | 默认拒绝 |
 | TUIC | SPKI 固定 | 叶证书 DER 固定 | 默认拒绝 | 默认拒绝 |
-| AnyTLS-TLS | SPKI 固定 | 叶证书 DER 固定 | 默认拒绝 | 默认拒绝 |
+| AnyTLS-TLS | SPKI 固定 | 叶证书 DER 固定 | `hpkp` 固定 | 默认拒绝 |
 
-尚未验证分享链接、二维码或 NekoBox 导入能固定自签证书，请使用 `prs export clash-meta …` 或 `prs export sing-box …`，或改用受信证书。仅在明确接受客户端不校验服务器身份的风险时，才给 `export nekobox`、`url`、`qr` 或 `add` 加 `--allow-insecure`：它恢复旧输出，并向 stderr 打印风险警告，不解除格式本身的限制。该参数不影响 Clash Meta 和 sing-box 导出。菜单查看页和 `info` 不生成这类链接。普通 `add` 仍可部署节点，但会提示未生成链接；`add --plain` 默认在部署前拒绝，显式放行时 stdout 仍只输出一行 URI。
+分享链接和二维码对 Hysteria2、VLESS-TLS-Vision、VLESS-WS-TLS、Trojan-TLS、AnyTLS-TLS 默认只写证书固定参数（值与 Clash Meta 的 `fingerprint` 相同），不写 `insecure` / `allowInsecure`（#205）。Mihomo v1.19.33 原样导入这些链接后，证书匹配时可以连接，错 pin 或换证（包括用原密钥重签）后被拒，CI 实测见 `scripts/ci/mihomo_tls_acceptance.py`；v2rayN 8.0.7 的源码也读取这些参数（AnyTLS 除外），但未实测。不认识这些参数的客户端会按普通证书校验，自签证书连不上，不会悄悄跳过校验：NekoBox、nekoray、Throne 没有证书固定字段；官方 hysteria 客户端只在同时设置 `insecure: true` 时才接受自签证书，可以在它的配置里手动加上，或改用 Clash Meta / sing-box 导出。换证后要重新导出并导入。VMess-WS-TLS、TUIC 的链接和七种协议的 NekoBox 导出没有能固定证书的客户端证据，仍默认拒绝，请使用 `prs export clash-meta …` 或 `prs export sing-box …`，或改用受信证书。仅在明确接受客户端不校验服务器身份的风险时，才给 `export nekobox`、`url`、`qr` 或 `add` 加 `--allow-insecure`：七种协议都恢复旧输出（含 `insecure=1&allowInsecure=1`、不含 pin），并向 stderr 打印风险警告，不解除格式本身的限制。该参数不影响 Clash Meta 和 sing-box 导出。菜单查看页、`info` 和普通 `add` 对上述五种协议显示只带 pin 的链接和二维码，对 VMess-WS-TLS、TUIC 只提示未生成链接；`add --plain` 对 VMess-WS-TLS、TUIC 默认在部署前拒绝，显式放行时 stdout 仍只输出一行 URI。
 
 VMess-WS-TLS 导出明确使用 `aes-128-gcm`，不再依赖客户端的 `auto` 模式。已有受管节点不需要重建、修改服务端配置或重启 shoes；升级后重新导出并导入客户端，或重新生成分享链接、二维码。
 

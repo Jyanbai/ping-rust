@@ -1,5 +1,9 @@
 # 更新日志
 
+## 未发布
+
+- 自签 TLS 节点的分享链接和二维码：Hysteria2、VLESS-TLS-Vision、VLESS-WS-TLS、Trojan-TLS、AnyTLS（TLS 模式）默认只写证书固定参数（Hysteria2 `pinSHA256`，VLESS、Trojan `pcs`，AnyTLS `hpkp`，值为叶证书 DER 的 SHA-256），不再默认拒绝；`info`、菜单查看页和 `add` 同步显示。Mihomo v1.19.33 原样导入的 CI 实测见 #258。VMess-WS-TLS、TUIC 的链接和 NekoBox 导出仍默认拒绝；`--allow-insecure` 仍输出旧链接（#205）。已分发的旧链接仍跳过证书校验，需要重新导出。
+
 ## 0.3.8
 
 - 自动申请证书：Hysteria2、TUIC、VLESS-TLS-Vision、VLESS-WS-TLS、Trojan-TLS、VMess-WS-TLS、AnyTLS（TLS 模式）和 NaiveProxy 可以向 Let's Encrypt 申请受信任证书，菜单在端口之后多一步“证书来源”，命令行用 `prs add … --acme`；`ping-rust-acme.timer` 每天两次检查续期，shoes v0.3.5 及以上换证不重载配置、不断开连接；新增 `prs acme status`、`prs acme renew [--force]`（#252、#255）。签发和续期时临时占用 TCP 80。只在 CI 里用 Pebble 测试 CA 验证过，未向真实 Let's Encrypt 签发过证书。
