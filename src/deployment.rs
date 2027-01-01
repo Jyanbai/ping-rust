@@ -274,6 +274,10 @@ pub async fn update_and_activate(id: Uuid, change: ProfileChange) -> Result<Gene
         };
     }
     result.finish_update();
+    if observable_port_change {
+        // 配置锁仍由 result 持有：按新端口写回用户规则。
+        crate::users::refresh_after_node_change_with_lock_held();
+    }
     Ok(result)
 }
 
@@ -345,6 +349,8 @@ pub async fn delete_and_activate(id: Uuid) -> Result<config::ManagedProfile> {
             ),
         };
     }
+    // 配置锁仍由 result 持有：删掉已删除节点的用户规则。
+    crate::users::refresh_after_node_change_with_lock_held();
     Ok(result.finish())
 }
 

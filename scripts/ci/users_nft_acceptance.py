@@ -422,6 +422,33 @@ def full():
     users("sync")
     expect(user_named("alice")["used_bytes"] > 0, "同一个月不再重置")
 
+    log("恢复备份：按备份里的用户数据重建规则，新机器上补装定时器和开机恢复单元")
+    archive = "/tmp/prs-users-backup.tar.gz"
+    run(PRS, "backup", archive)
+    users("disable", bob["id"])
+    disabled_set = lambda: run("nft", "list", "set", "inet", "ping_rust_control", "disabled", quiet=True).stdout
+    expect(str(bob["port"]) in disabled_set(), "备份之后禁用 bob")
+    # 模拟恢复到一台还没有定时器和开机恢复单元的机器。
+    for unit in ("ping-rust-users.timer", "ping-rust-users-restore.service"):
+        run("systemctl", "disable", "--now", unit)
+    for unit in ("ping-rust-users.timer", "ping-rust-users.service", "ping-rust-users-restore.service"):
+        os.remove(f"/etc/systemd/system/{unit}")
+    run("systemctl", "daemon-reload")
+    run(PRS, "restore", archive)
+    expect(str(bob["port"]) not in disabled_set(), "恢复后 bob 按备份里的状态启用")
+    expect(user_named("bob")["enabled"], "用户数据恢复为备份时的状态")
+    fetch_ok(bob_proxy, description="恢复后的 bob")
+    expect(run("systemctl", "is-enabled", "ping-rust-users.timer", check=False).returncode == 0, "恢复后补装同步定时器")
+    expect(run("systemctl", "is-enabled", "ping-rust-users-restore.service", check=False).returncode == 0, "恢复后补装开机恢复单元")
+
+    log("用节点管理删除用户节点后立即清理它的规则")
+    users("add", "--node", "base", "--name", "erin")
+    erin = user_named("erin")
+    users("disable", erin["id"])
+    expect(str(erin["port"]) in disabled_set(), "禁用 erin")
+    run(PRS, "delete", erin["id"], "--yes")
+    expect(str(erin["port"]) not in disabled_set(), "删除节点后不用等同步就清掉规则")
+
     log("删除用户")
     refused = users("delete", base, "--yes", check=False)
     expect(refused.returncode != 0, "default 用户不能删除")

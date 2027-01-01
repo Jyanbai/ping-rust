@@ -127,6 +127,7 @@ impl DisableReason {
 }
 
 /// 单用户路由；`Global` 表示使用全局分流规则。
+/// 这一版只保存，生成 shoes 配置时还不生效（`users list --json` 的 `routes_applied` 为 false）。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum UserRoute {

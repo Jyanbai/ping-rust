@@ -40,7 +40,7 @@ pub(crate) const USER_PORT_RANGE: RangeInclusive<u16> = 20000..=20999;
 pub(crate) const SECURITY_GROUP_REMINDER: &str =
     "提醒：如果云服务器有安全组或防火墙，请放行 20000-20999 端口的 TCP 和 UDP。";
 pub(crate) const IP_LIMIT_NOTE: &str =
-    "IP 数按客户端 IP 计算（IPv6 按 /64 计），不是设备数；同一 IP 下的多台设备算一个，空闲 2 分钟后释放名额。";
+    "IP 数按客户端 IP 计算，不是设备数：IPv4 和 IPv6 分别最多 N 个（IPv6 按 /64 计），同一 IP 下的多台设备算一个，空闲 2 分钟后释放名额。";
 
 fn users_path() -> PathBuf {
     PathBuf::from(store::USERS_FILE)
@@ -658,9 +658,35 @@ pub(crate) fn resync_after_restore() {
         remove_for_uninstall();
         return;
     }
-    if let Err(error) = sync_with_lock_held() {
+    if let Err(error) = rebuild_after_restore() {
         eprintln!(
             "警告：配置已恢复，但重建用户流量规则失败：{error:#}；可运行 sudo prs users sync 重试"
+        );
+    }
+}
+
+fn rebuild_after_restore() -> Result<()> {
+    let Some(mut session) = Session::open(false)? else {
+        return Ok(());
+    };
+    // 备份里的指纹描述的是备份时的规则，和内核里现在的规则无关：两张表都按恢复的数据重建。
+    session.file.traffic_fingerprint = None;
+    session.file.control_fingerprint = None;
+    // 恢复到新机器时还没有定时器和开机恢复单元：用过用户管理就安装。
+    let install_units = session.file.users.values().any(UserRecord::in_use);
+    session.commit(install_units)?;
+    Ok(())
+}
+
+/// 节点管理改了端口或删了节点之后立即按新端口写回用户规则，不等下一次定时同步。
+/// 调用方必须已持有配置锁；没用过用户管理时什么都不做，失败只警告。
+pub(crate) fn refresh_after_node_change_with_lock_held() {
+    if !Path::new(store::USERS_FILE).exists() {
+        return;
+    }
+    if let Err(error) = sync_with_lock_held() {
+        eprintln!(
+            "警告：节点已更新，但更新用户流量规则失败：{error:#}；可运行 sudo prs users sync 重试"
         );
     }
 }
@@ -797,6 +823,8 @@ pub(crate) struct Overview {
     pub timer_installed: bool,
     pub timer_active: bool,
     pub nftables: bool,
+    /// 单用户路由这一版只保存，生成 shoes 配置时还不生效。
+    pub routes_applied: bool,
 }
 
 /// 按协议分组列出用户。已用流量包括还没同步的计数，不改动任何数据。
@@ -893,6 +921,7 @@ pub(crate) fn overview() -> Result<Overview> {
         timer_installed: timer::installed(),
         timer_active: timer::timer_active(),
         nftables: binary.is_some(),
+        routes_applied: false,
     })
 }
 
@@ -1049,10 +1078,16 @@ fn print_overview(overview: &Overview) {
                 (Some(date), Some(days)) => format!("{date} (剩余 {days} 天)"),
                 _ => "永久".to_owned(),
             };
-            let ips = match user.ip_limit {
-                Some(limit) => format!("{}/{limit}", user.online_ips.len()),
-                None => format!("{}/不限", user.online_ips.len()),
-            };
+            let ipv6 = user
+                .online_ips
+                .iter()
+                .filter(|ip| ip.ends_with("/64"))
+                .count();
+            let ipv4 = user.online_ips.len() - ipv6;
+            let limit = user
+                .ip_limit
+                .map_or_else(|| "不限".to_owned(), |limit| limit.to_string());
+            let ips = format!("IPv4 {ipv4}/{limit}，IPv6 /64 {ipv6}/{limit}");
             println!(
                 "  {} 端口 {} 已用 {} / {} 状态 {} 到期 {} IP {} [{}]",
                 user.name,
@@ -1207,7 +1242,7 @@ pub async fn run(command: Command) -> Result<()> {
             set_ip_limit(resolve(&node)?, limit)?;
             match limit {
                 None => println!("IP 数不限"),
-                Some(limit) => println!("最多 {limit} 个 IP 同时使用"),
+                Some(limit) => println!("IPv4 和 IPv6 /64 各最多 {limit} 个同时使用"),
             }
             println!("{IP_LIMIT_NOTE}");
             Ok(())
