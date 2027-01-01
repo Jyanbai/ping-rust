@@ -61,6 +61,39 @@ switch -- $action {
         send_choice ""
         expect_or_fail {节点已添加} "node add result"
     }
+    import_wireguard {
+        if {$argument eq ""} {
+            puts stderr "import_wireguard action requires a .conf path"
+            exit 2
+        }
+        send_choice 1
+        expect_or_fail {节点管理:} "node menu"
+        send_choice 8
+        expect_or_fail {WireGuard 配置文件路径[^\r\n]*（输入 0 返回）：} "wireguard path prompt"
+        send_choice $argument
+        set review [expect_or_fail {(确认按上面的说明导入？ \[Y/n\]（输入 0 返回）：|节点名称（默认：[^\r\n]+，输入 0 返回）：)} "wireguard import review"]
+        if {[string first "确认按上面的说明导入" $review] >= 0} {
+            send_choice y
+            expect_or_fail {节点名称（默认：[^\r\n]+，输入 0 返回）：} "node name prompt"
+        }
+        send_choice ""
+        expect_or_fail {节点已添加} "wireguard add result"
+    }
+    import_wireguard_back {
+        send_choice 1
+        expect_or_fail {节点管理:} "node menu"
+        send_choice 8
+        expect_or_fail {WireGuard 配置文件路径[^\r\n]*（输入 0 返回）：} "wireguard path prompt"
+        send_choice "/nonexistent/ping-rust-compat-wg.conf"
+        expect_or_fail {错误！无法读取} "missing wireguard file"
+        expect_or_fail {WireGuard 配置文件路径[^\r\n]*（输入 0 返回）：} "wireguard path retry"
+        send_choice 0
+        expect_or_fail {节点管理:} "return to node menu"
+        send_choice 0
+        expect_or_fail {Chain Proxy 2.0} "return to chain menu"
+        send_choice 0
+        set result_page 0
+    }
     enable {
         send_choice 6
         expect_or_fail {操作成功。} "enable result"

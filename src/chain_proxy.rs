@@ -98,9 +98,9 @@ impl ChainNode {
         self.client.protocol.supports_udp_over_tcp()
     }
 
-    /// shoes 只允许原生 QUIC 出口（Hysteria2、TUIC）放在 client chain 的第一跳。
+    /// shoes 只允许原生 QUIC 出口（Hysteria2、TUIC）和 WireGuard 放在 client chain 的第一跳。
     pub fn first_hop_only(&self) -> bool {
-        self.client.protocol.is_native_quic()
+        self.client.protocol.first_hop_only()
     }
 
     /// shoes v0.3.7 起才有原生 QUIC 客户端，ping-rust 只在验证过的 v0.3.8 及以上稳定版启用。
@@ -108,12 +108,12 @@ impl ChainNode {
         self.client.protocol.is_native_quic()
     }
 
-    /// v0.2.1 不认识的节点类型（Hysteria2、TUIC、AnyTLS）。只要有一个，整份链式代理状态就写进扩展字段。
+    /// v0.2.1 不认识的节点类型（Hysteria2、TUIC、AnyTLS、WireGuard）。只要有一个，整份链式代理状态就写进扩展字段。
     pub(crate) fn unknown_to_v0_2_1(&self) -> bool {
         self.client.protocol.unknown_to_v0_2_1()
     }
 
-    /// v0.3.8 只认识 Hysteria2，不认识 TUIC、AnyTLS：读到这些节点时整份 state 读取失败。
+    /// v0.3.8 只认识 Hysteria2，不认识 TUIC、AnyTLS、WireGuard：读到这些节点时整份 state 读取失败。
     pub(crate) fn unknown_to_v0_3_8(&self) -> bool {
         self.client.protocol.unknown_to_v0_3_8()
     }
@@ -255,6 +255,21 @@ pub enum ShoesClientProtocol {
         #[serde(default = "default_true")]
         udp_enabled: bool,
     },
+    /// WireGuard（shoes 用户态客户端），只能作为第一跳；节点地址是唯一 peer 的 Endpoint。
+    /// 从 wg-quick `.conf` 导入，密钥是标准 Base64。
+    Wireguard {
+        private_key: String,
+        public_key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pre_shared_key: Option<String>,
+        addresses: Vec<String>,
+        allowed_ips: Vec<String>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        persistent_keepalive: u16,
+        /// 不写时用 shoes 的默认值 1408。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mtu: Option<u16>,
+    },
     Reality {
         public_key: String,
         short_id: String,
@@ -325,6 +340,7 @@ impl ShoesClientProtocol {
             Self::Hysteria2 { .. } => "Hysteria2",
             Self::Tuic { .. } => "TUIC",
             Self::Anytls { .. } => "AnyTLS",
+            Self::Wireguard { .. } => "WireGuard",
             Self::Reality { protocol, .. } => match protocol.as_ref() {
                 Self::Vless { .. } => "VLESS-Reality",
                 _ => "Reality",
@@ -356,6 +372,8 @@ impl ShoesClientProtocol {
             | Self::Hysteria2 { udp_enabled, .. }
             | Self::Tuic { udp_enabled, .. }
             | Self::Anytls { udp_enabled, .. } => *udp_enabled,
+            // WireGuard 隧道本身转发 UDP。
+            Self::Wireguard { .. } => true,
             // shoes 0.3.6 still leaves Trojan UDP client handling unimplemented.
             Self::Trojan { .. } => false,
             Self::Reality { protocol, .. }
@@ -369,9 +387,17 @@ impl ShoesClientProtocol {
         matches!(self, Self::Hysteria2 { .. } | Self::Tuic { .. })
     }
 
+    /// shoes 只允许原生 QUIC 出口和 WireGuard 放在 client chain 的第一跳。
+    fn first_hop_only(&self) -> bool {
+        self.is_native_quic() || matches!(self, Self::Wireguard { .. })
+    }
+
     fn unknown_to_v0_2_1(&self) -> bool {
         match self {
-            Self::Hysteria2 { .. } | Self::Tuic { .. } | Self::Anytls { .. } => true,
+            Self::Hysteria2 { .. }
+            | Self::Tuic { .. }
+            | Self::Anytls { .. }
+            | Self::Wireguard { .. } => true,
             Self::Reality { protocol, .. }
             | Self::Tls { protocol, .. }
             | Self::Websocket { protocol, .. } => protocol.unknown_to_v0_2_1(),
@@ -381,7 +407,7 @@ impl ShoesClientProtocol {
 
     fn unknown_to_v0_3_8(&self) -> bool {
         match self {
-            Self::Tuic { .. } | Self::Anytls { .. } => true,
+            Self::Tuic { .. } | Self::Anytls { .. } | Self::Wireguard { .. } => true,
             Self::Reality { protocol, .. }
             | Self::Tls { protocol, .. }
             | Self::Websocket { protocol, .. } => protocol.unknown_to_v0_3_8(),
@@ -400,6 +426,10 @@ fn is_false(value: &bool) -> bool {
 
 fn is_true(value: &bool) -> bool {
     *value
+}
+
+fn is_zero(value: &u16) -> bool {
+    *value == 0
 }
 
 /// 只要节点、不要提醒的写法；正式代码（菜单）用 [`parse_share_uri_with_notices`]。
@@ -423,7 +453,7 @@ pub fn parse_share_uri_with_notices(input: &str) -> Result<(ChainNode, Vec<Strin
         "tuic" => return parse_tuic(input),
         "anytls" => return parse_anytls(input),
         "wireguard" | "wg" | "warp" => {
-            bail!("ping-rust 目前不支持将 WireGuard/WARP 作为链式代理出口")
+            bail!("WireGuard 没有统一的分享链接格式；请在节点管理里用“导入 WireGuard 配置文件”导入 wg-quick 的 .conf 文件")
         }
         "socks" | "socks5" => parse_url_proxy(input, ProxyKind::Socks),
         "http" => parse_url_proxy(input, ProxyKind::Http),
@@ -729,6 +759,336 @@ fn parse_anytls(input: &str) -> Result<(ChainNode, Vec<String>)> {
         }),
     };
     Ok((build_node(&url, protocol)?, notices))
+}
+
+/// wg-quick 配置里只影响本机网卡、路由或脚本的行：shoes 用户态客户端用不到，忽略并提醒。
+const WIREGUARD_IGNORED_INTERFACE_KEYS: [&str; 9] = [
+    "dns",
+    "listenport",
+    "table",
+    "fwmark",
+    "saveconfig",
+    "preup",
+    "postup",
+    "predown",
+    "postdown",
+];
+/// AmneziaWG 的混淆参数：shoes 的 WireGuard 客户端不支持，忽略就连不上，所以拒绝。
+const AMNEZIAWG_KEYS: [&str; 17] = [
+    "jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4", "i1", "i2", "i3", "i4",
+    "i5", "itime",
+];
+const WIREGUARD_CONF_MAX_BYTES: u64 = 64 * 1024;
+
+/// 读取 wg-quick `.conf` 文件并导入为 WireGuard 链式节点；节点名默认取文件名。
+pub fn read_wireguard_conf(path: &std::path::Path) -> Result<(ChainNode, Vec<String>)> {
+    let metadata = std::fs::metadata(path)
+        .with_context(|| format!("无法读取 {}，请检查路径及权限", path.display()))?;
+    if !metadata.is_file() {
+        bail!("{} 不是文件", path.display());
+    }
+    if metadata.len() > WIREGUARD_CONF_MAX_BYTES {
+        bail!("{} 超过 64 KiB，不像 WireGuard 配置文件", path.display());
+    }
+    let bytes = std::fs::read(path)
+        .with_context(|| format!("无法读取 {}，请检查路径及权限", path.display()))?;
+    let text = String::from_utf8(bytes).context("WireGuard 配置文件必须是 UTF-8 文本")?;
+    let name = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| validate_node_name(stem).is_ok());
+    let (node, mut notices) = parse_wireguard_conf(&text, name)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = metadata.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            notices.push(format!(
+                "{} 的权限是 {mode:o}，其他用户也能读到里面的私钥；建议 chmod 600",
+                path.display()
+            ));
+        }
+    }
+    Ok((node, notices))
+}
+
+/// 解析 wg-quick `.conf` 文本：一个 `[Interface]` 和唯一一个 `[Peer]`。
+/// 认识的字段一一对应 shoes 的 `wireguard` 客户端；只影响本机网卡的行忽略并提醒，其他字段拒绝。
+pub fn parse_wireguard_conf(text: &str, name: Option<&str>) -> Result<(ChainNode, Vec<String>)> {
+    enum Section {
+        None,
+        Interface,
+        Peer,
+    }
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        bail!("WireGuard 配置文件不能包含控制字符");
+    }
+    let mut section = Section::None;
+    let mut interfaces = 0;
+    let mut peers = 0;
+    let mut single: BTreeMap<String, String> = BTreeMap::new();
+    let mut addresses = Vec::new();
+    let mut allowed_ips: Option<Vec<String>> = None;
+    let mut ignored = Vec::new();
+    for (index, raw) in text.lines().enumerate() {
+        let line_number = index + 1;
+        let line = raw.split('#').next().unwrap_or_default().trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(header) = line
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            section = match header.trim().to_ascii_lowercase().as_str() {
+                "interface" => {
+                    interfaces += 1;
+                    Section::Interface
+                }
+                "peer" => {
+                    peers += 1;
+                    Section::Peer
+                }
+                other => bail!("第 {line_number} 行：不认识的段 [{other}]"),
+            };
+            if interfaces > 1 {
+                bail!("WireGuard 配置只能有一个 [Interface]");
+            }
+            if peers > 1 {
+                bail!("shoes 的 WireGuard 客户端只支持一个 [Peer]，请只保留要用的那个");
+            }
+            continue;
+        }
+        let (key, value) = line
+            .split_once('=')
+            .with_context(|| format!("第 {line_number} 行不是 键 = 值 的格式"))?;
+        let key = key.trim().to_ascii_lowercase();
+        let value = value.trim();
+        let prefix = match section {
+            Section::None => bail!("第 {line_number} 行在 [Interface] 或 [Peer] 之前"),
+            Section::Interface => "interface",
+            Section::Peer => "peer",
+        };
+        if key == "reserved" {
+            bail!("不支持 Reserved（WARP 保留字节）：shoes 的 WireGuard 客户端不会发送它们，忽略会导致连不上");
+        }
+        if AMNEZIAWG_KEYS.contains(&key.as_str()) {
+            bail!("第 {line_number} 行：这是 AmneziaWG 配置（{key}），shoes 只支持标准 WireGuard");
+        }
+        match (prefix, key.as_str()) {
+            ("interface", "address") => addresses.extend(split_list(value)),
+            ("peer", "allowedips") => allowed_ips
+                .get_or_insert_with(Vec::new)
+                .extend(split_list(value)),
+            ("interface", "privatekey" | "mtu")
+            | ("peer", "publickey" | "presharedkey" | "endpoint" | "persistentkeepalive") => {
+                if single
+                    .insert(format!("{prefix}.{key}"), value.to_owned())
+                    .is_some()
+                {
+                    bail!("第 {line_number} 行：{key} 重复出现");
+                }
+            }
+            ("interface", key) if WIREGUARD_IGNORED_INTERFACE_KEYS.contains(&key) => {
+                if !ignored.iter().any(|seen| seen == key) {
+                    ignored.push(key.to_owned());
+                }
+            }
+            (_, key) => bail!("第 {line_number} 行：不认识的字段 {key}"),
+        }
+    }
+    if interfaces == 0 {
+        bail!("缺少 [Interface] 段");
+    }
+    if peers == 0 {
+        bail!("缺少 [Peer] 段");
+    }
+    let field = |key: &str| single.get(key).map(String::as_str);
+    let private_key = wireguard_key(
+        field("interface.privatekey").context("[Interface] 缺少 PrivateKey")?,
+        "PrivateKey",
+    )?;
+    let public_key = wireguard_key(
+        field("peer.publickey").context("[Peer] 缺少 PublicKey")?,
+        "PublicKey",
+    )?;
+    {
+        use x25519_dalek::{PublicKey, StaticSecret};
+        let secret: [u8; 32] = STANDARD
+            .decode(private_key.as_bytes())?
+            .try_into()
+            .unwrap_or([0; 32]);
+        let own = PublicKey::from(&StaticSecret::from(secret));
+        if STANDARD.encode(own.as_bytes()) == public_key {
+            bail!("[Peer] 的 PublicKey 是本机自己的公钥；请填写服务器的公钥");
+        }
+    }
+    let pre_shared_key = field("peer.presharedkey")
+        .map(|value| wireguard_key(value, "PresharedKey"))
+        .transpose()?;
+    let endpoint = wireguard_endpoint(
+        field("peer.endpoint")
+            .context("[Peer] 缺少 Endpoint；shoes 的 WireGuard 客户端需要知道服务器地址")?,
+    )?;
+    if addresses.is_empty() {
+        bail!("[Interface] 缺少 Address");
+    }
+    let addresses = normalize_wireguard_addresses(&addresses)?;
+    let allowed_ips = match allowed_ips {
+        None => vec!["0.0.0.0/0".to_owned(), "::/0".to_owned()],
+        Some(list) if list.is_empty() => bail!("AllowedIPs 不能为空"),
+        Some(list) => list
+            .iter()
+            .map(|cidr| normalize_cidr(cidr, "AllowedIPs").map(|(network, _)| network))
+            .collect::<Result<Vec<_>>>()?,
+    };
+    let persistent_keepalive = match field("peer.persistentkeepalive") {
+        None | Some("off") => 0,
+        Some(value) => value
+            .parse::<u16>()
+            .context("PersistentKeepalive 必须是 0..=65535 秒或 off")?,
+    };
+    let mtu = field("interface.mtu")
+        .map(|value| {
+            value
+                .parse::<u16>()
+                .ok()
+                .filter(|mtu| (1280..=1420).contains(mtu))
+                .with_context(|| format!("MTU {value} 不可用：shoes 只接受 1280..=1420"))
+        })
+        .transpose()?;
+
+    let mut notices = Vec::new();
+    if !ignored.is_empty() {
+        notices.push(format!(
+            "已忽略 [Interface] 里的 {}：shoes 在用户态运行 WireGuard，不改本机网卡、DNS 和路由，也不会执行脚本",
+            ignored.join("、")
+        ));
+    }
+    if !(allowed_ips.iter().any(|cidr| cidr == "0.0.0.0/0")
+        && allowed_ips.iter().any(|cidr| cidr == "::/0"))
+    {
+        notices.push(format!(
+            "AllowedIPs 只有 {}；经这个出口访问其他地址会失败，不会回退直连",
+            allowed_ips.join("、")
+        ));
+    }
+
+    let protocol = ShoesClientProtocol::Wireguard {
+        private_key,
+        public_key,
+        pre_shared_key,
+        addresses,
+        allowed_ips,
+        persistent_keepalive,
+        mtu,
+    };
+    let name = match name {
+        Some(name) => name.to_owned(),
+        None => format!("wireguard-{endpoint}"),
+    };
+    validate_node_name(&name)?;
+    Ok((
+        ChainNode {
+            id: Uuid::new_v4(),
+            name,
+            client: ShoesClientConfig {
+                address: endpoint,
+                protocol,
+                quic_settings: None,
+            },
+            h2mux: H2MuxOptions::default(),
+        },
+        notices,
+    ))
+}
+
+fn split_list(value: &str) -> impl Iterator<Item = String> + '_ {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(str::to_owned)
+}
+
+fn wireguard_key(value: &str, field: &str) -> Result<String> {
+    let bytes = STANDARD
+        .decode(value)
+        .ok()
+        .filter(|bytes| bytes.len() == 32)
+        .with_context(|| format!("{field} 必须是 32 字节的标准 Base64 密钥"))?;
+    Ok(STANDARD.encode(bytes))
+}
+
+/// `host:port`、`[IPv6]:port`；没有方括号的 IPv6 分不清端口，拒绝。
+fn wireguard_endpoint(value: &str) -> Result<String> {
+    let invalid = || format!("Endpoint {value} 无效，应为 主机:端口 或 [IPv6]:端口");
+    let (host, port) = if let Some(rest) = value.strip_prefix('[') {
+        let (host, port) = rest.split_once("]:").with_context(invalid)?;
+        let ip: std::net::Ipv6Addr = host.parse().ok().with_context(invalid)?;
+        (format!("[{ip}]"), port)
+    } else {
+        let (host, port) = value.rsplit_once(':').with_context(invalid)?;
+        if host.is_empty()
+            || host.contains(':')
+            || host.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            bail!(invalid());
+        }
+        (host.to_ascii_lowercase(), port)
+    };
+    let port: u16 = port
+        .parse()
+        .ok()
+        .filter(|port| *port != 0)
+        .with_context(invalid)?;
+    Ok(format!("{host}:{port}"))
+}
+
+/// 返回规范化的 `地址/前缀` 和是否 IPv4；没写前缀时按单个地址处理。
+fn normalize_cidr(value: &str, field: &str) -> Result<(String, bool)> {
+    let (ip, prefix) = match value.split_once('/') {
+        Some((ip, prefix)) => (ip, Some(prefix)),
+        None => (value, None),
+    };
+    let ip: std::net::IpAddr = ip
+        .trim()
+        .parse()
+        .with_context(|| format!("{field} 里的 {value} 不是 IP 地址或 CIDR"))?;
+    let max = if ip.is_ipv4() { 32 } else { 128 };
+    let prefix = match prefix {
+        None => max,
+        Some(prefix) => prefix
+            .trim()
+            .parse::<u8>()
+            .ok()
+            .filter(|prefix| *prefix <= max)
+            .with_context(|| format!("{field} 里的 {value} 前缀无效"))?,
+    };
+    Ok((format!("{ip}/{prefix}"), ip.is_ipv4()))
+}
+
+/// shoes 要求每个地址族最多一个单播本机地址。
+fn normalize_wireguard_addresses(values: &[String]) -> Result<Vec<String>> {
+    let mut result = Vec::new();
+    let mut families = Vec::new();
+    for value in values {
+        let (cidr, ipv4) = normalize_cidr(value, "Address")?;
+        let ip: std::net::IpAddr = cidr.split('/').next().unwrap_or_default().parse()?;
+        if ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() {
+            bail!("Address {value} 必须是单播地址");
+        }
+        if families.contains(&ipv4) {
+            bail!("shoes 的 WireGuard 客户端每种地址（IPv4、IPv6）只能有一个 Address");
+        }
+        families.push(ipv4);
+        result.push(cidr);
+    }
+    Ok(result)
 }
 
 impl QuicClientSettings {
@@ -2386,6 +2746,234 @@ mod tests {
         }
     }
 
+    fn wireguard_key_pair(seed: u8) -> (String, String) {
+        use x25519_dalek::{PublicKey, StaticSecret};
+        let secret = StaticSecret::from([seed; 32]);
+        let public = PublicKey::from(&secret);
+        (
+            STANDARD.encode(secret.to_bytes()),
+            STANDARD.encode(public.as_bytes()),
+        )
+    }
+
+    fn wireguard_conf(extra_interface: &str, extra_peer: &str) -> String {
+        let (private_key, _) = wireguard_key_pair(41);
+        let (_, server_public) = wireguard_key_pair(42);
+        format!(
+            "[Interface]\nPrivateKey = {private_key}\nAddress = 172.16.0.2/32, 2001:db8::2/128\n{extra_interface}\n[Peer]\nPublicKey = {server_public}\nEndpoint = 203.0.113.10:51820\n{extra_peer}\n"
+        )
+    }
+
+    #[test]
+    fn parses_wireguard_conf_into_first_hop_nodes() {
+        let (private_key, _) = wireguard_key_pair(41);
+        let (_, server_public) = wireguard_key_pair(42);
+        let psk = STANDARD.encode([9_u8; 32]);
+        // 类似 wgcf 导出的 WARP 配置：有 DNS 和 MTU，AllowedIPs 覆盖全部地址。
+        let conf = format!(
+            "\u{feff}# generated\n[Interface]\nPrivateKey = {private_key}\nAddress = 172.16.0.2\nAddress = 2001:db8::2/128 # v6\nDNS = 1.1.1.1, 2606:4700:4700::1111\nMTU = 1280\nPostUp = iptables -A FORWARD -j ACCEPT\n\n[peer]\npublickey = {server_public}\nPresharedKey = {psk}\nAllowedIPs = 0.0.0.0/0\nAllowedIPs = ::/0\nEndpoint = engage.example.com:2408\nPersistentKeepalive = 25\n"
+        );
+        let (node, notices) = parse_wireguard_conf(&conf, Some("warp")).unwrap();
+        assert_eq!(node.name, "warp");
+        assert_eq!(node.protocol_name(), "WireGuard");
+        assert_eq!(node.address(), "engage.example.com:2408");
+        assert!(node.first_hop_only());
+        assert!(!node.needs_native_quic_client());
+        assert!(node.unknown_to_v0_2_1());
+        assert!(node.unknown_to_v0_3_8());
+        assert!(node.supports_udp_over_tcp());
+        assert!(!node.h2mux_eligible());
+        assert_eq!(node.client.quic_settings, None);
+        assert_eq!(
+            node.client.protocol,
+            ShoesClientProtocol::Wireguard {
+                private_key: private_key.clone(),
+                public_key: server_public.clone(),
+                pre_shared_key: Some(psk),
+                addresses: vec!["172.16.0.2/32".to_owned(), "2001:db8::2/128".to_owned()],
+                allowed_ips: vec!["0.0.0.0/0".to_owned(), "::/0".to_owned()],
+                persistent_keepalive: 25,
+                mtu: Some(1280),
+            }
+        );
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains("dns、postup"), "{notices:?}");
+        let value = node.shoes_value().unwrap();
+        assert_eq!(value["protocol"]["type"], "wireguard");
+        assert_eq!(value["protocol"]["mtu"], 1280);
+        let reloaded: ChainNode =
+            serde_json::from_str(&serde_json::to_string(&node).unwrap()).unwrap();
+        assert_eq!(reloaded, node);
+
+        // 最小配置：没有 AllowedIPs 时用 shoes 的默认（全部地址），MTU 交给 shoes，节点名来自 Endpoint。
+        let (node, notices) = parse_wireguard_conf(&wireguard_conf("", ""), None).unwrap();
+        assert!(notices.is_empty(), "{notices:?}");
+        assert_eq!(node.name, "wireguard-203.0.113.10:51820");
+        let value = node.shoes_value().unwrap();
+        assert_eq!(
+            value["protocol"]["allowed_ips"],
+            serde_json::json!(["0.0.0.0/0", "::/0"])
+        );
+        assert!(value["protocol"].get("mtu").is_none());
+        assert!(value["protocol"].get("pre_shared_key").is_none());
+        assert!(value["protocol"].get("persistent_keepalive").is_none());
+
+        // IPv6 Endpoint 要带方括号；只覆盖部分地址时提醒。
+        let (node, notices) = parse_wireguard_conf(
+            &wireguard_conf(
+                "",
+                "Endpoint = [2001:DB8::10]:51820\nAllowedIPs = 10.0.0.0/8",
+            )
+            .replace("Endpoint = 203.0.113.10:51820\n", ""),
+            Some("wg0"),
+        )
+        .unwrap();
+        assert_eq!(node.address(), "[2001:db8::10]:51820");
+        assert!(notices[0].contains("10.0.0.0/8"), "{notices:?}");
+    }
+
+    #[test]
+    fn rejects_invalid_wireguard_conf() {
+        let (own_private, own_public) = wireguard_key_pair(41);
+        let (_, server_public) = wireguard_key_pair(42);
+        let two_peers = format!(
+            "{}\n[Peer]\nPublicKey = {server_public}\nEndpoint = 203.0.113.11:51820\n",
+            wireguard_conf("", "")
+        );
+        for (conf, expected) in [
+            (two_peers, "只支持一个 [Peer]"),
+            (
+                wireguard_conf("", "").replace("Endpoint = 203.0.113.10:51820\n", ""),
+                "缺少 Endpoint",
+            ),
+            (wireguard_conf("", "Reserved = 1,2,3"), "Reserved"),
+            (wireguard_conf("Reserved = [1, 2, 3]", ""), "Reserved"),
+            (wireguard_conf("Jc = 4\nJmin = 40", ""), "AmneziaWG"),
+            (wireguard_conf("MTU = 1500", ""), "1280..=1420"),
+            (wireguard_conf("Foo = bar", ""), "不认识的字段 foo"),
+            (wireguard_conf("", "PublicKey = abc"), "publickey 重复出现"),
+            (
+                wireguard_conf("", "").replace(&server_public, "not-base64"),
+                "PublicKey 必须是 32 字节",
+            ),
+            (
+                wireguard_conf("", "").replace(&server_public, &own_public),
+                "本机自己的公钥",
+            ),
+            (
+                wireguard_conf("", "").replace("203.0.113.10:51820", "2001:db8::10:51820"),
+                "Endpoint",
+            ),
+            (
+                wireguard_conf("", "").replace("203.0.113.10:51820", "203.0.113.10:0"),
+                "Endpoint",
+            ),
+            (
+                wireguard_conf("", "").replace(
+                    "172.16.0.2/32, 2001:db8::2/128",
+                    "172.16.0.2/32, 172.16.0.3/32",
+                ),
+                "只能有一个 Address",
+            ),
+            (
+                wireguard_conf("", "").replace("172.16.0.2/32, 2001:db8::2/128", "172.16.0.2/33"),
+                "前缀无效",
+            ),
+            (
+                format!("PrivateKey = {own_private}\n{}", wireguard_conf("", "")),
+                "之前",
+            ),
+            (
+                wireguard_conf("", "").replace("[Peer]", "[Peers]"),
+                "不认识的段",
+            ),
+            (
+                // 第一段误写成 [Peer]：PrivateKey 出现在 [Peer] 里，先在这一行报错。
+                wireguard_conf("", "").replace("[Interface]", "[Peer]"),
+                "不认识的字段 privatekey",
+            ),
+        ] {
+            let error = match parse_wireguard_conf(&conf, None) {
+                Ok((node, _)) => panic!("accepted {conf}: {node:?}"),
+                Err(error) => format!("{error:#}"),
+            };
+            assert!(error.contains(expected), "{conf}: {error}");
+        }
+        // 分享链接导入不接受 WireGuard，并指向配置文件导入。
+        let error = parse_share_uri("wireguard://example.com:51820")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("导入 WireGuard 配置文件"), "{error}");
+    }
+
+    #[test]
+    fn reads_wireguard_conf_files_and_warns_about_loose_permissions() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("wg-edge.conf");
+        std::fs::write(&path, wireguard_conf("", "")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let (node, notices) = read_wireguard_conf(&path).unwrap();
+            assert_eq!(node.name, "wg-edge");
+            assert!(notices.is_empty(), "{notices:?}");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let (_, notices) = read_wireguard_conf(&path).unwrap();
+            assert!(
+                notices.iter().any(|notice| notice.contains("chmod 600")),
+                "{notices:?}"
+            );
+        }
+        let error = read_wireguard_conf(&directory.path().join("missing.conf"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("无法读取"), "{error}");
+        let error = read_wireguard_conf(directory.path())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("不是文件"), "{error}");
+    }
+
+    #[test]
+    fn pinned_shoes_accepts_imported_wireguard_nodes() {
+        let Some(binary) = crate::shoes_e2e::shoes_binary(
+            "chain_proxy::tests::pinned_shoes_accepts_imported_wireguard_nodes",
+            &[
+                crate::shoes_e2e::SHOES_E2E_BIN,
+                crate::shoes_e2e::TEST_SHOES,
+            ],
+        ) else {
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("probe.yaml");
+        let psk = STANDARD.encode([9_u8; 32]);
+        for conf in [
+            wireguard_conf("", ""),
+            wireguard_conf(
+                "MTU = 1280\nDNS = 1.1.1.1",
+                &format!(
+                    "PresharedKey = {psk}\nPersistentKeepalive = 25\nAllowedIPs = 0.0.0.0/0, ::/0"
+                ),
+            ),
+            wireguard_conf("", "").replace("203.0.113.10:51820", "[2001:db8::10]:51820"),
+        ] {
+            let (node, _) = parse_wireguard_conf(&conf, None).unwrap();
+            std::fs::write(&path, probe_config(&node, 19080).unwrap()).unwrap();
+            let output = std::process::Command::new(&binary)
+                .arg("--dry-run")
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{conf}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
     const TUIC_UUID: &str = "01234567-89ab-4def-8123-456789abcdef";
 
     #[test]
@@ -2663,7 +3251,7 @@ mod tests {
 
     #[test]
     fn rejects_unimplemented_outbounds_and_invalid_combinations() {
-        // Hysteria2、TUIC、AnyTLS 已可以导入（见各自的解析测试）；这条 TUIC 链接的用户名不是 UUID，仍应拒绝。
+        // Hysteria2、TUIC、AnyTLS 已可以导入（见各自的解析测试），WireGuard 走配置文件导入；这条 TUIC 链接的用户名不是 UUID，仍应拒绝。
         for uri in [
             "tuic://id:secret@example.com:443",
             "wireguard://example.com:51820",

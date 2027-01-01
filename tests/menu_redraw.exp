@@ -76,9 +76,9 @@ read_until $chain
 prompt 8
 choose 1
 read_until $nodes
-prompt 7
+prompt 8
 choose 99
-without_clear {无效序号！\r?\n请选择 \[0-7\]: }
+without_clear {无效序号！\r?\n请选择 \[0-8\]: }
 for {set attempt 0} {$attempt < 3} {incr attempt} {
     choose 1
     read_until $share
@@ -87,7 +87,7 @@ for {set attempt 0} {$attempt < 3} {incr attempt} {
         without_clear [format {错误！[^\r\n]+\r?\n%s} $share]
     }
     choose 0
-    redrawn $nodes 7
+    redrawn $nodes 8
 }
 choose 0
 redrawn $chain 8

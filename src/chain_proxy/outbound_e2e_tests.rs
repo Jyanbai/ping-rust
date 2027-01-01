@@ -1,4 +1,4 @@
-//! Hysteria2、TUIC、AnyTLS 链式出口对真实 sing-box 服务端的端到端测试。
+//! Hysteria2、TUIC、AnyTLS、WireGuard 链式出口对真实 sing-box 服务端的端到端测试。
 //!
 //! 需要固定版本的 shoes（`PING_RUST_SHOES_E2E_BIN`）和 sing-box（`PING_RUST_SING_BOX_BIN`），
 //! 默认忽略。CI 的 “Chain outbounds with sing-box” job 设置这两个变量后用 `--ignored` 运行；
@@ -620,4 +620,171 @@ fn anytls_works_as_the_second_hop_after_tuic_or_socks() {
             assert_udp_echoes(entry.socks_port, echo, case);
         }
     }
+}
+
+/// WireGuard 隧道里的目标地址用 198.18.0.0/15（RFC 2544 基准测试保留段），
+/// sing-box 把它改写成 127.0.0.1、端口不变，所以只有真的经过隧道才能到达本机的目标服务。
+const WIREGUARD_TARGET: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 1);
+
+fn wireguard_keys(seed: u8) -> (String, String) {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use x25519_dalek::{PublicKey, StaticSecret};
+    let secret = StaticSecret::from([seed; 32]);
+    (
+        STANDARD.encode(secret.to_bytes()),
+        STANDARD.encode(PublicKey::from(&secret).as_bytes()),
+    )
+}
+
+fn wireguard_psk() -> String {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    STANDARD.encode([43_u8; 32])
+}
+
+struct WireguardServer {
+    _process: ChildGuard,
+    _directory: tempfile::TempDir,
+    port: u16,
+    socks_port: u16,
+}
+
+/// sing-box 的用户态 WireGuard endpoint（私钥种子 41，只接受种子 42 的客户端）和一个 SOCKS5 入站。
+fn start_sing_box_wireguard(binary: &Path) -> WireguardServer {
+    let port = free_udp_port();
+    let socks_port = free_tcp_port();
+    let (server_private, _) = wireguard_keys(41);
+    let (_, client_public) = wireguard_keys(42);
+    let config = json!({
+        "log": {"level": "warn"},
+        "endpoints": [{
+            "type": "wireguard",
+            "tag": "wg",
+            "system": false,
+            "address": ["10.77.0.1/32", "fd77::1/128"],
+            "private_key": server_private,
+            "listen_port": port,
+            "mtu": 1408,
+            "peers": [{
+                "public_key": client_public,
+                "pre_shared_key": wireguard_psk(),
+                "allowed_ips": ["10.77.0.2/32", "fd77::2/128"]
+            }]
+        }],
+        "inbounds": [
+            {"type": "socks", "tag": "socks-in", "listen": "127.0.0.1", "listen_port": socks_port}
+        ],
+        "outbounds": [{"type": "direct", "tag": "direct"}],
+        "route": {
+            "final": "direct",
+            "rules": [{
+                "ip_cidr": ["198.18.0.0/15"],
+                "action": "route",
+                "outbound": "direct",
+                "override_address": "127.0.0.1"
+            }]
+        }
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("sing-box.json");
+    std::fs::write(&path, config.to_string()).unwrap();
+    let mut child = Command::new(binary)
+        .arg("run")
+        .arg("-c")
+        .arg(&path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("无法启动 sing-box");
+    wait_for_tcp(socks_port, &mut child, "sing-box");
+    WireguardServer {
+        _process: ChildGuard(child),
+        _directory: directory,
+        port,
+        socks_port,
+    }
+}
+
+/// 用户手里的 wg-quick 配置：写进文件，再走菜单用的同一个读取函数。
+fn import_wireguard(server: &WireguardServer, server_public_seed: u8) -> ChainNode {
+    let (client_private, _) = wireguard_keys(42);
+    let (_, server_public) = wireguard_keys(server_public_seed);
+    let conf = format!(
+        "[Interface]\nPrivateKey = {client_private}\nAddress = 10.77.0.2/32, fd77::2/128\nDNS = 1.1.1.1\nMTU = 1408\n\n[Peer]\nPublicKey = {server_public}\nPresharedKey = {}\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = 127.0.0.1:{}\nPersistentKeepalive = 25\n",
+        wireguard_psk(),
+        server.port
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("wg-e2e.conf");
+    std::fs::write(&path, conf).unwrap();
+    let (node, _) = read_wireguard_conf(&path).unwrap();
+    assert_eq!(node.name, "wg-e2e");
+    node
+}
+
+#[test]
+#[ignore = "需要 shoes 和 sing-box；CI 的 Chain outbounds with sing-box job 用 --ignored 运行"]
+fn wireguard_conf_reaches_sing_box_over_tcp_and_udp() {
+    let (shoes, sing_box) = binaries(
+        "chain_proxy::outbound_e2e_tests::wireguard_conf_reaches_sing_box_over_tcp_and_udp",
+    );
+    let origin = start_origin();
+    let echo = start_udp_echo();
+    let server = start_sing_box_wireguard(&sing_box);
+    let node = import_wireguard(&server, 41);
+    let entry = start_shoes(&shoes, node.shoes_value().unwrap());
+    let tunneled_origin = SocketAddr::new(WIREGUARD_TARGET.into(), origin.port());
+    let tunneled_echo = SocketAddr::new(WIREGUARD_TARGET.into(), echo.port());
+    assert_fetches(entry.socks_port, tunneled_origin, "WireGuard");
+    assert_udp_echoes(entry.socks_port, tunneled_echo, "WireGuard");
+}
+
+#[test]
+#[ignore = "需要 shoes 和 sing-box；CI 的 Chain outbounds with sing-box job 用 --ignored 运行"]
+fn wireguard_wrong_server_key_fails_without_direct_fallback() {
+    let (shoes, sing_box) = binaries(
+        "chain_proxy::outbound_e2e_tests::wireguard_wrong_server_key_fails_without_direct_fallback",
+    );
+    let origin = start_origin();
+    let server = start_sing_box_wireguard(&sing_box);
+    let node = import_wireguard(&server, 44);
+    let entry = start_shoes(&shoes, node.shoes_value().unwrap());
+    // 隧道不通时不能绕过它：连 127.0.0.1 上的目标也必须失败。
+    assert_fetch_fails(
+        entry.socks_port,
+        SocketAddr::new(WIREGUARD_TARGET.into(), origin.port()),
+        "错误的服务器公钥",
+    );
+    assert_fetch_fails(entry.socks_port, origin, "错误的服务器公钥，直连目标");
+}
+
+#[test]
+#[ignore = "需要 shoes 和 sing-box；CI 的 Chain outbounds with sing-box job 用 --ignored 运行"]
+fn wireguard_first_hop_chain_reaches_a_second_socks_hop() {
+    let (shoes, sing_box) = binaries(
+        "chain_proxy::outbound_e2e_tests::wireguard_first_hop_chain_reaches_a_second_socks_hop",
+    );
+    let origin = start_origin();
+    let server = start_sing_box_wireguard(&sing_box);
+    let wireguard = import_wireguard(&server, 41);
+    // 第二跳的地址也在隧道里：只有经过 WireGuard 才能连到 sing-box 的 SOCKS5 入站。
+    let socks = parse_share_uri(&format!(
+        "socks5://{WIREGUARD_TARGET}:{}#second-hop",
+        server.socks_port
+    ))
+    .unwrap();
+    let chain = ChainDefinition {
+        id: Uuid::new_v4(),
+        name: "wg-then-socks".to_owned(),
+        hops: vec![ChainHop::Node(wireguard.id), ChainHop::Node(socks.id)],
+    };
+    let state = ChainProxyState {
+        nodes: vec![wireguard, socks],
+        chains: vec![chain.clone()],
+        default_route: RouteTarget::Chain(chain.id),
+        ..ChainProxyState::default()
+    };
+    state.validate().unwrap();
+    let entry = start_shoes(&shoes, crate::config::chain_value(&state, chain.id));
+    assert_fetches(entry.socks_port, origin, "WireGuard → SOCKS5 两跳 Chain");
 }
