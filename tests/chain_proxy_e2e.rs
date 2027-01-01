@@ -1,7 +1,7 @@
 use std::{
     fs,
     io::{self, Read, Write},
-    net::{Shutdown, SocketAddr, TcpListener, TcpStream},
+    net::{Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket},
     path::Path,
     process::{Child, Command, Stdio},
     sync::{
@@ -273,6 +273,230 @@ fn chain_proxy_uses_authenticated_upstream_without_direct_fallback() -> io::Resu
     assert!(
         !reached_test_origin(&stopped_result),
         "request unexpectedly reached the origin after the required upstream stopped"
+    );
+    Ok(())
+}
+
+struct UdpEchoGuard {
+    address: SocketAddr,
+    stopped: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for UdpEchoGuard {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn start_udp_echo() -> io::Result<UdpEchoGuard> {
+    let socket = UdpSocket::bind("127.0.0.1:0")?;
+    let address = socket.local_addr()?;
+    socket.set_read_timeout(Some(Duration::from_millis(100)))?;
+    let stopped = Arc::new(AtomicBool::new(false));
+    let thread_stopped = Arc::clone(&stopped);
+    let thread = thread::spawn(move || {
+        let mut buffer = [0_u8; 2048];
+        while !thread_stopped.load(Ordering::Relaxed) {
+            match socket.recv_from(&mut buffer) {
+                Ok((length, peer)) => {
+                    let mut reply = b"echo:".to_vec();
+                    reply.extend_from_slice(&buffer[..length]);
+                    let _ = socket.send_to(&reply, peer);
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) => {}
+                Err(_) => break,
+            }
+        }
+    });
+    Ok(UdpEchoGuard {
+        address,
+        stopped,
+        thread: Some(thread),
+    })
+}
+
+/// SOCKS5 UDP ASSOCIATE 会话：控制连接保持打开，数据报发往 shoes 返回的中继端口。
+struct SocksUdpSession {
+    _control: TcpStream,
+    socket: UdpSocket,
+    relay: SocketAddr,
+}
+
+fn socks_udp_associate(socks_port: u16) -> io::Result<SocksUdpSession> {
+    let mut control = TcpStream::connect_timeout(
+        &SocketAddr::from(([127, 0, 0, 1], socks_port)),
+        Duration::from_secs(2),
+    )?;
+    control.set_read_timeout(Some(Duration::from_secs(3)))?;
+    control.set_write_timeout(Some(Duration::from_secs(3)))?;
+    control.write_all(&[5, 1, 0])?;
+    let mut greeting = [0_u8; 2];
+    control.read_exact(&mut greeting)?;
+    if greeting != [5, 0] {
+        return Err(io::Error::other("SOCKS server rejected no-auth method"));
+    }
+    control.write_all(&[5, 3, 0, 1, 0, 0, 0, 0, 0, 0])?;
+    let mut response = [0_u8; 4];
+    control.read_exact(&mut response)?;
+    if response[0] != 5 || response[1] != 0 {
+        return Err(io::Error::other(format!(
+            "SOCKS UDP ASSOCIATE failed with code {}",
+            response[1]
+        )));
+    }
+    let port = match response[3] {
+        1 => {
+            let mut rest = [0_u8; 6];
+            control.read_exact(&mut rest)?;
+            u16::from_be_bytes([rest[4], rest[5]])
+        }
+        4 => {
+            let mut rest = [0_u8; 18];
+            control.read_exact(&mut rest)?;
+            u16::from_be_bytes([rest[16], rest[17]])
+        }
+        other => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unexpected SOCKS relay address type {other}"),
+            ));
+        }
+    };
+    let socket = UdpSocket::bind("127.0.0.1:0")?;
+    socket.set_read_timeout(Some(Duration::from_millis(300)))?;
+    Ok(SocksUdpSession {
+        _control: control,
+        socket,
+        relay: SocketAddr::from(([127, 0, 0, 1], port)),
+    })
+}
+
+/// 以域名作为目标地址发 UDP，在 `window` 内反复重发，返回第一份回包的负载。
+fn udp_round_trip_by_name(
+    session: &SocksUdpSession,
+    host: &str,
+    port: u16,
+    payload: &[u8],
+    window: Duration,
+) -> Option<Vec<u8>> {
+    let mut datagram = vec![0, 0, 0, 3, u8::try_from(host.len()).expect("short host")];
+    datagram.extend_from_slice(host.as_bytes());
+    datagram.extend_from_slice(&port.to_be_bytes());
+    datagram.extend_from_slice(payload);
+    let deadline = Instant::now() + window;
+    let mut buffer = [0_u8; 2048];
+    while Instant::now() < deadline {
+        session.socket.send_to(&datagram, session.relay).ok()?;
+        if let Ok(length) = session.socket.recv(&mut buffer) {
+            let reply = &buffer[..length];
+            let header = match reply.get(3) {
+                Some(1) => 10,
+                Some(4) => 22,
+                Some(3) => 7 + usize::from(*reply.get(4)?),
+                _ => continue,
+            };
+            return reply.get(header..).map(<[u8]>::to_vec);
+        }
+    }
+    None
+}
+
+/// shoes v0.4.0 起，VLESS/VMess 入站对 XUDP 先按主机名匹配规则。ping-rust 的分流规则
+/// （裸域名 masks，命中后走 client chain，其余 0.0.0.0/0、::/0 由默认路由处理）因此也会
+/// 作用于经 XUDP 的 UDP：命中域名的数据报走 Chain 出口，由出口解析名字；没命中的按默认路由
+/// （这里是 block）丢弃。v0.3.8 在路由前用系统 DNS 解析 XUDP 主机名，主机名规则不生效。
+#[test]
+fn xudp_hostname_rule_routes_udp_through_the_chain_exit() -> io::Result<()> {
+    let Some(shoes) = shoes_e2e::shoes_binary(
+        "xudp_hostname_rule_routes_udp_through_the_chain_exit",
+        &[shoes_e2e::SHOES_E2E_BIN],
+    ) else {
+        return Ok(());
+    };
+    let shoes = Path::new(&shoes);
+    if !shoes.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("shoes binary does not exist: {}", shoes.display()),
+        ));
+    }
+
+    let echo = start_udp_echo()?;
+    let ports = unused_ports(3)?;
+    let [exit_port, node_port, client_port] = ports.as_slice() else {
+        return Err(io::Error::other("failed to reserve three test ports"));
+    };
+    let directory = tempfile::tempdir()?;
+    let exit = directory.path().join("exit.yaml");
+    let node = directory.path().join("node.yaml");
+    let client = directory.path().join("client.yaml");
+    let user_id = "00000000-0000-4000-8000-0000000000a1";
+    let routed = "xudp-routed.example.com";
+    let other = "xudp-other.example.com";
+
+    // 只有 Chain 出口认识测试域名，证明名字是由出口解析的。
+    write_config(
+        &exit,
+        &format!(
+            "- address: 127.0.0.1:{exit_port}\n  protocol:\n    type: socks\n    udp_enabled: true\n  dns:\n    hosts:\n      {routed}: 127.0.0.1\n      {other}: 127.0.0.1\n  rules:\n    - allow-all-direct\n"
+        ),
+    )?;
+    // 与 ping-rust 生成的分流规则同形：裸域名 mask 走 chain，0.0.0.0/0、::/0 为默认路由。
+    write_config(
+        &node,
+        &format!(
+            "- address: 127.0.0.1:{node_port}\n  protocol:\n    type: vless\n    user_id: {user_id}\n    udp_enabled: true\n  rules:\n    - masks: {routed}\n      action: allow\n      client_chains:\n        chain:\n          - address: 127.0.0.1:{exit_port}\n            protocol:\n              type: socks\n    - masks: 0.0.0.0/0\n      action: block\n    - masks: ::/0\n      action: block\n"
+        ),
+    )?;
+    write_config(
+        &client,
+        &format!(
+            "- address: 127.0.0.1:{client_port}\n  protocol:\n    type: socks\n    udp_enabled: true\n  rules:\n    - masks: 0.0.0.0/0\n      action: allow\n      client_chains:\n        address: 127.0.0.1:{node_port}\n        protocol:\n          type: vless\n          user_id: {user_id}\n          udp_enabled: true\n"
+        ),
+    )?;
+    for config in [&exit, &node, &client] {
+        validate_config(shoes, config)?;
+    }
+
+    let _exit = spawn_shoes(shoes, &exit)?;
+    let _node = spawn_shoes(shoes, &node)?;
+    let _client = spawn_shoes(shoes, &client)?;
+    for port in [exit_port, node_port, client_port] {
+        wait_for_port(*port)?;
+    }
+
+    let session = socks_udp_associate(*client_port)?;
+    let reply = udp_round_trip_by_name(
+        &session,
+        routed,
+        echo.address.port(),
+        b"xudp-routed",
+        Duration::from_secs(10),
+    );
+    assert_eq!(
+        reply.as_deref(),
+        Some(&b"echo:xudp-routed"[..]),
+        "UDP to a routed hostname must reach the origin through the chain exit"
+    );
+
+    let blocked = udp_round_trip_by_name(
+        &session,
+        other,
+        echo.address.port(),
+        b"xudp-other",
+        Duration::from_secs(3),
+    );
+    assert_eq!(
+        blocked, None,
+        "UDP to a hostname outside the routing rule must follow the default route (block)"
     );
     Ok(())
 }
