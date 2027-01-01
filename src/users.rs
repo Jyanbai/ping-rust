@@ -78,6 +78,7 @@ pub(crate) fn reset_user_traffic(user: &mut UserRecord, month: Option<&str>) -> 
     }
     user.upload_bytes = 0;
     user.download_bytes = 0;
+    user.quota_exhausted = false;
     if user.disabled == Some(DisableReason::Quota) {
         user.disabled = None;
     }
@@ -94,7 +95,7 @@ pub(crate) fn evaluate(file: &mut UsersFile, today: Date) -> bool {
             && settings.monthly_reset_last.as_deref() != Some(month.as_str())
         {
             for user in file.users.values_mut() {
-                changed |= reset_user_traffic(user, Some(&month));
+                reset_user_traffic(user, Some(&month));
             }
             settings.monthly_reset_last = Some(month);
             file.traffic_fingerprint = None;
@@ -221,6 +222,9 @@ impl Session {
             if let Some(user) = file.users.get_mut(id) {
                 user.upload_bytes = user.upload_bytes.saturating_add(upload);
                 user.download_bytes = user.download_bytes.saturating_add(download);
+                if user.quota_bytes > 0 && nft::exhausted_bytes(&deltas, key) > 0 {
+                    user.quota_exhausted = true;
+                }
             }
         }
         for name in &names {
@@ -511,6 +515,8 @@ pub(crate) fn set_quota(id: Uuid, gb: u64) -> Result<()> {
     modify(id, |session, id| {
         let user = session.user_mut(id)?;
         user.quota_bytes = bytes;
+        // 配额规则会按新配额和当前已用流量重建；是否用尽按新配额重新判断。
+        user.quota_exhausted = false;
         if user.disabled == Some(DisableReason::Quota) && !user.over_quota() {
             user.disabled = None;
         }

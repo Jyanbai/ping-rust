@@ -71,6 +71,10 @@ fn download_counter(key: &str) -> String {
     format!("d_{key}")
 }
 
+fn exhausted_counter(key: &str) -> String {
+    format!("x_{key}")
+}
+
 fn quota_name(key: &str) -> String {
     format!("q_{key}")
 }
@@ -446,6 +450,9 @@ pub(crate) fn render_traffic(entries: &[TrafficEntry], existing: &TableObjects) 
     for entry in entries {
         wanted_counters.insert(upload_counter(&entry.key));
         wanted_counters.insert(download_counter(&entry.key));
+        if entry.quota.is_some() {
+            wanted_counters.insert(exhausted_counter(&entry.key));
+        }
     }
     for quota in &existing.quotas {
         script.push_str(&format!("delete quota inet {TRAFFIC_TABLE} {quota}\n"));
@@ -477,8 +484,9 @@ pub(crate) fn render_traffic(entries: &[TrafficEntry], existing: &TableObjects) 
                 let port = entry.port;
                 if entry.quota.is_some() {
                     script.push_str(&format!(
-                        "add rule inet {TRAFFIC_TABLE} {chain} {transport} {direction} {port} quota name \"{}\" drop\n",
-                        quota_name(&entry.key)
+                        "add rule inet {TRAFFIC_TABLE} {chain} {transport} {direction} {port} quota name \"{}\" counter name \"{}\" drop\n",
+                        quota_name(&entry.key),
+                        exhausted_counter(&entry.key)
                     ));
                 }
                 script.push_str(&format!(
@@ -609,6 +617,17 @@ pub(crate) fn counter_bytes(counters: &BTreeMap<String, u64>, key: &str) -> (u64
 
 pub(crate) fn counter_names(keys: impl IntoIterator<Item = String>) -> BTreeSet<String> {
     keys.into_iter()
-        .flat_map(|key| [upload_counter(&key), download_counter(&key)])
+        .flat_map(|key| {
+            [
+                upload_counter(&key),
+                download_counter(&key),
+                exhausted_counter(&key),
+            ]
+        })
         .collect()
+}
+
+/// 配额用尽后被丢掉的字节数。
+pub(crate) fn exhausted_bytes(counters: &BTreeMap<String, u64>, key: &str) -> u64 {
+    counters.get(&exhausted_counter(key)).copied().unwrap_or(0)
 }

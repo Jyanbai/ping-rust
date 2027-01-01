@@ -245,6 +245,22 @@ fn evaluate_stops_expired_and_over_quota_users_and_keeps_manual_disables() {
 }
 
 #[test]
+fn a_quota_that_started_dropping_counts_as_used_up_even_if_the_counter_is_just_short() {
+    let today = date(2027, Month::January, 10);
+    let mut alice = user("alice");
+    alice.quota_bytes = GIB;
+    alice.download_bytes = GIB - 1500;
+    alice.quota_exhausted = true;
+    let (mut file, ids) = file_with(vec![alice]);
+    evaluate(&mut file, today);
+    assert_eq!(file.users[&ids[0]].disabled, Some(DisableReason::Quota));
+    reset_user_traffic(file.users.get_mut(&ids[0]).unwrap(), None);
+    assert!(!file.users[&ids[0]].quota_exhausted);
+    evaluate(&mut file, today);
+    assert_eq!(file.users[&ids[0]].disabled, None);
+}
+
+#[test]
 fn raising_the_quota_or_extending_expiry_restores_the_user() {
     let today = date(2027, Month::January, 10);
     let mut alice = user("alice");
@@ -388,13 +404,15 @@ fn traffic_rules_count_each_direction_once_and_quota_drops_before_counting() {
         "已有计数器不重建，读数不丢"
     );
     assert!(script.contains("add counter inet ping_rust_traffic d_aaaa\n"));
+    assert!(script.contains("add counter inet ping_rust_traffic x_aaaa\n"));
+    assert!(!script.contains("x_bbbb"), "不限流量的用户没有用尽计数器");
     assert!(script.contains(
         "add quota inet ping_rust_traffic q_aaaa { over 1073741824 bytes used 123 bytes }\n"
     ));
     assert!(!script.contains("q_bbbb"));
     for transport in ["tcp", "udp"] {
         let quota = format!(
-            "add rule inet ping_rust_traffic input {transport} dport 20001 quota name \"q_aaaa\" drop\n"
+            "add rule inet ping_rust_traffic input {transport} dport 20001 quota name \"q_aaaa\" counter name \"x_aaaa\" drop\n"
         );
         let counter = format!(
             "add rule inet ping_rust_traffic input {transport} dport 20001 counter name \"u_aaaa\"\n"
@@ -402,7 +420,7 @@ fn traffic_rules_count_each_direction_once_and_quota_drops_before_counting() {
         let quota_at = script.find(&quota).unwrap();
         assert!(quota_at < script.find(&counter).unwrap());
         assert!(script.contains(&format!(
-            "add rule inet ping_rust_traffic output {transport} sport 20001 quota name \"q_aaaa\" drop\n"
+            "add rule inet ping_rust_traffic output {transport} sport 20001 quota name \"q_aaaa\" counter name \"x_aaaa\" drop\n"
         )));
         assert!(script.contains(&format!(
             "add rule inet ping_rust_traffic output {transport} sport 20002 counter name \"d_bbbb\"\n"

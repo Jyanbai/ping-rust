@@ -766,8 +766,10 @@ fn lock(directory: &Path) -> utils::ExclusiveLock {
 async fn cloning_a_node_for_a_user_keeps_every_other_node_and_regenerates_credentials() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
-    let (state, expected) = write_fixture(path).await;
-    let parent = state.profiles[1].clone();
+    let (_, expected) = write_fixture(path).await;
+    // 读取时会补上 SOCKS5 的显式 listen；之后的比较都以读取结果为准。
+    let current = load_state_from(&path.join("ping-rust-state.json")).unwrap();
+    let parent = current.profiles[1].clone();
     let id = Uuid::new_v4();
     let request = CloneRequest {
         parent: parent.id,
@@ -777,7 +779,6 @@ async fn cloning_a_node_for_a_user_keeps_every_other_node_and_regenerates_creden
     };
 
     // 端口、UUID 和名称冲突在改动前拒绝。
-    let current = load_state_from(&path.join("ping-rust-state.json")).unwrap();
     let taken = CloneRequest {
         parent: parent.id,
         id,
@@ -819,7 +820,7 @@ async fn cloning_a_node_for_a_user_keeps_every_other_node_and_regenerates_creden
     assert_eq!(saved.profiles.len(), 4);
     assert_eq!(
         serde_json::to_value(&saved.profiles[..3]).unwrap(),
-        serde_json::to_value(&state.profiles).unwrap()
+        serde_json::to_value(&current.profiles).unwrap()
     );
     let (
         Credentials::Socks5 {

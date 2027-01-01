@@ -177,6 +177,10 @@ pub(crate) struct UserRecord {
     /// 最近一次按月重置流量的月份（YYYY-MM）；每个用户每月最多一次。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub traffic_reset_month: Option<String>,
+    /// nftables 配额已经开始丢包。计数器只统计没被丢掉的包，用尽时读数会略少于配额，
+    /// 所以另外记下是否用尽；重置流量或修改配额时清除。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub quota_exhausted: bool,
     /// 创建用户节点时还没完成提交；节点不存在时同步会清理这条记录。
     #[serde(default, skip_serializing_if = "is_false")]
     pub pending: bool,
@@ -195,6 +199,7 @@ impl UserRecord {
             ip_limit: None,
             route: UserRoute::Global,
             traffic_reset_month: None,
+            quota_exhausted: false,
             pending: false,
         }
     }
@@ -208,7 +213,7 @@ impl UserRecord {
     }
 
     pub(crate) fn over_quota(&self) -> bool {
-        self.quota_bytes > 0 && self.used_bytes() >= self.quota_bytes
+        self.quota_bytes > 0 && (self.used_bytes() >= self.quota_bytes || self.quota_exhausted)
     }
 
     pub(crate) fn enabled(&self) -> bool {
