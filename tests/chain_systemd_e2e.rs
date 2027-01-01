@@ -909,6 +909,38 @@ fn assert_quic_chain_state(enabled: bool) -> TestResult {
     Ok(())
 }
 
+/// “所有流量”必须指向只有这个节点的单跳链路，而且 config.yaml 的每个入站都带上这条出口。
+fn assert_all_traffic_exit(node_name: &str, exit_address: &str) -> TestResult {
+    let state: Value = serde_json::from_slice(&fs::read(
+        Path::new(CONFIG_DIR).join("ping-rust-state.json"),
+    )?)?;
+    let chain_proxy = &state["chain_proxy"];
+    let describe = || serde_json::to_string(chain_proxy).unwrap_or_default();
+    let node_id = chain_proxy["nodes"]
+        .as_array()
+        .and_then(|nodes| nodes.iter().find(|node| node["name"] == node_name))
+        .map(|node| node["id"].clone())
+        .ok_or_else(|| format!("state has no node {node_name}: {}", describe()))?;
+    let chain_id = &chain_proxy["default_route"]["Chain"];
+    let chain = chain_proxy["chains"]
+        .as_array()
+        .and_then(|chains| chains.iter().find(|chain| &chain["id"] == chain_id))
+        .ok_or_else(|| format!("default route is not a chain: {}", describe()))?;
+    if chain["hops"] != serde_json::json!([{ "Node": node_id }]) {
+        return Err(format!("default route does not use {node_name}: {}", describe()).into());
+    }
+    let config = fs::read_to_string(Path::new(CONFIG_DIR).join("config.yaml"))?;
+    let servers = config.matches("\n  rules:").count();
+    let exits = config.matches(exit_address).count();
+    if servers == 0 || exits < servers {
+        return Err(format!(
+            "config.yaml does not route through {exit_address} ({servers} rule lists, {exits} exits): {config}"
+        )
+        .into());
+    }
+    Ok(())
+}
+
 struct QuicProbeProcess(Child);
 
 impl QuicProbeProcess {
@@ -1328,6 +1360,7 @@ fn run_quic_coexistence(
             None,
         )?;
         assert_quic_chain_state(true)?;
+        assert_all_traffic_exit("namespace-udp", &exit_ip.to_string())?;
         systemctl(
             &["is-active", "--quiet", "shoes.service"],
             "check QUIC chain service",
