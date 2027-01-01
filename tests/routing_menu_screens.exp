@@ -5,6 +5,8 @@
 
 set timeout 120
 log_user 1
+# 不着色，便于按文字匹配；画面内容和着色时一样。
+set env(NO_COLOR) 1
 set binary [lindex $argv 0]
 set link [lindex $argv 1]
 
@@ -20,10 +22,16 @@ proc wait_for {pattern stage} {
     }
 }
 proc choice {value} { send -- "$value\r" }
-proc pause_then {prompt stage} {
+# 照原版每屏先画横幅，再写两格缩进的标题；子菜单的提示符都是“  请选择: ”。
+proc title {name} { return "═\r?\n  $name\r?\n" }
+proc at {name stage} {
+    wait_for [title $name] $stage
+    wait_for {  请选择: } "$stage prompt"
+}
+proc pause_then {name stage} {
     wait_for {按回车继续\.\.\.} "$stage result page"
     choice ""
-    wait_for $prompt "$stage redraw"
+    at $name "$stage redraw"
 }
 proc number_of {buffer label stage} {
     foreach line [split $buffer "\n"] {
@@ -35,137 +43,140 @@ proc number_of {buffer label stage} {
     fail "no item starting with $label during $stage"
 }
 
-set routing {请选择 \[0-4\]: }
-set chain {请选择 \[0-7\]: }
-set rules {请选择 \[0-4\]: }
-
 spawn $binary
 wait_for {服务端管理.*?  请选择: } "main menu"
 puts "\n===== 分流管理 ====="
 choice 8
-wait_for $routing "routing menu"
+at 分流管理 "routing menu"
 puts "\n===== 链式代理管理 ====="
 choice 1
-wait_for $chain "chain menu"
+at 链式代理管理 "chain menu"
 
 puts "\n===== 添加节点并立即用于分流 ====="
 choice 1
-wait_for {链接: } "share link"
+wait_for {  链接: } "share link"
 choice $link
-wait_for {自定义名称 \[[^\r\n]+\]: } "node name"
+wait_for {  自定义名称 \[[^\r\n]+\]: } "node name"
 choice ""
+wait_for {节点已添加: } "node saved"
 wait_for {是否立即将此节点用于分流\? \[y/N\]: } "use now"
 choice y
-wait_for {请选择 \[0-6/c/a\]: } "rule type"
+at 添加分流规则 "rule type"
 choice c
-wait_for {匹配规则: } "custom masks"
+wait_for {  匹配规则: } "custom masks"
 choice walk.example.com
-set exits [wait_for {选择出口 \[1\]: } "exit list"]
+set exits [wait_for {  选择出口 \[1\]: } "exit list"]
 choice [number_of $exits "invalid-auth (" "exit list"]
-wait_for {已添加规则:} "node and rule added"
-pause_then $chain "add node"
+wait_for {配置已更新} "rule added"
+pause_then 链式代理管理 "add node"
 
 puts "\n===== 创建负载均衡组 ====="
 choice 2
-wait_for {请选择 \[0-2\]: } "group nodes"
+at 创建负载均衡组 "group nodes"
 choice 1
-wait_for {负载均衡组名称 \[[^\r\n]+\]: } "group name"
+wait_for {输入负载均衡组名称 \(默认: [^\r\n]+\): } "group name"
 choice ""
 wait_for {负载均衡组创建成功} "group created"
-pause_then $chain "create group"
+pause_then 链式代理管理 "create group"
 
 puts "\n===== 查看负载均衡组 ====="
 choice 3
-pause_then $chain "show groups"
+pause_then 链式代理管理 "show groups"
 
 puts "\n===== 测试所有节点延迟 ====="
 choice 4
 wait_for {延迟检测完成} "latency"
-pause_then $chain "latency"
+pause_then 链式代理管理 "latency"
 
 puts "\n===== 高级 ====="
 choice 7
-wait_for {请选择 \[0-3\]: } "advanced menu"
+at 高级 "advanced menu"
 puts "\n===== 多跳链路 ====="
 choice 1
-wait_for {请选择 \[0-2\]: } "multi-hop menu"
+at 多跳链路 "multi-hop menu"
 choice 1
-wait_for {按顺序输入编号[^\r\n]*: } "multi-hop hops"
+wait_for {按顺序输入编号[^\r\n]*\r?\n  > } "multi-hop hops"
 choice 2,1
 wait_for {已创建多跳} "multi-hop created"
-pause_then {请选择 \[0-2\]: } "create multi-hop"
+pause_then 多跳链路 "create multi-hop"
 choice 2
-wait_for {选择编号 \(0 返回\): } "multi-hop list"
+wait_for {  选择编号: } "multi-hop list"
 choice 1
-wait_for {已删除:} "multi-hop deleted"
-pause_then {请选择 \[0-2\]: } "delete multi-hop"
+wait_for {已删除: } "multi-hop deleted"
+pause_then 多跳链路 "delete multi-hop"
 choice 0
-wait_for {请选择 \[0-3\]: } "advanced menu again"
+at 高级 "advanced menu again"
 puts "\n===== 节点 H2MUX ====="
 choice 2
-pause_then {请选择 \[0-3\]: } "h2mux"
+expect {
+    -re {  选择节点: } { choice 0 }
+    -re {按回车继续\.\.\.} { choice "" }
+    eof { fail "ended during h2mux" }
+    timeout { fail "timed out during h2mux" }
+}
+at 高级 "advanced menu after h2mux"
 puts "\n===== 节点改名 ====="
 choice 3
-wait_for {请选择 \[0-[0-9]+\]: } "rename list"
+wait_for {  选择节点: } "rename list"
 choice 0
-wait_for {请选择 \[0-3\]: } "advanced menu after rename"
+at 高级 "advanced menu after rename"
 choice 0
-wait_for $chain "chain menu after advanced"
+at 链式代理管理 "chain menu after advanced"
 
 puts "\n===== 删除节点（被规则使用） ====="
 choice 5
-set nodes [wait_for {选择编号: } "node list"]
+set nodes [wait_for {  选择编号: } "node list"]
 choice [number_of $nodes "invalid-auth" "node list"]
 wait_for {确认删除\? \[y/N\]: } "delete confirmation"
 choice y
-wait_for {已删除:} "node deleted"
-pause_then $chain "delete node"
+wait_for {已删除: } "node deleted"
+pause_then 链式代理管理 "delete node"
 choice 0
-wait_for $routing "routing menu again"
+at 分流管理 "routing menu again"
 
 puts "\n===== 配置分流规则 ====="
 choice 2
-wait_for $rules "rules menu"
+at 配置分流规则 "rules menu"
 puts "\n===== 添加分流规则 ====="
 choice 1
-wait_for {请选择 \[0-6/c/a\]: } "rule type"
+at 添加分流规则 "rule type"
 choice 2
-set exits [wait_for {选择出口 \[1\]: } "exit list"]
+set exits [wait_for {  选择出口 \[1\]: } "exit list"]
 choice [number_of $exits "轮询组 (" "exit list"]
-wait_for {已添加规则:} "rule added"
-pause_then $rules "add rule"
+wait_for {配置已更新} "rule added"
+pause_then 配置分流规则 "add rule"
 puts "\n===== 删除分流规则 ====="
 choice 2
-wait_for {输入序号删除 \(0 返回\): } "rule list"
+wait_for {  输入序号删除 \(0 返回\): } "rule list"
 choice 0
-wait_for $rules "rules menu after delete list"
+at 配置分流规则 "rules menu after delete list"
 puts "\n===== 清空所有规则 ====="
 choice 3
 wait_for {确认清空所有分流规则\? \[y/N\]: } "clear confirmation"
 choice n
-pause_then $rules "clear declined"
+pause_then 配置分流规则 "clear declined"
 puts "\n===== 测试分流效果 ====="
 choice 4
-pause_then $rules "test routes"
+pause_then 配置分流规则 "test routes"
 choice 0
-wait_for $routing "routing menu after rules"
+at 分流管理 "routing menu after rules"
 
 puts "\n===== 查看当前配置 ====="
 choice 4
-pause_then $routing "show config"
+pause_then 分流管理 "show config"
 
 puts "\n===== 删除负载均衡组（被规则使用） ====="
 choice 1
-wait_for $chain "chain menu for group deletion"
+at 链式代理管理 "chain menu for group deletion"
 choice 6
-wait_for {选择编号: } "group list"
+wait_for {  选择编号: } "group list"
 choice 1
 wait_for {确认删除\? \[y/N\]: } "group delete confirmation"
 choice y
-wait_for {已删除:} "group deleted"
-pause_then $chain "delete group"
+wait_for {已删除: } "group deleted"
+pause_then 链式代理管理 "delete group"
 choice 0
-wait_for $routing "routing menu at the end"
+at 分流管理 "routing menu at the end"
 choice 0
 wait_for {服务端管理.*?  请选择: } "main menu at the end"
 choice 0

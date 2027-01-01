@@ -270,6 +270,36 @@ pub(crate) fn read_choice<T>(
     }
 }
 
+/// 提示原样写出（原版自带括号或默认值写法的提示用它），输入去掉首尾空白后交给 `parse`；
+/// 解析失败时写“✗ 原因”并重新输入，输入 0 返回上一级。
+pub(crate) fn read_raw_text<T>(
+    reader: &mut impl BufRead,
+    writer: &mut impl Write,
+    prompt: &str,
+    parse: impl Fn(&str) -> Result<T>,
+) -> Result<T> {
+    loop {
+        write!(writer, "{prompt}")?;
+        writer.flush().context("输出输入提示失败")?;
+        let value = line(reader)?;
+        let value = value.trim();
+        if value == "0" {
+            return Err(back());
+        }
+        match parse(value) {
+            Ok(value) => {
+                reset_navigation();
+                return Ok(value);
+            }
+            Err(error) => writeln!(writer, "  ✗ {error:#}")?,
+        }
+    }
+}
+
+pub(crate) fn choice_text<T>(prompt: &str, parse: impl Fn(&str) -> Result<T>) -> Result<T> {
+    read_raw_text(&mut io::stdin().lock(), &mut io::stdout(), prompt, parse)
+}
+
 pub(crate) fn choice<T>(prompt: &str, parse: impl Fn(&str) -> Option<T>) -> Result<T> {
     read_choice(&mut io::stdin().lock(), &mut io::stdout(), prompt, parse)
 }
@@ -444,6 +474,40 @@ mod tests {
             },
         );
         (result, String::from_utf8(output).unwrap())
+    }
+
+    #[test]
+    fn raw_text_keeps_the_prompt_and_retries_with_a_cross() {
+        let mut output = Vec::new();
+        let parse = |value: &str| {
+            if value.is_empty() {
+                Ok("默认".to_owned())
+            } else if value.contains('/') {
+                anyhow::bail!("名称不能包含斜杠")
+            } else {
+                Ok(value.to_owned())
+            }
+        };
+        assert_eq!(
+            read_raw_text(
+                &mut Cursor::new("a/b\n  新组 \n"),
+                &mut output,
+                "  名称 (默认: 默认): ",
+                parse
+            )
+            .unwrap(),
+            "新组"
+        );
+        let output = String::from_utf8(output).unwrap();
+        assert_eq!(output.matches("  名称 (默认: 默认): ").count(), 2);
+        assert!(output.contains("  ✗ 名称不能包含斜杠"));
+        assert_eq!(
+            read_raw_text(&mut Cursor::new("\n"), &mut Vec::new(), "> ", parse).unwrap(),
+            "默认"
+        );
+        assert!(is_back(
+            &read_raw_text(&mut Cursor::new("0\n"), &mut Vec::new(), "> ", parse).unwrap_err()
+        ));
     }
 
     #[test]

@@ -7,11 +7,13 @@ set profiles [lindex $argv 1]
 set port 25464
 set clear "\x1b\[2J"
 set main {服务端管理}
-set routing {------------- 分流管理}
-set chain {------------- 链式代理管理}
-set rules {------------- 配置分流规则}
-set advanced {------------- 高级}
-set multi {------------- 多跳链路}
+# 分流管理照原版：横幅下两格缩进的标题（可能带颜色），子菜单提示符是“  请选择: ”。
+proc title {name} { return "═(?:\x1b\\\[0m)?\r?\n  (?:\x1b\\\[\[0-9;\]*m)*$name" }
+set routing [title 分流管理]
+set chain [title 链式代理管理]
+set rules [title 配置分流规则]
+set advanced [title 高级]
+set multi [title 多跳链路]
 set share {链接: }
 set pause {按回车继续\.\.\.}
 set sources {选择候选来源:}
@@ -33,9 +35,9 @@ proc read_until {pattern} {
 }
 
 proc choose {value} { send -- "$value\r" }
-# 主菜单照原版提示“  请选择: ”，不带范围；其余菜单暂时仍带范围。
+# 主菜单和分流管理照原版提示“  请选择: ”，不带范围；其余菜单暂时仍带范围。
 proc prompt {max} {
-    if {$max eq "main"} { return [read_until {  请选择: }] }
+    if {$max eq "" || $max eq "main"} { return [read_until {  请选择: }] }
     read_until [format {请选择 \[0-%s\]: } $max]
 }
 
@@ -88,52 +90,59 @@ match_max 65536
 redrawn $main main
 choose 8
 read_until $routing
-prompt 4
+prompt ""
 choose 1
 read_until $chain
-prompt 7
+prompt ""
 choose 99
-without_clear {✗ 无效选择\r?\n请选择 \[0-7\]: }
+without_clear {✗ 无效选择\r?\n  请选择: }
 for {set attempt 0} {$attempt < 3} {incr attempt} {
     choose 1
     read_until $share
     if {$attempt == 0} {
+        # 照原版：链接解析失败时报错并停在结果页，按回车回到链式代理管理。
         choose invalid-link
-        without_clear [format {✗ [^\r\n]+\r?\n%s} $share]
+        submenu_result {✗ 链接解析失败} $chain ""
+    } elseif {$attempt == 1} {
+        # 链接直接回车就返回。
+        choose ""
+        redrawn $chain ""
+    } else {
+        choose 0
+        redrawn $chain ""
     }
-    choose 0
-    redrawn $chain 7
 }
 choose 7
 read_until $advanced
-prompt 3
+prompt ""
 choose 1
 read_until $multi
-prompt 2
+prompt ""
 choose 0
-redrawn $advanced 3
+redrawn $advanced ""
 choose 0
-redrawn $chain 7
+redrawn $chain ""
 choose 0
-redrawn $routing 4
+redrawn $routing ""
 choose 2
 read_until $rules
-prompt 4
+prompt ""
 foreach {key input} {
     c {匹配规则: }
     a {选择出口 \[1\]: }
 } {
     choose 1
-    read_until {请选择 \[0-6/c/a\]: }
+    read_until [title 添加分流规则]
+    prompt ""
     choose $key
     read_until $input
     choose 0
-    redrawn $rules 4
+    redrawn $rules ""
 }
 choose 0
-redrawn $routing 4
+redrawn $routing ""
 choose 4
-submenu_result {当前分流配置} $routing 4
+submenu_result {当前分流配置} $routing ""
 choose 0
 redrawn $main main
 

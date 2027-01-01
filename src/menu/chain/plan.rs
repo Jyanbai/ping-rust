@@ -263,12 +263,7 @@ pub(super) fn exit_options(state: &ChainProxyState) -> Vec<(Exit, String)> {
     options.extend(state.nodes.iter().map(|node| {
         (
             Exit::Node(node.id),
-            format!(
-                "{} ({}) {}",
-                node.name,
-                node.protocol_name(),
-                node.address()
-            ),
+            format!("{} ({})", node.name, node.protocol_name()),
         )
     }));
     for chain in &state.chains {

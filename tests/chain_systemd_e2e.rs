@@ -615,20 +615,20 @@ fn check_quic_rejection_menu(expect_script: &Path) -> TestResult {
         &menu,
         r#"printf '%s\n' '服务端管理' '  请选择: '
 IFS= read -r choice && [ "$choice" = 8 ] || exit 2
-printf '%s\n' '------------- 分流管理 -------------' '请选择 [0-4]: '
+printf '%s\n' '═════' '  分流管理' '  请选择: '
 IFS= read -r choice && [ "$choice" = 2 ] || exit 2
-printf '%s\n' '------------- 配置分流规则 -------------' '请选择 [0-4]: '
+printf '%s\n' '═════' '  配置分流规则' '  请选择: '
 IFS= read -r choice && [ "$choice" = 1 ] || exit 2
-printf '%s\n' '请选择 [0-6/c/a]: '
+printf '%s\n' '═════' '  添加分流规则' '  a) 所有流量' '  0) 返回' '─────' '  请选择: '
 IFS= read -r choice && [ "$choice" = a ] || exit 2
-printf '%s\n' '1) 直连 (本机 IP 出口)' '2) namespace-udp (Shadowsocks) 203.0.113.1:1' '0) 返回' '选择出口 [1]: '
+printf '%s\n' '  1) 直连 (本机 IP 出口)' '  2) namespace-udp (Shadowsocks)' '  0) 返回' '  选择出口 [1]: '
 IFS= read -r choice && [ "$choice" = 2 ] || exit 2
-printf '%s\n' '错误：无法启用全局链式代理：ExecStart 不是预期命令' >&2
-printf '%s\n' '按回车返回配置分流规则...'
+printf '%s\n' '  ✗ 无法启用全局链式代理：ExecStart 不是预期命令' >&2
+printf '%s\n' '  按回车继续...'
 IFS= read -r choice && [ -z "$choice" ] || exit 2
-printf '%s\n' '请选择 [0-4]: '
+printf '%s\n' '  请选择: '
 IFS= read -r choice && [ "$choice" = 0 ] || exit 2
-printf '%s\n' '请选择 [0-4]: '
+printf '%s\n' '  请选择: '
 IFS= read -r choice && [ "$choice" = 0 ] || exit 2
 printf '%s\n' '服务端管理' '  请选择: '
 IFS= read -r choice && [ "$choice" = 0 ] || exit 2

@@ -4,6 +4,7 @@
 
 set timeout 60
 log_user 1
+set env(NO_COLOR) 1
 set binary [lindex $argv 0]
 
 proc wait_for {pattern stage} {
@@ -18,25 +19,28 @@ proc choice {value} { send -- "$value\r" }
 spawn $binary
 wait_for {服务端管理.*?  请选择: } "main menu"
 choice 8
-wait_for {------------- 分流管理} "routing menu"
-wait_for {请选择 \[0-4\]: } "routing prompt"
+wait_for "═\r?\n  分流管理\r?\n" "routing menu"
+wait_for {  请选择: } "routing prompt"
 choice 1
-wait_for {------------- 链式代理管理} "chain menu"
-wait_for {请选择 \[0-7\]: } "chain prompt"
+wait_for "═\r?\n  链式代理管理\r?\n" "chain menu"
+wait_for {  请选择: } "chain prompt"
 choice 4
 wait_for {延迟检测完成} "node latency test"
-wait_for {\[[0-9]+ ms\] legacy-reality-hop \(} "Reality node probe"
+wait_for {\[[0-9]+ms\] legacy-reality-hop \(} "Reality node probe"
 wait_for {按回车继续} "node probe result page"
 choice ""
-wait_for {请选择 \[0-7\]: } "chain menu after node probe"
+wait_for "═\r?\n  链式代理管理\r?\n" "chain menu after node probe"
+wait_for {  请选择: } "chain prompt after node probe"
 choice 0
-wait_for {请选择 \[0-4\]: } "routing menu after node probe"
+wait_for "═\r?\n  分流管理\r?\n" "routing menu after node probe"
+wait_for {  请选择: } "routing prompt after node probe"
 choice 3
 wait_for {legacy-wildcard → 链路→legacy-reality-hop} "migrated rule"
 wait_for {可用 \([0-9]+ ms\)} "Chain probe"
 wait_for {按回车继续} "Chain probe result page"
 choice ""
-wait_for {请选择 \[0-4\]: } "routing menu after probes"
+wait_for "═\r?\n  分流管理\r?\n" "routing menu after probes"
+wait_for {  请选择: } "routing prompt after probes"
 choice 0
 wait_for {服务端管理.*?  请选择: } "main menu after probes"
 choice 0

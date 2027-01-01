@@ -99,7 +99,7 @@ sudo prs add vless-enc --encryption-auth mlkem768
 
 ### 可选的 Sudoku 外观
 
-默认关闭，已有节点升级后不会自动开启。添加时用 `--sudoku`，或在菜单中回答“启用 Sudoku 外观？”（默认 N，输入 0 返回）。例如：
+默认关闭，已有节点升级后不会自动开启。添加时用 `--sudoku`，或在菜单中回答“启用 Sudoku 外观？”（默认 N；输入 0 返回，提示里不再写出）。例如：
 
 ```sh
 sudo prs add vless-enc --sudoku
@@ -330,7 +330,7 @@ sudo ping-rust update --method cargo
 
 预设名单[编译时内置](data/routing-presets.txt)，运行时不联网下载；升级不会改动已保存的规则。普通域名匹配自身和所有层级的子域名（例如 `example.com` 也匹配 `a.b.example.com`）；`*.example.com` 只匹配一级子域名（如 `a.example.com`），不匹配 `example.com` 或 `a.b.example.com`。如果客户端先把域名解析成 IP、再发送只带 IP 的连接，域名规则不会命中。
 
-负载均衡组只按顺序轮流使用组内节点，不检测节点是否可用，不可用的节点也会被轮到，没有自动故障切换或延迟选择。`测试所有节点延迟` 对每个节点并发做一次完整代理请求，按延迟从低到高排列，标出被分流规则直接使用的节点，超时或失败的单独列出；`测试分流效果` 对每条规则的出口做完整代理测试，负载均衡组逐个测试成员。测试用临时 shoes SOCKS5 入口，测试进程和权限为 `0600` 的临时配置随后立即删除，不修改线上配置和 systemd 服务。
+负载均衡组只按顺序轮流使用组内节点，不检测节点是否可用，不可用的节点也会被轮到，没有自动故障切换或延迟选择。`测试所有节点延迟` 对每个节点并发做一次完整代理请求，按延迟从低到高排列，标出被分流规则直接使用的节点，超时或失败的排在最后，延迟位置写 `[超时]` 或 `[失败]` 加一句简短原因；`测试分流效果` 对每条规则的出口做完整代理测试，负载均衡组逐个测试成员。测试用临时 shoes SOCKS5 入口，测试进程和权限为 `0600` 的临时配置随后立即删除，不修改线上配置和 systemd 服务。
 
 删除节点或负载均衡组时，被它们用到的规则一起删除：删除前会列出哪些规则会被删、这些流量之后走哪里，确认一次才删除；没被用到的直接删除。节点从负载均衡组和多跳链路里一并移除，组里没有其他节点时整个组一并删除。
 
@@ -368,7 +368,7 @@ sing-box 导出会携带 `multiplex.protocol=h2mux`；固定 shoes 上的 VMess/
 
 **降级限制：**链式节点使用最大 streams 模式后，如果降回 v0.3.7 或更早的 ping-rust，旧版会提示“链式代理状态与 shoes 配置不一致”：节点照常运行，但不能修改。降级前先把该节点的 H2MUX 关闭，或改成连接数模式。
 
-首次安装流程是：`install.sh → 自动安装 ping-rust/shoes → 自动随机端口部署 VLESS-REALITY → 复制 URL`，中间零输入。Reality 未指定 SNI 时会自动检测内置名单并选择可用目标（规则见下文）；客户端指纹固定为 `chrome`。后续日常流程是：`prs → 1 → 选择协议 → 输入端口/直接回车随机`；Shadowsocks 会额外选择加密方式和密码，SS 2022 密码不符合所选 cipher 的 Base64 密钥长度时会警告并自动替换。其余协议自动生成 UUID、密码、Reality 密钥、WebSocket 路径或证书；需要 TLS 证书的协议在端口之后多选一步证书来源：`1) 自签名证书` 或 `2) 自动申请 Let's Encrypt 证书`（见[自动申请证书](#自动申请证书lets-encrypt)）。SOCKS5 快速添加默认生成安全随机用户名和密码并启用 UDP ASSOCIATE；Snell v3 快速添加默认使用 `aes-128-gcm`，生成随机密码并启用 UDP-over-TCP。NaiveProxy 要求明确选择受信任证书、自签名测试模式或自动申请证书，不会静默生成生产自签名配置。常规操作成功后按回车返回主菜单；主菜单输入 `0` 退出，子菜单输入 `0` 返回上一级。数字菜单空输入停留，无效编号仅提示“无效序号！”，参数默认值明确标注。自动端口从 `20000..=65535` 的高位范围选择；菜单协议选择固定使用连续编号 `1..=16`。信息只会在配置通过 `shoes --dry-run`、原子写入、systemd 启动且确认为 active 后输出；失败会恢复原配置和服务状态。
+首次安装流程是：`install.sh → 自动安装 ping-rust/shoes → 自动随机端口部署 VLESS-REALITY → 复制 URL`，中间零输入。Reality 未指定 SNI 时会自动检测内置名单并选择可用目标（规则见下文）；客户端指纹固定为 `chrome`。后续日常流程是：`prs → 1 → 选择协议 → 输入端口/直接回车随机`；Shadowsocks 会额外选择加密方式和密码，SS 2022 密码不符合所选 cipher 的 Base64 密钥长度时会警告并自动替换。其余协议自动生成 UUID、密码、Reality 密钥、WebSocket 路径或证书；需要 TLS 证书的协议在端口之后多选一步证书来源：`1) 自签名证书` 或 `2) 自动申请 Let's Encrypt 证书`（见[自动申请证书](#自动申请证书lets-encrypt)）。SOCKS5 快速添加默认生成安全随机用户名和密码并启用 UDP ASSOCIATE；Snell v3 快速添加默认使用 `aes-128-gcm`，生成随机密码并启用 UDP-over-TCP。NaiveProxy 要求明确选择受信任证书、自签名测试模式或自动申请证书，不会静默生成生产自签名配置。常规操作成功后在“按回车继续...”处回车返回；主菜单输入 `0` 退出，子菜单输入 `0` 返回上一级。数字菜单空输入停留，无效编号仅提示“✗ 无效选择”；输入提示照 vless-all-in-one 原版写法，默认值写成 `[默认值]`，不再显示“（输入 0 返回）”，输入 0 仍返回上一级。自动端口从 `20000..=65535` 的高位范围选择；菜单协议选择固定使用连续编号 `1..=16`。信息只会在配置通过 `shoes --dry-run`、原子写入、systemd 启动且确认为 active 后输出；失败会恢复原配置和服务状态。
 
 非交互方式：
 
@@ -617,7 +617,7 @@ sudo ping-rust update --method release --allow-downgrade
 
 同时启用了链式代理和 Hysteria2/TUIC 节点时，将 shoes 降到 v0.3.8 以下，或回退到使用旧版 shoes 的 ping-rust 之前，必须先停用链式代理或删除所有 Hysteria2/TUIC 节点，否则这些节点的 UDP 流量可能绕过链式代理而直连。备份顺序和避免直连的步骤见[降级限制](docs/RELEASE_NOTES_v0.3.8.md#降级限制)。
 
-菜单内自更新完成后按回车返回主菜单，重新运行 ping-rust 可使用新版本。shoes 安装来源记录在 `/var/lib/ping-rust/shoes-install.json`；legacy 安装没有来源记录时显示为 unknown。定期运行的 `shoes-upstream-drift` workflow 会构建并验证 cfal/shoes master，但不会自动修改生产 pin。
+菜单内自更新完成后按回车继续，重新运行 ping-rust 可使用新版本。shoes 安装来源记录在 `/var/lib/ping-rust/shoes-install.json`；legacy 安装没有来源记录时显示为 unknown。定期运行的 `shoes-upstream-drift` workflow 会构建并验证 cfal/shoes master，但不会自动修改生产 pin。
 
 从 v0.1.x 安装、之后只做过 `self-update` 的实例没有来源记录，执行 `sudo ping-rust update --method release` 时会提示无法确认安装来源。如确认没有手动替换过 `/usr/local/bin/shoes`，可执行 `sudo ping-rust update --method release --allow-downgrade`；安装成功后会记录来源，之后的更新不再需要该参数。也可以在菜单 `6) 更新` 中确认后继续。
 
