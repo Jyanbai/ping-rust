@@ -192,6 +192,10 @@ pub(crate) struct UserRecord {
     pub ip_limit: Option<u32>,
     #[serde(default, skip_serializing_if = "UserRoute::is_global")]
     pub route: UserRoute,
+    /// 正在改路由时记下原来的路由：配置还没改完时一致性检查也接受原路由的规则，
+    /// 改完（或同步确认配置已经一致）后清掉。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_previous: Option<UserRoute>,
     /// 最近一次按月重置流量的月份（YYYY-MM）；每个用户每月最多一次。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub traffic_reset_month: Option<String>,
@@ -216,6 +220,7 @@ impl UserRecord {
             expire_date: None,
             ip_limit: None,
             route: UserRoute::Global,
+            route_previous: None,
             traffic_reset_month: None,
             quota_exhausted: false,
             pending: false,
