@@ -17,6 +17,8 @@ use uuid::Uuid;
 
 use crate::{client::VMESS_WS_TLS_CIPHER, h2mux::H2MuxOptions, utils};
 
+#[cfg(test)]
+mod hysteria2_e2e_tests;
 pub(crate) mod routing_presets;
 mod state;
 #[allow(unused_imports)]
@@ -95,12 +97,54 @@ impl ChainNode {
     pub fn supports_udp_over_tcp(&self) -> bool {
         self.client.protocol.supports_udp_over_tcp()
     }
+
+    /// shoes 只允许原生 QUIC 出口（Hysteria2）放在 client chain 的第一跳。
+    pub fn first_hop_only(&self) -> bool {
+        self.client.protocol.is_native_quic()
+    }
+
+    /// shoes v0.3.7 起才有原生 QUIC 客户端，ping-rust 只在验证过的 v0.3.8 及以上稳定版启用。
+    pub fn needs_native_quic_client(&self) -> bool {
+        self.client.protocol.is_native_quic()
+    }
+
+    /// v0.2.1 不认识的节点类型。只要有一个，整份链式代理状态就写进扩展字段。
+    pub(crate) fn unknown_to_v0_2_1(&self) -> bool {
+        self.client.protocol.is_native_quic()
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ShoesClientConfig {
     pub address: String,
     pub protocol: ShoesClientProtocol,
+    /// 原生 QUIC 出口（Hysteria2）的 TLS 设置。其他协议没有这个字段，已有节点的 state 不变。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quic_settings: Option<QuicClientSettings>,
+}
+
+/// 对应 shoes client 的 `quic_settings`，只写 ping-rust 用到的字段。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QuicClientSettings {
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub verify: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sni_hostname: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alpn_protocols: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub server_fingerprints: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Hysteria2Obfs {
+    Salamander { password: String },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Hysteria2Hopping {
+    pub ports: String,
 }
 
 #[derive(Serialize)]
@@ -174,6 +218,16 @@ pub enum ShoesClientProtocol {
     Trojan {
         password: String,
     },
+    /// 原生 QUIC，只能作为第一跳；TLS 设置在节点的 `quic_settings`。
+    Hysteria2 {
+        password: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        obfs: Option<Hysteria2Obfs>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hopping: Option<Hysteria2Hopping>,
+        #[serde(default = "default_true")]
+        udp_enabled: bool,
+    },
     Reality {
         public_key: String,
         short_id: String,
@@ -241,6 +295,7 @@ impl ShoesClientProtocol {
             Self::Vless { .. } => "VLESS",
             Self::Vmess { .. } => "VMess",
             Self::Trojan { .. } => "Trojan",
+            Self::Hysteria2 { .. } => "Hysteria2",
             Self::Reality { protocol, .. } => match protocol.as_ref() {
                 Self::Vless { .. } => "VLESS-Reality",
                 _ => "Reality",
@@ -266,7 +321,9 @@ impl ShoesClientProtocol {
             Self::Direct => true,
             Self::Shadowsocks { udp_enabled, .. }
             | Self::Vless { udp_enabled, .. }
-            | Self::Vmess { udp_enabled, .. } => *udp_enabled,
+            | Self::Vmess { udp_enabled, .. }
+            // Hysteria2 走原生 QUIC 数据报，不是 UDP-over-TCP，但对菜单的含义相同：出口能转发 UDP。
+            | Self::Hysteria2 { udp_enabled, .. } => *udp_enabled,
             // shoes 0.3.6 still leaves Trojan UDP client handling unimplemented.
             Self::Trojan { .. } => false,
             Self::Reality { protocol, .. }
@@ -274,6 +331,10 @@ impl ShoesClientProtocol {
             | Self::Websocket { protocol, .. } => protocol.supports_udp_over_tcp(),
             Self::Http { .. } | Self::Socks { .. } => false,
         }
+    }
+
+    fn is_native_quic(&self) -> bool {
+        matches!(self, Self::Hysteria2 { .. })
     }
 }
 
@@ -285,7 +346,18 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+/// 只要节点、不要提醒的写法；正式代码（菜单）用 [`parse_share_uri_with_notices`]。
+#[cfg(test)]
 pub fn parse_share_uri(input: &str) -> Result<ChainNode> {
+    parse_share_uri_with_notices(input).map(|(node, _)| node)
+}
+
+/// 和 [`parse_share_uri`] 相同，另外返回导入时忽略的参数和需要提醒的事项，菜单逐条显示。
+pub fn parse_share_uri_with_notices(input: &str) -> Result<(ChainNode, Vec<String>)> {
     let input = input.trim();
     if input.is_empty() || input.len() > 8192 || input.chars().any(char::is_control) {
         bail!("分享链接不能为空、包含控制字符或超过 8192 字节");
@@ -294,8 +366,8 @@ pub fn parse_share_uri(input: &str) -> Result<ChainNode> {
         .split_once("://")
         .map(|(scheme, _)| scheme.to_ascii_lowercase())
         .context("分享链接必须包含 ://")?;
-    match scheme.as_str() {
-        "hy2" | "hysteria2" => bail!("ping-rust 目前不支持将 Hysteria2 作为链式代理出口"),
+    let node = match scheme.as_str() {
+        "hy2" | "hysteria2" => return parse_hysteria2(input),
         "tuic" => bail!("ping-rust 目前不支持将 TUIC 作为链式代理出口"),
         "wireguard" | "wg" | "warp" => {
             bail!("ping-rust 目前不支持将 WireGuard/WARP 作为链式代理出口")
@@ -312,7 +384,226 @@ pub fn parse_share_uri(input: &str) -> Result<ChainNode> {
             scheme
         ),
         _ => bail!("不支持的链式代理分享链接协议：{scheme}"),
+    }?;
+    Ok((node, Vec::new()))
+}
+
+/// Hysteria2 链接里 shoes 没有对应设置、只影响本机偏好的参数：忽略并提醒。
+const HYSTERIA2_IGNORED_PARAMETERS: [&str; 5] = ["upmbps", "downmbps", "up", "down", "fastopen"];
+/// 会被转换成 shoes 配置的 Hysteria2 参数。其他参数一律拒绝，不近似转换。
+const HYSTERIA2_PARAMETERS: [&str; 9] = [
+    "sni",
+    "peer",
+    "insecure",
+    "allowinsecure",
+    "pinsha256",
+    "obfs",
+    "obfs-password",
+    "mport",
+    "alpn",
+];
+
+fn parse_hysteria2(input: &str) -> Result<(ChainNode, Vec<String>)> {
+    let (input, authority_ports) = split_hysteria2_port_list(input)?;
+    let mut url = Url::parse(&input).context("Hysteria2 分享链接格式无效")?;
+    let mut password = decode_component(url.username())?;
+    if let Some(secret) = url.password() {
+        // 官方 URI 的 user:pass 写法，服务端按整段 "user:pass" 认证。
+        password = format!("{password}:{}", decode_component(secret)?);
     }
+    if password.is_empty() {
+        bail!("Hysteria2 密码不能为空");
+    }
+    if password.chars().any(char::is_control) {
+        bail!("Hysteria2 密码不能包含控制字符");
+    }
+    if url.port().is_none() && url.set_port(Some(443)).is_err() {
+        bail!("Hysteria2 分享链接缺少服务器地址");
+    }
+
+    let mut query = BTreeMap::new();
+    for (key, value) in url.query_pairs() {
+        let key = key.to_ascii_lowercase();
+        if query.insert(key.clone(), value.into_owned()).is_some() {
+            bail!("Hysteria2 分享链接重复了参数 {key}");
+        }
+    }
+    let mut ignored = Vec::new();
+    for key in query.keys() {
+        if HYSTERIA2_IGNORED_PARAMETERS.contains(&key.as_str()) {
+            ignored.push(key.as_str());
+        } else if !HYSTERIA2_PARAMETERS.contains(&key.as_str()) {
+            bail!("Hysteria2 分享链接包含 ping-rust 不认识的参数 {key}；为避免生成不同的配置，已拒绝导入");
+        }
+    }
+    let mut notices = Vec::new();
+    if !ignored.is_empty() {
+        notices.push(format!(
+            "已忽略 {}：shoes 自动选择拥塞控制，不使用带宽和 Fast Open 设置",
+            ignored.join("、")
+        ));
+    }
+
+    let obfs = match (
+        query.get("obfs").map(String::as_str),
+        query.get("obfs-password"),
+    ) {
+        (None | Some(""), None) => None,
+        (Some("salamander"), Some(password)) => {
+            if password.len() < 4 {
+                bail!("Hysteria2 的 Salamander 混淆密码至少需要 4 个字节");
+            }
+            Some(Hysteria2Obfs::Salamander {
+                password: password.clone(),
+            })
+        }
+        (Some("salamander"), None) => bail!("obfs=salamander 缺少 obfs-password"),
+        (None | Some(""), Some(_)) => bail!("链接有 obfs-password，但缺少 obfs=salamander"),
+        (Some(other), _) => bail!("不支持的 Hysteria2 混淆方式 {other}，只支持 salamander"),
+    };
+
+    let ports = match (authority_ports, query.get("mport")) {
+        (Some(_), Some(_)) => bail!("端口跳跃不能同时写在服务器地址和 mport 参数里"),
+        (Some(ports), None) => Some(ports),
+        (None, Some(ports)) => Some(ports.trim().to_owned()),
+        (None, None) => None,
+    };
+    let hopping = ports
+        .map(|ports| -> Result<Hysteria2Hopping> {
+            validate_port_list(&ports)?;
+            Ok(Hysteria2Hopping { ports })
+        })
+        .transpose()?;
+
+    let fingerprint = query
+        .get("pinsha256")
+        .filter(|value| !value.is_empty())
+        .map(String::as_str)
+        .map(normalize_sha256_fingerprint)
+        .transpose()?;
+    let insecure = query_flag_map(&query, &["insecure", "allowinsecure"]);
+    if fingerprint.is_some() {
+        notices.push("服务器证书按 pinSHA256 指纹校验，不检查签发机构".to_owned());
+    } else if insecure {
+        notices.push("链接要求不校验服务器证书（insecure=1），连接可能被冒充".to_owned());
+    }
+    let settings = QuicClientSettings {
+        verify: !insecure && fingerprint.is_none(),
+        sni_hostname: query
+            .get("sni")
+            .or_else(|| query.get("peer"))
+            .filter(|value| !value.is_empty())
+            .cloned()
+            .or_else(|| domain_sni(&url)),
+        alpn_protocols: query
+            .get("alpn")
+            .map(|value| {
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|protocol| !protocol.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        server_fingerprints: fingerprint.into_iter().collect(),
+    };
+
+    let protocol = ShoesClientProtocol::Hysteria2 {
+        password,
+        obfs,
+        hopping,
+        udp_enabled: true,
+    };
+    let mut node = build_node(&url, protocol)?;
+    node.client.quic_settings = Some(settings).filter(|settings| !settings.is_default());
+    Ok((node, notices))
+}
+
+impl QuicClientSettings {
+    fn is_default(&self) -> bool {
+        self.verify
+            && self.sni_hostname.is_none()
+            && self.alpn_protocols.is_empty()
+            && self.server_fingerprints.is_empty()
+    }
+}
+
+/// 官方 Hysteria2 URI 可以把端口跳跃写在地址里（`host:443,20000-30000`），URL 解析器不接受。
+/// 把它换成第一个端口，端口列表单独返回。
+fn split_hysteria2_port_list(input: &str) -> Result<(String, Option<String>)> {
+    let (scheme, rest) = input.split_once("://").context("分享链接必须包含 ://")?;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    let host_start = authority.rfind('@').map_or(0, |index| index + 1);
+    let host_port = &authority[host_start..];
+    let colon = match host_port.rfind(']') {
+        Some(bracket) => host_port[bracket..].find(':').map(|index| bracket + index),
+        None => host_port.rfind(':'),
+    };
+    let Some(colon) = colon else {
+        return Ok((input.to_owned(), None));
+    };
+    let ports = &host_port[colon + 1..];
+    if !ports.contains([',', '-']) {
+        return Ok((input.to_owned(), None));
+    }
+    validate_port_list(ports)?;
+    let first = ports
+        .split(',')
+        .next()
+        .and_then(|part| part.split('-').next())
+        .unwrap_or_default()
+        .trim();
+    let rebuilt = format!(
+        "{scheme}://{}{}:{first}{tail}",
+        &authority[..host_start],
+        &host_port[..colon]
+    );
+    Ok((rebuilt, Some(ports.to_owned())))
+}
+
+/// 端口或闭区间，逗号分隔，范围 1..=65535，规则与 shoes 的 `hopping.ports` 相同。
+fn validate_port_list(ports: &str) -> Result<()> {
+    let invalid = || {
+        anyhow::anyhow!(
+            "端口跳跃列表 {ports} 无效：应为 1..=65535 的端口或 起始-结束 范围，用逗号分隔"
+        )
+    };
+    if ports.trim().is_empty() {
+        return Err(invalid());
+    }
+    for part in ports.split(',') {
+        let (start, end) = part.split_once('-').unwrap_or((part, part));
+        let start: u16 = start.trim().parse().map_err(|_| invalid())?;
+        let end: u16 = end.trim().parse().map_err(|_| invalid())?;
+        if start == 0 || end < start {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+/// pinSHA256 可以带冒号，也可以是连续 64 个十六进制字符；统一成 shoes 用的小写冒号分隔格式。
+fn normalize_sha256_fingerprint(value: &str) -> Result<String> {
+    let hex = value.replace(':', "").to_ascii_lowercase();
+    if hex.len() != 64 || !hex.chars().all(|character| character.is_ascii_hexdigit()) {
+        bail!("pinSHA256 必须是 SHA-256 证书指纹（64 个十六进制字符，可用冒号分隔）");
+    }
+    Ok(hex
+        .as_bytes()
+        .chunks(2)
+        .map(|pair| std::str::from_utf8(pair).expect("ASCII hex"))
+        .collect::<Vec<_>>()
+        .join(":"))
+}
+
+/// 地址是域名时用它做 SNI；是 IP 时不写，由 shoes 按 IP 校验证书。
+fn domain_sni(url: &Url) -> Option<String> {
+    let host = url.host_str()?.trim_matches(['[', ']']);
+    host.parse::<std::net::IpAddr>()
+        .is_err()
+        .then(|| host.to_owned())
 }
 
 fn parse_vmess(input: &str) -> Result<ChainNode> {
@@ -679,7 +970,11 @@ fn build_node(url: &Url, protocol: ShoesClientProtocol) -> Result<ChainNode> {
     Ok(ChainNode {
         id: Uuid::new_v4(),
         name,
-        client: ShoesClientConfig { address, protocol },
+        client: ShoesClientConfig {
+            address,
+            protocol,
+            quic_settings: None,
+        },
         h2mux: H2MuxOptions::default(),
     })
 }
@@ -1190,7 +1485,14 @@ mod tests {
             udp_enabled: true,
         };
         let address = address.to_owned();
-        Ok((name.to_owned(), ShoesClientConfig { address, protocol }))
+        Ok((
+            name.to_owned(),
+            ShoesClientConfig {
+                address,
+                protocol,
+                quic_settings: None,
+            },
+        ))
     }
 
     #[test]
@@ -1606,10 +1908,255 @@ mod tests {
         }
     }
 
+    fn hysteria2(uri: &str) -> (ChainNode, Vec<String>) {
+        parse_share_uri_with_notices(uri).unwrap_or_else(|error| panic!("{uri}: {error:#}"))
+    }
+
+    fn hysteria2_fields(node: &ChainNode) -> (&str, Option<&Hysteria2Obfs>, Option<&str>) {
+        let ShoesClientProtocol::Hysteria2 {
+            password,
+            obfs,
+            hopping,
+            udp_enabled,
+        } = &node.client.protocol
+        else {
+            panic!("expected a Hysteria2 node: {node:?}");
+        };
+        assert!(*udp_enabled);
+        (
+            password,
+            obfs.as_ref(),
+            hopping.as_ref().map(|hopping| hopping.ports.as_str()),
+        )
+    }
+
+    #[test]
+    fn parses_hysteria2_links_into_native_quic_nodes() {
+        // ping-rust 自己导出的自签 Hysteria2 链接。
+        let (node, notices) = hysteria2(
+            "hysteria2://p%40ss%20word@203.0.113.10:8443?sni=hy2.example.com&alpn=h3&insecure=1&allowInsecure=1#edge",
+        );
+        assert_eq!(node.name, "edge");
+        assert_eq!(node.protocol_name(), "Hysteria2");
+        assert_eq!(node.address(), "203.0.113.10:8443");
+        assert!(node.first_hop_only());
+        assert!(node.needs_native_quic_client());
+        assert!(node.supports_udp_over_tcp());
+        assert!(!node.h2mux_eligible());
+        assert_eq!(hysteria2_fields(&node), ("p@ss word", None, None));
+        assert_eq!(
+            node.client.quic_settings,
+            Some(QuicClientSettings {
+                verify: false,
+                sni_hostname: Some("hy2.example.com".to_owned()),
+                alpn_protocols: vec!["h3".to_owned()],
+                server_fingerprints: Vec::new(),
+            })
+        );
+        assert!(
+            notices.iter().any(|notice| notice.contains("insecure=1")),
+            "{notices:?}"
+        );
+        let value = node.shoes_value().unwrap();
+        assert_eq!(value["protocol"]["type"], "hysteria2");
+        assert_eq!(value["protocol"]["password"], "p@ss word");
+        assert_eq!(value["quic_settings"]["verify"], false);
+        assert_eq!(value["quic_settings"]["sni_hostname"], "hy2.example.com");
+
+        // hy2:// 别名，省略端口时用 443，域名当 SNI，Salamander 混淆和 mport 端口跳跃。
+        let (node, notices) = hysteria2(
+            "hy2://secret@hy2.example.com?obfs=salamander&obfs-password=exampleobfs&mport=20000-20010",
+        );
+        assert!(notices.is_empty(), "{notices:?}");
+        assert_eq!(node.address(), "hy2.example.com:443");
+        assert_eq!(node.name, "hysteria2-hy2.example.com:443");
+        assert_eq!(
+            hysteria2_fields(&node),
+            (
+                "secret",
+                Some(&Hysteria2Obfs::Salamander {
+                    password: "exampleobfs".to_owned()
+                }),
+                Some("20000-20010")
+            )
+        );
+        let settings = node.client.quic_settings.as_ref().unwrap();
+        assert!(settings.verify);
+        assert_eq!(settings.sni_hostname.as_deref(), Some("hy2.example.com"));
+        let value = node.shoes_value().unwrap();
+        assert_eq!(value["protocol"]["obfs"]["type"], "salamander");
+        assert_eq!(value["protocol"]["hopping"]["ports"], "20000-20010");
+        assert!(value["quic_settings"].get("verify").is_none());
+
+        // 官方写法：端口跳跃写在地址里。
+        let (node, _) =
+            hysteria2("hysteria2://secret@hy2.example.com:443,20000-20010/?sni=edge.example.com");
+        assert_eq!(node.address(), "hy2.example.com:443");
+        assert_eq!(hysteria2_fields(&node).2, Some("443,20000-20010"));
+        assert_eq!(
+            node.client
+                .quic_settings
+                .as_ref()
+                .unwrap()
+                .sni_hostname
+                .as_deref(),
+            Some("edge.example.com")
+        );
+
+        // user:pass 认证，IP 地址不写 SNI，也不写多余的 quic_settings。
+        let (node, _) = hysteria2("hysteria2://user:pass@203.0.113.10:443");
+        assert_eq!(hysteria2_fields(&node).0, "user:pass");
+        assert_eq!(node.client.quic_settings, None);
+        assert!(node.shoes_value().unwrap().get("quic_settings").is_none());
+        let (node, _) = hysteria2("hysteria2://secret@[2001:db8::1]:8443");
+        assert_eq!(node.address(), "[2001:db8::1]:8443");
+        assert_eq!(node.client.quic_settings, None);
+
+        // pinSHA256 统一成小写冒号格式，按指纹校验；带宽参数忽略并提醒。
+        let pin = "AB".repeat(32);
+        let (node, notices) = hysteria2(&format!(
+            "hysteria2://secret@203.0.113.10:443?pinSHA256={pin}&upmbps=100&downmbps=200"
+        ));
+        let settings = node.client.quic_settings.as_ref().unwrap();
+        assert!(!settings.verify);
+        assert_eq!(settings.server_fingerprints, vec![vec!["ab"; 32].join(":")]);
+        assert!(notices.iter().any(|notice| notice.contains("pinSHA256")));
+        assert!(notices
+            .iter()
+            .any(|notice| notice.contains("upmbps") && notice.contains("downmbps")));
+    }
+
+    #[test]
+    fn hysteria2_state_round_trips_and_legacy_nodes_keep_their_json() {
+        let (node, _) = hysteria2(
+            "hysteria2://secret@hy2.example.com:443?obfs=salamander&obfs-password=exampleobfs&mport=443,20000-20010&insecure=1",
+        );
+        let json = serde_json::to_string(&node).unwrap();
+        let reloaded: ChainNode = serde_json::from_str(&json).unwrap();
+        assert_eq!(reloaded, node);
+
+        // 旧协议节点不写 quic_settings，state 与之前逐字节相同。
+        let legacy = parse_share_uri("socks5://203.0.113.10:1080#legacy").unwrap();
+        let value = serde_json::to_value(&legacy).unwrap();
+        assert!(value["client"].get("quic_settings").is_none(), "{value}");
+    }
+
+    #[test]
+    fn rejects_invalid_hysteria2_links() {
+        for (uri, expected) in [
+            ("hysteria2://@203.0.113.10:443", "密码不能为空"),
+            (
+                "hysteria2://secret@203.0.113.10:443?foo=1",
+                "不认识的参数 foo",
+            ),
+            (
+                "hysteria2://secret@203.0.113.10:443?sni=a.example.com&sni=b.example.com",
+                "重复了参数 sni",
+            ),
+            (
+                "hysteria2://secret@203.0.113.10:443?obfs=xor&obfs-password=abcdef",
+                "只支持 salamander",
+            ),
+            (
+                "hysteria2://secret@203.0.113.10:443?obfs-password=abcdef",
+                "缺少 obfs=salamander",
+            ),
+            (
+                "hysteria2://secret@203.0.113.10:443?obfs=salamander",
+                "缺少 obfs-password",
+            ),
+            (
+                "hysteria2://secret@203.0.113.10:443?obfs=salamander&obfs-password=abc",
+                "至少需要 4 个字节",
+            ),
+            (
+                "hysteria2://secret@203.0.113.10:443?mport=0",
+                "端口跳跃列表",
+            ),
+            (
+                "hysteria2://secret@203.0.113.10:443?mport=30-20",
+                "端口跳跃列表",
+            ),
+            ("hysteria2://secret@203.0.113.10:443,x-2", "端口跳跃列表"),
+            (
+                "hysteria2://secret@203.0.113.10:443,20000-20010?mport=30000",
+                "不能同时",
+            ),
+            (
+                "hysteria2://secret@203.0.113.10:443?pinSHA256=abcd",
+                "pinSHA256",
+            ),
+        ] {
+            let error = match parse_share_uri(uri) {
+                Ok(node) => panic!("accepted {uri}: {node:?}"),
+                Err(error) => format!("{error:#}"),
+            };
+            assert!(error.contains(expected), "{uri}: {error}");
+        }
+    }
+
+    #[test]
+    fn pinned_shoes_accepts_imported_hysteria2_nodes() {
+        let Some(binary) = crate::shoes_e2e::shoes_binary(
+            "chain_proxy::tests::pinned_shoes_accepts_imported_hysteria2_nodes",
+            &[
+                crate::shoes_e2e::SHOES_E2E_BIN,
+                crate::shoes_e2e::TEST_SHOES,
+            ],
+        ) else {
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("probe.yaml");
+        let pin = "ab".repeat(32);
+        for uri in [
+            "hysteria2://secret@203.0.113.10:8443?sni=hy2.example.com&alpn=h3&insecure=1".to_owned(),
+            "hy2://secret@hy2.example.com?obfs=salamander&obfs-password=exampleobfs&mport=20000-20010".to_owned(),
+            format!("hysteria2://user:pass@[2001:db8::1]:443?pinSHA256={pin}"),
+        ] {
+            let node = parse_share_uri(&uri).unwrap();
+            std::fs::write(&path, probe_config(&node, 19080).unwrap()).unwrap();
+            let output = std::process::Command::new(&binary)
+                .arg("--dry-run")
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{uri}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+
+        // 对照：shoes 拒绝把 Hysteria2 放在第二跳，ping-rust 的状态校验也拒绝。
+        let hy2 = parse_share_uri("hysteria2://secret@203.0.113.10:8443").unwrap();
+        let socks = parse_share_uri("socks5://203.0.113.11:1080#socks").unwrap();
+        let servers = serde_json::json!([{
+            "address": "127.0.0.1:19080",
+            "protocol": {"type": "socks"},
+            "rules": [{
+                "masks": "0.0.0.0/0",
+                "action": "allow",
+                "client_chains": {"chain": [socks.shoes_value().unwrap(), hy2.shoes_value().unwrap()]},
+            }],
+        }]);
+        let yaml = crate::yaml::to_string(&servers).unwrap();
+        std::fs::write(&path, yaml).unwrap();
+        let output = std::process::Command::new(&binary)
+            .arg("--dry-run")
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(
+            !output.status.success(),
+            "shoes accepted Hysteria2 at hop 1"
+        );
+    }
+
     #[test]
     fn rejects_unimplemented_outbounds_and_invalid_combinations() {
+        // Hysteria2 自本 PR 起可以导入，覆盖见 parses_hysteria2_links_into_native_quic_nodes。
         for uri in [
-            "hysteria2://secret@example.com:443",
             "tuic://id:secret@example.com:443",
             "wireguard://example.com:51820",
         ] {

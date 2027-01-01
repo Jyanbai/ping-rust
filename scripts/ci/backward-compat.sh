@@ -313,3 +313,44 @@ diff -u "$WORK/socks5-new/auth-edited-url" "$WORK/socks5-old/auth-edited-url"
 find /etc/shoes -type f -exec sha256sum {} + | sort -k2 >"$WORK/hash-socks5-auth-edited-after"
 diff -u "$WORK/hash-socks5-auth-edited-before" "$WORK/hash-socks5-auth-edited-after"
 echo 'v0.2.1: edited authenticated SOCKS5 URL matches loopback listener: PASS'
+
+# #215: v0.2.1 rejects unknown chain client protocols such as Hysteria2, so a
+# Hysteria2 chain node moves the whole chain state to chain_proxy_extended and
+# leaves the default (disabled, empty) chain_proxy that v0.2.1 can still read.
+# Earlier steps added legacy profiles, so compare v0.2.1 with itself just
+# before and after the Hysteria2 node instead of with the first capture.
+mkdir -p "$WORK/old-before-hy2" "$WORK/old-with-hy2"
+capture "$OLD" "$WORK/old-before-hy2"
+grep -x 'exit=0' "$WORK/old-before-hy2/info"
+cp /etc/shoes/ping-rust-state.json "$WORK/before-hy2-state.json"
+hy2_uri='hysteria2://compat-password@192.0.2.20:8443?sni=hy2.example.com&alpn=h3#compat-hy2'
+expect "$EXPECT_SCRIPT" "$NEW" add "$hy2_uri"
+python3 - "$WORK/before-hy2-state.json" /etc/shoes/ping-rust-state.json <<'PY'
+import json
+import sys
+with open(sys.argv[1]) as source:
+    before = json.load(source)
+with open(sys.argv[2]) as source:
+    after = json.load(source)
+for key in ("profiles", "xhttp_profiles", "sudoku_profiles"):
+    assert after.get(key) == before.get(key), key
+assert "chain_proxy_extended" not in before
+assert after["chain_proxy"] == {
+    "version": 2, "enabled": False, "nodes": [], "pools": [], "chains": [],
+    "rules": [], "default_route": "Direct",
+}, after["chain_proxy"]
+extended = after["chain_proxy_extended"]
+hy2 = [node for node in extended["nodes"] if node["client"]["protocol"]["type"] == "hysteria2"]
+assert len(hy2) == 1 and hy2[0]["name"] == "compat-hy2"
+assert hy2[0]["client"]["quic_settings"]["sni_hostname"] == "hy2.example.com"
+extended["nodes"] = [node for node in extended["nodes"] if node is not hy2[0]]
+assert extended == before["chain_proxy"], "existing chain objects must not change"
+PY
+find /etc/shoes -type f -exec sha256sum {} + | sort -k2 >"$WORK/hash-hy2-before"
+"$NEW" info >"$WORK/hy2-new-info" 2>&1
+capture "$OLD" "$WORK/old-with-hy2"
+grep -x 'exit=0' "$WORK/old-with-hy2/info"
+diff -r "$WORK/old-before-hy2" "$WORK/old-with-hy2"
+find /etc/shoes -type f -exec sha256sum {} + | sort -k2 >"$WORK/hash-hy2-after"
+diff -u "$WORK/hash-hy2-before" "$WORK/hash-hy2-after"
+echo 'v0.2.1: legacy info/exports unchanged with a Hysteria2 chain node: PASS'
