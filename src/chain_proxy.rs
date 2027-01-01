@@ -1731,6 +1731,82 @@ mod tests {
         }
     }
 
+    const VMESS_USER: &str = "b85798ef-e9dc-46a4-9a87-8da4499d36d0";
+
+    fn import_vmess(payload: &serde_json::Value) -> Result<ChainNode> {
+        parse_share_uri(&format!("vmess://{}", STANDARD.encode(payload.to_string())))
+    }
+
+    fn vmess_ws_tls(verify: bool, sni: &str, path: &str, ws_host: &str) -> ShoesClientProtocol {
+        ShoesClientProtocol::Tls {
+            verify,
+            sni_hostname: sni.to_owned(),
+            vision: false,
+            protocol: Box::new(ShoesClientProtocol::Websocket {
+                matching_path: Some(path.to_owned()),
+                matching_headers: (!ws_host.is_empty())
+                    .then(|| BTreeMap::from([("Host".to_owned(), ws_host.to_owned())])),
+                protocol: Box::new(ShoesClientProtocol::Vmess {
+                    cipher: "any".to_owned(),
+                    user_id: VMESS_USER.to_owned(),
+                    udp_enabled: true,
+                }),
+            }),
+        }
+    }
+
+    #[test]
+    fn vmess_imports_third_party_field_spellings_but_keeps_ws_tls_only() {
+        // v2rayN 等客户端的写法：v、port、aid 是字符串，不带 sni 和 insecure。
+        let base = serde_json::json!({
+            "v": "2", "ps": "edge", "add": "example.com", "port": "443",
+            "id": VMESS_USER, "aid": "0", "scy": "auto", "net": "ws",
+            "type": "none", "host": "cdn.example.com", "path": "/vmess", "tls": "tls"
+        });
+        let node = import_vmess(&base).unwrap();
+        assert_eq!(node.name, "edge");
+        assert_eq!(node.address(), "example.com:443");
+        assert_eq!(
+            node.client.protocol,
+            vmess_ws_tls(true, "cdn.example.com", "/vmess", "cdn.example.com")
+        );
+
+        // 没有 host 和 path：SNI 用服务器地址，路径用 /。
+        let mut bare = base.clone();
+        for key in ["host", "path"] {
+            bare.as_object_mut().unwrap().remove(key);
+        }
+        assert_eq!(
+            import_vmess(&bare).unwrap().client.protocol,
+            vmess_ws_tls(true, "example.com", "/", "")
+        );
+
+        // 写明的 sni 和 insecure 优先，空 path 用 /。
+        let mut explicit = base.clone();
+        explicit["sni"] = serde_json::json!("edge.example.com");
+        explicit["path"] = serde_json::json!("");
+        explicit["insecure"] = serde_json::json!("1");
+        assert_eq!(
+            import_vmess(&explicit).unwrap().client.protocol,
+            vmess_ws_tls(false, "edge.example.com", "/", "cdn.example.com")
+        );
+
+        // 协议组合仍然只收 AEAD + WebSocket + TLS。
+        for (field, replacement) in [
+            ("v", serde_json::json!("1")),
+            ("aid", serde_json::json!("1")),
+            ("aid", serde_json::json!(64)),
+            ("net", serde_json::json!("tcp")),
+            ("type", serde_json::json!("http")),
+            ("tls", serde_json::json!("")),
+            ("insecure", serde_json::json!("maybe")),
+        ] {
+            let mut invalid = base.clone();
+            invalid[field] = replacement;
+            assert!(import_vmess(&invalid).is_err(), "accepted {field}");
+        }
+    }
+
     #[test]
     fn state_selects_a_single_hop_default_and_protects_references() {
         let mut state = ChainProxyState::default();
