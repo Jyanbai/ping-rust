@@ -1045,22 +1045,24 @@ fn pick_one_or_all(count: usize) -> Result<Pick> {
     picked.ok_or_else(input::back)
 }
 
-/// 删除前用原版的 ! 样式说明会连带删除哪些规则、这些流量之后走哪里；
-/// 只有规则受影响时才需要确认。
+/// 删除前用原版的 ! 样式先列出全部影响（连带删除的分流、负载均衡组少的成员、
+/// 改出口的轮流分流、一并删除的组和多跳），确认后才提交；没有影响时直接删除。
 async fn remove(label: &str, removal: plan::Removal) -> Result<()> {
-    if !removal.removed_routes.is_empty() {
+    if !removal.removed_routes.is_empty() || !removal.notes.is_empty() {
         println!();
-        ui::warn(format!("{label} 正在被分流规则使用，删除后:"));
+        ui::warn(format!("删除 {label} 会同时:"));
         for route in &removal.removed_routes {
-            println!("    {} 删除规则 {route}", "•".cyan());
+            println!("    {} 删除分流 {route}", "•".cyan());
         }
         for note in &removal.notes {
             println!("    {} {note}", "•".cyan());
         }
-        ui::text(format!(
-            "  这些流量改按其余规则分流，没有匹配的走 {}",
-            removal.fallback
-        ));
+        if !removal.removed_routes.is_empty() {
+            ui::text(format!(
+                "  这些流量改按其余规则分流，没有匹配的走 {}",
+                removal.fallback
+            ));
+        }
         if !input::confirm("确认删除?", false)? {
             ui::info("已取消");
             return Ok(());
@@ -1068,11 +1070,7 @@ async fn remove(label: &str, removal: plan::Removal) -> Result<()> {
     }
     commit(removal.changes).await?;
     ui::ok(format!("已删除: {label}"));
-    if removal.removed_routes.is_empty() {
-        for note in &removal.notes {
-            ui::text(note);
-        }
-    } else {
+    if !removal.removed_routes.is_empty() {
         ui::ok("已清理相关分流规则");
     }
     Ok(())

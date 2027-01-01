@@ -622,6 +622,12 @@ pub(super) fn removal(
             Some(target) => {
                 rules_left += 1;
                 if target != rule.target {
+                    notes.push(format!(
+                        "分流 {} 的出口从 {} 改为 {}",
+                        rule_title(rule, 30),
+                        exit_label(state, &rule.target),
+                        exit_label(state, &target)
+                    ));
                     rule_changes.push(ChainProxyChange::UpdateRule(RoutingRule {
                         target,
                         ..rule.clone()
@@ -639,7 +645,16 @@ pub(super) fn removal(
         }
     }
     let default = match reduce(&state.default_route) {
-        Some(target) => target,
+        Some(target) => {
+            if target != state.default_route {
+                notes.push(format!(
+                    "所有流量的出口从 {} 改为 {}",
+                    exit_label(state, &state.default_route),
+                    exit_label(state, &target)
+                ));
+            }
+            target
+        }
         None => {
             removed_routes.push(format!(
                 "所有流量 → {}",
@@ -971,10 +986,41 @@ mod tests {
         assert!(!empty.enabled);
         assert!(empty.nodes.is_empty() && empty.chains.is_empty() && empty.pools.is_empty());
 
-        // 没被使用的节点直接删除，不需要确认。
+        // 没有分流被删除，但组少一个成员：这条影响也要在确认前列出来。
         let plan = removal(&state, &[us], &[], &[]);
         assert!(plan.removed_routes.is_empty());
         assert_eq!(plan.notes, ["负载均衡组 轮询组 移除该节点，剩 1 个节点"]);
+    }
+
+    #[test]
+    fn deleting_a_node_lists_a_rotation_that_loses_one_exit() {
+        let mut state = three_nodes();
+        let [hk, jp] = [state.nodes[0].id, state.nodes[1].id];
+        let [via_hk, via_jp] = [hk, jp].map(|node| ChainDefinition {
+            id: Uuid::new_v4(),
+            name: Uuid::new_v4().to_string(),
+            hops: vec![ChainHop::Node(node)],
+        });
+        state
+            .apply(ChainProxyChange::Batch(vec![
+                ChainProxyChange::AddChain(via_hk.clone()),
+                ChainProxyChange::AddChain(via_jp.clone()),
+                ChainProxyChange::SetRules(vec![RoutingRule {
+                    id: Uuid::new_v4(),
+                    name: "rotate".to_owned(),
+                    enabled: true,
+                    masks: vec!["rotate.example.com".to_owned()],
+                    target: RouteTarget::RoundRobin(vec![via_hk.id, via_jp.id]),
+                }]),
+                ChainProxyChange::SetEnabled(true),
+            ]))
+            .unwrap();
+        let plan = removal(&state, &[hk], &[], &[]);
+        assert!(plan.removed_routes.is_empty());
+        assert_eq!(
+            plan.notes,
+            ["分流 rotate 的出口从 轮流→hk、jp 改为 链路→jp"]
+        );
     }
 
     #[test]
