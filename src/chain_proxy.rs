@@ -1663,6 +1663,54 @@ mod tests {
     }
 
     #[test]
+    fn rejects_sudoku_and_tcp_header_links_instead_of_importing_plain_nodes() {
+        let user = Uuid::new_v4();
+        let finalmask = percent_encoded(
+            r#"{"tcp":[{"type":"sudoku","settings":{"password":"example","paddingMin":5}}]}"#,
+        );
+        for uri in [
+            format!("vless://{user}@203.0.113.10:443?type=tcp&fm={finalmask}#sudoku"),
+            format!("vless://{user}@203.0.113.10:443?FM={finalmask}"),
+            format!("vless://{user}@203.0.113.10:443?fm="),
+        ] {
+            let error = parse_share_uri(&uri).unwrap_err().to_string();
+            assert!(error.contains("Sudoku"), "{uri}: {error}");
+        }
+
+        for uri in [
+            format!("vless://{user}@example.com:80?type=tcp&headerType=http&host=example.com"),
+            "trojan://pw@example.com:443?headerType=http".to_owned(),
+            "trojan://pw@example.com:443?headertype=srtp".to_owned(),
+        ] {
+            let error = parse_share_uri(&uri).unwrap_err().to_string();
+            assert!(error.contains("headerType"), "{uri}: {error}");
+        }
+
+        for uri in [
+            format!("vless://{user}@example.com:80?type=tcp&headerType=none&security=none"),
+            format!("vless://{user}@example.com:80?type=tcp&headerType=&security=none"),
+            "trojan://pw@example.com:443?headerType=none".to_owned(),
+        ] {
+            assert!(parse_share_uri(&uri).is_ok(), "rejected {uri}");
+        }
+    }
+
+    #[test]
+    fn vmess_accepts_ipv6_address_with_or_without_brackets() {
+        for add in ["[2001:db8::1]", "2001:db8::1"] {
+            let payload = serde_json::json!({
+                "v": 2, "ps": "vmess-v6", "add": add, "port": 443,
+                "id": "b85798ef-e9dc-46a4-9a87-8da4499d36d0", "aid": 0,
+                "scy": "auto", "net": "ws", "type": "none", "host": "example.com",
+                "path": "/vmess", "tls": "tls", "sni": "example.com", "insecure": "0"
+            });
+            let uri = format!("vmess://{}", STANDARD.encode(payload.to_string()));
+            let node = parse_share_uri(&uri).unwrap();
+            assert_eq!(node.address(), "[2001:db8::1]:443", "{add}");
+        }
+    }
+
+    #[test]
     fn state_selects_a_single_hop_default_and_protects_references() {
         let mut state = ChainProxyState::default();
         assert_eq!(state.default_route, RouteTarget::Direct);
