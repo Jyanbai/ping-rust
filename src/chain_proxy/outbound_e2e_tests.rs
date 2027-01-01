@@ -1,4 +1,5 @@
-//! Hysteria2、TUIC、AnyTLS、WireGuard 链式出口对真实 sing-box 服务端的端到端测试。
+//! Hysteria2、TUIC、AnyTLS、WireGuard 链式出口，以及按证书固定校验的 VLESS、Trojan、AnyTLS TLS 出口
+//! 对真实 sing-box 服务端的端到端测试。
 //!
 //! 需要固定版本的 shoes（`PING_RUST_SHOES_E2E_BIN`）和 sing-box（`PING_RUST_SING_BOX_BIN`），
 //! 默认忽略。CI 的 “Chain outbounds with sing-box” job 设置这两个变量后用 `--ignored` 运行；
@@ -23,6 +24,7 @@ const SING_BOX_BIN: &str = "PING_RUST_SING_BOX_BIN";
 const PASSWORD: &str = "chain-e2e-password";
 const OBFS_PASSWORD: &str = "chain-e2e-obfs";
 const TUIC_UUID: &str = "01234567-89ab-4def-8123-456789abcdef";
+const VLESS_UUID: &str = "89abcdef-0123-4567-89ab-cdef01234567";
 const SERVER_NAME: &str = "e2e.example.com";
 const BODY: &[u8] = b"ping-rust-chain-outbound-e2e";
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -117,11 +119,15 @@ struct SingBox {
     hysteria2_port: u16,
     tuic_port: u16,
     anytls_port: u16,
+    vless_vision_port: u16,
+    vless_ws_port: u16,
+    trojan_port: u16,
     socks_port: u16,
     fingerprint: String,
 }
 
-/// sing-box 同时开 Hysteria2、TUIC（自签证书，ALPN h3）、AnyTLS（自签证书）入站和一个 SOCKS5 入站。
+/// sing-box 同时开 Hysteria2、TUIC（自签证书，ALPN h3）、AnyTLS、VLESS-TLS-Vision、VLESS-WS-TLS、
+/// Trojan-TLS（自签证书）入站和一个 SOCKS5 入站。
 /// SOCKS5 入站既是就绪信号，也是两跳 Chain 的一跳。
 fn start_sing_box(binary: &Path, obfs: bool) -> SingBox {
     let CertifiedKey { cert, key_pair } =
@@ -130,7 +136,15 @@ fn start_sing_box(binary: &Path, obfs: bool) -> SingBox {
     let hysteria2_port = free_udp_port();
     let tuic_port = free_udp_port();
     let anytls_port = free_tcp_port();
+    let vless_vision_port = free_tcp_port();
+    let vless_ws_port = free_tcp_port();
+    let trojan_port = free_tcp_port();
     let socks_port = free_tcp_port();
+    let tcp_tls = json!({
+        "enabled": true,
+        "certificate": [cert.pem()],
+        "key": [key_pair.serialize_pem()]
+    });
     let quic_tls = json!({
         "enabled": true,
         "alpn": ["h3"],
@@ -166,11 +180,32 @@ fn start_sing_box(binary: &Path, obfs: bool) -> SingBox {
                 "listen": "127.0.0.1",
                 "listen_port": anytls_port,
                 "users": [{"name": "e2e", "password": PASSWORD}],
-                "tls": {
-                    "enabled": true,
-                    "certificate": [cert.pem()],
-                    "key": [key_pair.serialize_pem()]
-                }
+                "tls": tcp_tls.clone()
+            },
+            {
+                "type": "vless",
+                "tag": "vless-vision-in",
+                "listen": "127.0.0.1",
+                "listen_port": vless_vision_port,
+                "users": [{"name": "e2e", "uuid": VLESS_UUID, "flow": "xtls-rprx-vision"}],
+                "tls": tcp_tls.clone()
+            },
+            {
+                "type": "vless",
+                "tag": "vless-ws-in",
+                "listen": "127.0.0.1",
+                "listen_port": vless_ws_port,
+                "users": [{"name": "e2e", "uuid": VLESS_UUID}],
+                "tls": tcp_tls.clone(),
+                "transport": {"type": "ws", "path": "/ws"}
+            },
+            {
+                "type": "trojan",
+                "tag": "trojan-in",
+                "listen": "127.0.0.1",
+                "listen_port": trojan_port,
+                "users": [{"name": "e2e", "password": PASSWORD}],
+                "tls": tcp_tls
             },
             {"type": "socks", "tag": "socks-in", "listen": "127.0.0.1", "listen_port": socks_port}
         ],
@@ -195,6 +230,9 @@ fn start_sing_box(binary: &Path, obfs: bool) -> SingBox {
         hysteria2_port,
         tuic_port,
         anytls_port,
+        vless_vision_port,
+        vless_ws_port,
+        trojan_port,
         socks_port,
         fingerprint,
     }
@@ -386,6 +424,41 @@ fn anytls_link(server: &SingBox, password: &str, extra: &str) -> String {
         "anytls://{password}@127.0.0.1:{}?sni={SERVER_NAME}{extra}#e2e-anytls",
         server.anytls_port
     )
+}
+
+/// 四种 TLS 出口的链接（VLESS-TLS-Vision、VLESS-WS-TLS、Trojan-TLS、AnyTLS），`extra` 接在查询参数后面。
+/// 证书固定参数和 ping-rust 自签节点默认导出的链接相同：VLESS、Trojan 用 `pcs`，AnyTLS 用 `hpkp`。
+fn pinned_tls_links(
+    server: &SingBox,
+    pin: Option<&str>,
+    extra: &str,
+) -> [(&'static str, String); 4] {
+    let pcs = pin.map(|pin| format!("&pcs={pin}")).unwrap_or_default();
+    let hpkp = pin.map(|pin| format!("&hpkp={pin}")).unwrap_or_default();
+    [
+        (
+            "VLESS-TLS-Vision",
+            format!(
+                "vless://{VLESS_UUID}@127.0.0.1:{}?security=tls&type=tcp&flow=xtls-rprx-vision&sni={SERVER_NAME}{pcs}{extra}#e2e-vision",
+                server.vless_vision_port
+            ),
+        ),
+        (
+            "VLESS-WS-TLS",
+            format!(
+                "vless://{VLESS_UUID}@127.0.0.1:{}?security=tls&type=ws&path=%2Fws&host={SERVER_NAME}&sni={SERVER_NAME}{pcs}{extra}#e2e-vless-ws",
+                server.vless_ws_port
+            ),
+        ),
+        (
+            "Trojan-TLS",
+            format!(
+                "trojan://{PASSWORD}@127.0.0.1:{}?security=tls&type=tcp&sni={SERVER_NAME}{pcs}{extra}#e2e-trojan",
+                server.trojan_port
+            ),
+        ),
+        ("AnyTLS", anytls_link(server, PASSWORD, &format!("{hpkp}{extra}"))),
+    ]
 }
 
 fn assert_udp_echoes(proxy: u16, echo: SocketAddr, case: &str) {
@@ -787,4 +860,57 @@ fn wireguard_first_hop_chain_reaches_a_second_socks_hop() {
     state.validate().unwrap();
     let entry = start_shoes(&shoes, crate::config::chain_value(&state, chain.id));
     assert_fetches(entry.socks_port, origin, "WireGuard → SOCKS5 两跳 Chain");
+}
+
+#[test]
+#[ignore = "需要 shoes 和 sing-box；CI 的 Chain outbounds with sing-box job 用 --ignored 运行"]
+fn certificate_pinned_tls_links_reach_sing_box() {
+    let (shoes, sing_box) =
+        binaries("chain_proxy::outbound_e2e_tests::certificate_pinned_tls_links_reach_sing_box");
+    let origin = start_origin();
+    let server = start_sing_box(&sing_box, false);
+    // 自签证书只按指纹校验；链接另写了 insecure=1 时同样按指纹校验。
+    for extra in ["", "&insecure=1"] {
+        for (case, link) in pinned_tls_links(&server, Some(server.fingerprint.as_str()), extra) {
+            let node = parse_share_uri(&link).unwrap();
+            assert!(node.has_certificate_pin(), "{case}");
+            let entry = start_shoes(&shoes, node.shoes_value().unwrap());
+            assert_fetches(
+                entry.socks_port,
+                origin,
+                &format!("{case} 正确的证书固定{extra}"),
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "需要 shoes 和 sing-box；CI 的 Chain outbounds with sing-box job 用 --ignored 运行"]
+fn certificate_pinned_tls_links_fail_with_a_wrong_or_missing_pin() {
+    let (shoes, sing_box) = binaries(
+        "chain_proxy::outbound_e2e_tests::certificate_pinned_tls_links_fail_with_a_wrong_or_missing_pin",
+    );
+    let origin = start_origin();
+    let server = start_sing_box(&sing_box, false);
+    let mut wrong_pin = server.fingerprint.clone().into_bytes();
+    wrong_pin[0] = if wrong_pin[0] == b'0' { b'1' } else { b'0' };
+    let wrong_pin = String::from_utf8(wrong_pin).unwrap();
+    let cases = [
+        ("错误的证书固定", Some(wrong_pin.as_str()), ""),
+        // 指纹不对时不能退回不校验：insecure=1 也必须失败。
+        (
+            "错误的证书固定加 insecure=1",
+            Some(wrong_pin.as_str()),
+            "&insecure=1",
+        ),
+        // 没有证书固定就按签发机构校验：自签证书必须被拒绝，不能静默放行。
+        ("缺少证书固定", None, ""),
+    ];
+    for (case, pin, extra) in cases {
+        for (protocol, link) in pinned_tls_links(&server, pin, extra) {
+            let node = parse_share_uri(&link).unwrap();
+            let entry = start_shoes(&shoes, node.shoes_value().unwrap());
+            assert_fetch_fails(entry.socks_port, origin, &format!("{protocol} {case}"));
+        }
+    }
 }

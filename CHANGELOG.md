@@ -2,8 +2,9 @@
 
 ## 未发布
 
+- 链式代理可以导入带证书固定的 TLS 链接：VLESS、Trojan 的 `pcs` 和 AnyTLS 的 `hpkp`（ping-rust 给自签节点默认生成的链接就带它们）不再拒绝，改为只按叶证书 DER 的 SHA-256 校验服务器证书（shoes 的 `server_fingerprints`），自签证书也能连上；链接另写了 `insecure=1` 也不会改成不校验，指纹格式不对或参数重复仍拒绝导入。对 sing-box 服务端实测：正确指纹连通，错误指纹（含另写 `insecure=1`）和缺少指纹都失败。带证书固定的节点写进 `chain_proxy_extended`，v0.2.1 仍能读取；v0.3.8 及更早版本会悄悄丢掉指纹、改成不校验证书，所以 `self-update` 拒绝换到 v0.3.8 及更早版本，加 `--allow-downgrade` 才放行，降级前请先删除这些节点。已有节点不变。
 - 链式代理可以导入 WireGuard 出口：节点管理新增第 8 项“导入 WireGuard 配置文件”，读取 wg-quick `.conf`（#215 的第 3 步）。WireGuard 只能作为 Chain 的第一跳；只支持一个 `[Peer]`，`DNS`、`PostUp` 等只影响本机网卡或执行脚本的行会被忽略并在导入前列出，AmneziaWG 参数和 WARP 的 `Reserved` 会被拒绝。ping-rust 不内置 WARP 注册，README 说明如何用外部工具生成配置后导入。有 WireGuard 节点时同样回退不到 v0.3.8 及更早版本（`self-update` 拒绝，`--allow-downgrade` 放行）。
-- 自签 TLS 节点的分享链接和二维码：Hysteria2、VLESS-TLS-Vision、VLESS-WS-TLS、Trojan-TLS、AnyTLS（TLS 模式）默认只写证书固定参数（Hysteria2 `pinSHA256`，VLESS、Trojan `pcs`，AnyTLS `hpkp`，值为叶证书 DER 的 SHA-256），不再默认拒绝；`info`、菜单查看页和 `add` 同步显示。Mihomo v1.19.33 原样导入的 CI 实测见 #258。VMess-WS-TLS、TUIC 的链接和 NekoBox 导出仍默认拒绝；`--allow-insecure` 仍输出旧链接（#205）。已分发的旧链接仍跳过证书校验，需要重新导出。链式代理暂不支持按证书固定参数校验证书，导入带 `pcs` 的 VLESS、Trojan TLS 链接或带 `hpkp` 的 AnyTLS 链接时直接拒绝（同时写了 `insecure=1` 也拒绝），提示改用 `--allow-insecure` 导出的旧链接，避免导入成功后连接全部失败或悄悄不校验证书。
+- 自签 TLS 节点的分享链接和二维码：Hysteria2、VLESS-TLS-Vision、VLESS-WS-TLS、Trojan-TLS、AnyTLS（TLS 模式）默认只写证书固定参数（Hysteria2 `pinSHA256`，VLESS、Trojan `pcs`，AnyTLS `hpkp`，值为叶证书 DER 的 SHA-256），不再默认拒绝；`info`、菜单查看页和 `add` 同步显示。Mihomo v1.19.33 原样导入的 CI 实测见 #258。VMess-WS-TLS、TUIC 的链接和 NekoBox 导出仍默认拒绝；`--allow-insecure` 仍输出旧链接（#205）。已分发的旧链接仍跳过证书校验，需要重新导出。链式代理导入这些带证书固定的链接见上一条。
 - 链式代理可以导入 TUIC v5（`tuic://`）和 AnyTLS（`anytls://`）分享链接作为出口（#263，#215 的第 2 步）。TUIC 是原生 QUIC，只能作为 Chain 的第一跳，需要 shoes v0.3.8 及以上稳定版，支持 `udp_relay_mode` 的 native 和 quic；AnyTLS 可以放在任意一跳，UDP 走 UDP-over-TCP，不支持 Reality。有这些节点时链式代理状态同样写进 `chain_proxy_extended`；v0.3.8 不认识这两种节点，回退到 v0.3.8 会读不出管理状态，降级前请先删除它们，`self-update` 换到 v0.3.8 及更早版本会被拒绝，加 `--allow-downgrade` 才放行。
 
 ## 0.3.8
