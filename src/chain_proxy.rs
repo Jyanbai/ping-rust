@@ -108,7 +108,8 @@ impl ChainNode {
         self.client.protocol.is_native_quic()
     }
 
-    /// v0.2.1 不认识的节点类型（Hysteria2、TUIC、AnyTLS、WireGuard）。只要有一个，整份链式代理状态就写进扩展字段。
+    /// v0.2.1 不认识的节点（Hysteria2、TUIC、AnyTLS、WireGuard，以及带证书固定的 TLS 出口）。
+    /// 只要有一个，整份链式代理状态就写进扩展字段。
     pub(crate) fn unknown_to_v0_2_1(&self) -> bool {
         self.client.protocol.unknown_to_v0_2_1()
     }
@@ -116,6 +117,12 @@ impl ChainNode {
     /// v0.3.8 只认识 Hysteria2，不认识 TUIC、AnyTLS、WireGuard：读到这些节点时整份 state 读取失败。
     pub(crate) fn unknown_to_v0_3_8(&self) -> bool {
         self.client.protocol.unknown_to_v0_3_8()
+    }
+
+    /// TLS 出口按证书指纹校验（VLESS、Trojan 链接的 `pcs`，AnyTLS 链接的 `hpkp`）。
+    /// v0.3.8 及更早版本会悄悄丢掉指纹、改成不校验证书，所以也写进扩展字段并拦住降级。
+    pub(crate) fn has_certificate_pin(&self) -> bool {
+        self.client.protocol.has_certificate_pin()
     }
 }
 
@@ -282,6 +289,11 @@ pub enum ShoesClientProtocol {
         #[serde(default = "default_true")]
         verify: bool,
         sni_hostname: String,
+        /// 证书固定：服务器叶证书 DER 的 SHA-256（小写、冒号分隔）。非空时 `verify` 为 false，shoes 只按指纹校验。
+        /// v0.3.8 及更早版本的 `Tls` 没有这个字段又不拒绝未知字段，读到会悄悄丢掉，
+        /// 所以有它的节点算作旧版不认识的节点，见 [`Self::has_certificate_pin`]。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        server_fingerprints: Vec<String>,
         #[serde(default, skip_serializing_if = "is_false")]
         vision: bool,
         protocol: Box<ShoesClientProtocol>,
@@ -393,6 +405,9 @@ impl ShoesClientProtocol {
     }
 
     fn unknown_to_v0_2_1(&self) -> bool {
+        if self.has_certificate_pin() {
+            return true;
+        }
         match self {
             Self::Hysteria2 { .. }
             | Self::Tuic { .. }
@@ -401,6 +416,22 @@ impl ShoesClientProtocol {
             Self::Reality { protocol, .. }
             | Self::Tls { protocol, .. }
             | Self::Websocket { protocol, .. } => protocol.unknown_to_v0_2_1(),
+            _ => false,
+        }
+    }
+
+    /// TLS 外层带证书固定（`server_fingerprints`）。v0.3.8 及更早版本读到时会丢掉指纹，
+    /// 之后写出的 shoes 配置只剩 `verify: false`，变成完全不校验证书。
+    fn has_certificate_pin(&self) -> bool {
+        match self {
+            Self::Tls {
+                server_fingerprints,
+                protocol,
+                ..
+            } => !server_fingerprints.is_empty() || protocol.has_certificate_pin(),
+            Self::Reality { protocol, .. } | Self::Websocket { protocol, .. } => {
+                protocol.has_certificate_pin()
+            }
             _ => false,
         }
     }
@@ -459,8 +490,8 @@ pub fn parse_share_uri_with_notices(input: &str) -> Result<(ChainNode, Vec<Strin
         "http" => parse_url_proxy(input, ProxyKind::Http),
         "https" => parse_url_proxy(input, ProxyKind::Https),
         "ss" => parse_shadowsocks(input),
-        "vless" => parse_vless(input),
-        "trojan" => parse_trojan(input),
+        "vless" => return parse_vless(input),
+        "trojan" => return parse_trojan(input),
         "vmess" => parse_vmess(input),
         _ => bail!("不支持的链式代理分享链接协议：{scheme}"),
     }?;
@@ -550,7 +581,7 @@ fn parse_hysteria2(input: &str) -> Result<(ChainNode, Vec<String>)> {
         .get("pinsha256")
         .filter(|value| !value.is_empty())
         .map(String::as_str)
-        .map(normalize_sha256_fingerprint)
+        .map(|value| normalize_sha256_fingerprint("pinSHA256", value))
         .transpose()?;
     let insecure = query_flag_map(&query, &["insecure", "allowinsecure"]);
     if fingerprint.is_some() {
@@ -704,7 +735,14 @@ fn parse_tuic(input: &str) -> Result<(ChainNode, Vec<String>)> {
 
 /// AnyTLS 链接里只影响客户端外观、shoes 不模拟的参数：忽略并提醒。
 const ANYTLS_IGNORED_PARAMETERS: [&str; 1] = ["fp"];
-const ANYTLS_PARAMETERS: [&str; 5] = ["sni", "servername", "insecure", "allowinsecure", "security"];
+const ANYTLS_PARAMETERS: [&str; 6] = [
+    "sni",
+    "servername",
+    "insecure",
+    "allowinsecure",
+    "security",
+    "hpkp",
+];
 
 fn parse_anytls(input: &str) -> Result<(ChainNode, Vec<String>)> {
     let url = Url::parse(input).context("AnyTLS 分享链接格式无效")?;
@@ -731,7 +769,7 @@ fn parse_anytls(input: &str) -> Result<(ChainNode, Vec<String>)> {
         bail!(reality);
     }
     // hpkp 是 Mihomo 的 AnyTLS 证书固定参数，ping-rust 给自签节点默认生成的链接带它。
-    refuse_certificate_pin(&query, "AnyTLS", "hpkp")?;
+    let pins = certificate_pins(&url, "AnyTLS", "hpkp")?;
     let ignored = check_parameters(
         &query,
         "AnyTLS",
@@ -746,12 +784,11 @@ fn parse_anytls(input: &str) -> Result<(ChainNode, Vec<String>)> {
         ));
     }
     let insecure = query_flag_map(&query, &["insecure", "allowinsecure"]);
-    if insecure {
-        notices.push(INSECURE_NOTICE.to_owned());
-    }
+    notices.extend(certificate_notice(&pins, "hpkp", insecure));
     let protocol = ShoesClientProtocol::Tls {
-        verify: !insecure,
+        verify: !insecure && pins.is_empty(),
         sni_hostname: required_sni(&url, &query)?,
+        server_fingerprints: pins,
         vision: false,
         protocol: Box::new(ShoesClientProtocol::Anytls {
             password,
@@ -1155,11 +1192,12 @@ fn validate_port_list(ports: &str) -> Result<()> {
     Ok(())
 }
 
-/// pinSHA256 可以带冒号，也可以是连续 64 个十六进制字符；统一成 shoes 用的小写冒号分隔格式。
-fn normalize_sha256_fingerprint(value: &str) -> Result<String> {
+/// 证书指纹（Hysteria2 `pinSHA256`，VLESS、Trojan `pcs`，AnyTLS `hpkp`）可以带冒号，
+/// 也可以是连续 64 个十六进制字符；统一成 shoes 用的小写冒号分隔格式。`field` 只用于报错。
+fn normalize_sha256_fingerprint(field: &str, value: &str) -> Result<String> {
     let hex = value.replace(':', "").to_ascii_lowercase();
     if hex.len() != 64 || !hex.chars().all(|character| character.is_ascii_hexdigit()) {
-        bail!("pinSHA256 必须是 SHA-256 证书指纹（64 个十六进制字符，可用冒号分隔）");
+        bail!("{field} 必须是 SHA-256 证书指纹（64 个十六进制字符，可用冒号分隔）");
     }
     Ok(hex
         .as_bytes()
@@ -1266,6 +1304,7 @@ fn parse_vmess(input: &str) -> Result<ChainNode> {
     let protocol = ShoesClientProtocol::Tls {
         verify,
         sni_hostname: sni,
+        server_fingerprints: Vec::new(),
         vision: false,
         protocol: Box::new(ShoesClientProtocol::Websocket {
             matching_path: Some(path.to_owned()),
@@ -1307,6 +1346,7 @@ fn parse_url_proxy(input: &str, kind: ProxyKind) -> Result<ChainNode> {
         ShoesClientProtocol::Tls {
             verify: !query_flag(&url, &["insecure", "allowinsecure"]),
             sni_hostname: query_value(&url, "sni").unwrap_or(default_sni),
+            server_fingerprints: Vec::new(),
             vision: false,
             protocol: Box::new(base),
         }
@@ -1380,7 +1420,7 @@ fn parse_shadowsocks(input: &str) -> Result<ChainNode> {
     build_node(&url, protocol)
 }
 
-fn parse_vless(input: &str) -> Result<ChainNode> {
+fn parse_vless(input: &str) -> Result<(ChainNode, Vec<String>)> {
     let url = Url::parse(input).context("VLESS 分享链接格式无效")?;
     let query = query_map(&url);
     if url
@@ -1410,6 +1450,7 @@ fn parse_vless(input: &str) -> Result<ChainNode> {
         user_id,
         udp_enabled: true,
     };
+    let mut notices = Vec::new();
     protocol = wrap_transport(protocol, transport, &query)?;
     protocol = match security {
         "none" => {
@@ -1422,10 +1463,13 @@ fn parse_vless(input: &str) -> Result<ChainNode> {
             if vision && transport != "tcp" {
                 bail!("VLESS Vision 只能搭配 TCP 传输");
             }
-            refuse_certificate_pin(&query, "VLESS", "pcs")?;
+            let pins = certificate_pins(&url, "VLESS", "pcs")?;
+            let insecure = query_flag_map(&query, &["insecure", "allowinsecure"]);
+            notices.extend(certificate_notice(&pins, "pcs", insecure));
             ShoesClientProtocol::Tls {
-                verify: !query_flag_map(&query, &["insecure", "allowinsecure"]),
+                verify: !insecure && pins.is_empty(),
                 sni_hostname: required_sni(&url, &query)?,
+                server_fingerprints: pins,
                 vision,
                 protocol: Box::new(protocol),
             }
@@ -1454,10 +1498,10 @@ fn parse_vless(input: &str) -> Result<ChainNode> {
         }
         other => bail!("不支持的 VLESS security：{other}"),
     };
-    build_node(&url, protocol)
+    Ok((build_node(&url, protocol)?, notices))
 }
 
-fn parse_trojan(input: &str) -> Result<ChainNode> {
+fn parse_trojan(input: &str) -> Result<(ChainNode, Vec<String>)> {
     let url = Url::parse(input).context("Trojan 分享链接格式无效")?;
     let password = decode_component(url.username())?;
     if password.is_empty() {
@@ -1476,36 +1520,65 @@ fn parse_trojan(input: &str) -> Result<ChainNode> {
     {
         bail!("当前版本尚未验证 Trojan-Reality 分享链接导入");
     }
-    refuse_certificate_pin(&query, "Trojan", "pcs")?;
+    let pins = certificate_pins(&url, "Trojan", "pcs")?;
+    let insecure = query_flag_map(&query, &["insecure", "allowinsecure"]);
+    let notices = certificate_notice(&pins, "pcs", insecure)
+        .into_iter()
+        .collect();
     let transport = query.get("type").map(String::as_str).unwrap_or("tcp");
     let protocol = wrap_transport(ShoesClientProtocol::Trojan { password }, transport, &query)?;
     let protocol = ShoesClientProtocol::Tls {
-        verify: !query_flag_map(&query, &["insecure", "allowinsecure"]),
+        verify: !insecure && pins.is_empty(),
         sni_hostname: required_sni(&url, &query)?,
+        server_fingerprints: pins,
         vision: false,
         protocol: Box::new(protocol),
     };
-    build_node(&url, protocol)
+    Ok((build_node(&url, protocol)?, notices))
 }
 
-/// 链式出口还不能按 `pcs`（VLESS、Trojan）或 `hpkp`（AnyTLS）校验证书，所以带这些参数的链接直接拒绝：
-/// 按普通证书校验会让导入显示成功、之后每条连接都失败；
-/// 链接另写了 insecure=1 时按不校验导入，又会悄悄丢掉链接要求的证书固定。
-fn refuse_certificate_pin(
-    query: &BTreeMap<String, String>,
-    protocol: &str,
-    field: &str,
-) -> Result<()> {
-    if query
-        .get(field)
-        .is_some_and(|value| !value.trim().is_empty())
-    {
-        bail!(
-            "{protocol} 链接带有证书固定（{field}），链式代理暂不支持按证书指纹校验；\
-             请暂时在服务端用 prs url <节点> --allow-insecure 导出旧链接（不校验证书）再导入"
-        );
+/// 读 TLS 链接的证书固定参数（VLESS、Trojan 的 `pcs`，AnyTLS 的 `hpkp`）：叶证书 DER 的 SHA-256，
+/// 64 个十六进制字符，可用冒号分隔，多个用逗号分隔。参数名不区分大小写；没有或值为空时返回空列表。
+/// shoes 的 TLS 客户端在 `verify: false` 时只按这些指纹校验叶证书。
+/// 参数重复或任何一个值不合法都拒绝导入：既不退回普通证书校验（之后每条连接都失败），
+/// 也不退回不校验（悄悄丢掉链接要求的证书固定），即使链接另写了 insecure=1。
+fn certificate_pins(url: &Url, protocol: &str, field: &str) -> Result<Vec<String>> {
+    let mut values = url
+        .query_pairs()
+        .filter(|(name, _)| name.eq_ignore_ascii_case(field))
+        .map(|(_, value)| value.into_owned());
+    let Some(value) = values.next() else {
+        return Ok(Vec::new());
+    };
+    if values.next().is_some() {
+        bail!("{protocol} 分享链接重复了证书固定参数 {field}，无法确定按哪个指纹校验，已拒绝导入");
     }
-    Ok(())
+    if value.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut pins = Vec::new();
+    for item in value.split(',') {
+        let pin = normalize_sha256_fingerprint(field, item.trim()).with_context(|| {
+            format!("{protocol} 链接的证书固定（{field}）无效，已拒绝导入，不会改成不校验证书")
+        })?;
+        if !pins.contains(&pin) {
+            pins.push(pin);
+        }
+    }
+    Ok(pins)
+}
+
+/// 证书固定优先：有指纹时只按指纹校验，链接里的 insecure=1 不生效，也不提醒不校验。
+fn certificate_notice(pins: &[String], field: &str, insecure: bool) -> Option<String> {
+    if !pins.is_empty() {
+        Some(format!(
+            "服务器证书按 {field} 指纹校验（只比对叶证书的 SHA-256），不检查签发机构"
+        ))
+    } else if insecure {
+        Some(INSECURE_NOTICE.to_owned())
+    } else {
+        None
+    }
 }
 
 fn wrap_transport(
@@ -2366,22 +2439,28 @@ mod tests {
     }
 
     #[test]
-    fn tls_links_with_certificate_pin_are_refused() {
+    fn tls_links_with_certificate_pin_verify_by_fingerprint() {
         let pin = "87dd23dd1434af333a9f0783742f9c6f0adfd61c173b9407d12b816b116f2aa1";
+        let shoes_pin = pin
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| std::str::from_utf8(pair).unwrap())
+            .collect::<Vec<_>>()
+            .join(":");
         let user = Uuid::new_v4();
         let pinned = [
             (
-                "VLESS",
+                "VLESS-TLS",
                 "pcs",
                 format!("vless://{user}@203.0.113.10:443?security=tls&type=tcp&flow=xtls-rprx-vision&sni=203.0.113.10&pcs={pin}#vision"),
             ),
             (
-                "VLESS",
+                "VLESS-WS-TLS",
                 "PCS",
                 format!("vless://{user}@203.0.113.10:443?security=tls&type=ws&path=%2Fws&host=203.0.113.10&sni=203.0.113.10&PCS={pin}#ws"),
             ),
             (
-                "Trojan",
+                "Trojan-TLS",
                 "pcs",
                 format!("trojan://secret@203.0.113.10:443?security=tls&type=tcp&sni=203.0.113.10&pcs={pin}#trojan"),
             ),
@@ -2391,35 +2470,156 @@ mod tests {
                 format!("anytls://secret@203.0.113.10:443?sni=203.0.113.10&hpkp={pin}#anytls"),
             ),
         ];
-        for (protocol, field, link) in &pinned {
-            let expected = format!(
-                "{protocol} 链接带有证书固定（{}）",
-                field.to_ascii_lowercase()
+        let assert_pinned = |link: &str, protocol: &&str| {
+            let (node, notices) = parse_share_uri_with_notices(link).unwrap();
+            assert_eq!(node.protocol_name(), *protocol, "{link}");
+            let ShoesClientProtocol::Tls {
+                verify,
+                server_fingerprints,
+                ..
+            } = &node.client.protocol
+            else {
+                panic!("{link}: expected a TLS node");
+            };
+            // 只按指纹校验：shoes 的 verify: false 加 server_fingerprints。
+            assert!(!*verify, "{link}");
+            assert_eq!(server_fingerprints, &vec![shoes_pin.clone()], "{link}");
+            assert!(node.has_certificate_pin(), "{link}");
+            // v0.2.1 和 v0.3.8 会丢掉指纹：写进扩展字段，降级保护拦住。
+            assert!(node.unknown_to_v0_2_1(), "{link}");
+            assert!(
+                notices.iter().any(|notice| notice.contains("指纹校验")),
+                "{link}: {notices:?}"
             );
-            let error = parse_share_uri(link).unwrap_err().to_string();
-            assert!(error.contains(&expected), "{link}: {error}");
-            assert!(error.contains("--allow-insecure"), "{link}: {error}");
+            assert!(
+                !notices.iter().any(|notice| notice.contains("insecure=1")),
+                "{link}: {notices:?}"
+            );
+            let value = node.shoes_value().unwrap();
+            assert_eq!(value["protocol"]["type"], "tls", "{link}");
+            assert_eq!(value["protocol"]["verify"], false, "{link}");
+            assert_eq!(
+                value["protocol"]["server_fingerprints"],
+                serde_json::json!([shoes_pin.clone()]),
+                "{link}"
+            );
+            let reloaded: ChainNode =
+                serde_json::from_value(serde_json::to_value(&node).unwrap()).unwrap();
+            assert_eq!(reloaded, node, "{link}");
+        };
+        for (protocol, field, link) in &pinned {
+            assert_pinned(link.as_str(), protocol);
+
+            // 另写了不校验证书也只按指纹校验，不会悄悄丢掉证书固定。
+            for extra in ["&insecure=1", "&allowInsecure=1"] {
+                assert_pinned(link.replace('#', &format!("{extra}#")).as_str(), protocol);
+            }
+            // 冒号分隔、大写的指纹同样接受。
+            let colon = link.replace(pin, &shoes_pin.to_ascii_uppercase());
+            assert_pinned(colon.as_str(), protocol);
 
             // 旧链接（insecure=1，不带证书固定）照常导入，且不校验证书。
             let legacy = link.replace(&format!("{field}={pin}"), "insecure=1&allowInsecure=1");
             let (node, _) = parse_share_uri_with_notices(&legacy).unwrap();
-            assert!(matches!(
-                node.client.protocol,
-                ShoesClientProtocol::Tls { verify: false, .. }
-            ));
-
-            // 另写了不校验证书也拒绝，不能悄悄丢掉证书固定。
-            for extra in ["&insecure=1", "&allowInsecure=1"] {
-                let both = link.replace('#', &format!("{extra}#"));
-                let error = parse_share_uri(&both).unwrap_err().to_string();
-                assert!(error.contains(&expected), "{both}: {error}");
-            }
+            let ShoesClientProtocol::Tls {
+                verify: false,
+                server_fingerprints,
+                ..
+            } = &node.client.protocol
+            else {
+                panic!("{legacy}: expected an insecure TLS node");
+            };
+            assert!(server_fingerprints.is_empty(), "{legacy}");
+            assert!(!node.has_certificate_pin(), "{legacy}");
+            assert!(
+                node.shoes_value().unwrap()["protocol"]
+                    .get("server_fingerprints")
+                    .is_none(),
+                "{legacy}"
+            );
         }
 
-        // 空的 pcs 不算证书固定。
+        // 空的 pcs 不算证书固定：照常按签发机构校验证书。
         for (_, field, link) in &pinned[..3] {
             let empty = link.replace(&format!("{field}={pin}"), &format!("{field}="));
-            parse_share_uri(&empty).unwrap();
+            let node = parse_share_uri(&empty).unwrap();
+            assert!(matches!(
+                &node.client.protocol,
+                ShoesClientProtocol::Tls { verify: true, server_fingerprints, .. }
+                    if server_fingerprints.is_empty()
+            ));
+            assert!(!node.has_certificate_pin());
+            assert!(!node.unknown_to_v0_2_1());
+        }
+
+        // 多个指纹用逗号分隔，重复的只保留一个。
+        let other = "11".repeat(32);
+        let (_, _, vision) = &pinned[0];
+        let node = parse_share_uri(&vision.replace(pin, &format!("{pin},{other},{pin}"))).unwrap();
+        let ShoesClientProtocol::Tls {
+            server_fingerprints,
+            ..
+        } = &node.client.protocol
+        else {
+            panic!("expected a TLS node");
+        };
+        assert_eq!(server_fingerprints.len(), 2);
+        assert_eq!(server_fingerprints[0], shoes_pin);
+    }
+
+    #[test]
+    fn tls_links_with_an_unusable_certificate_pin_are_refused() {
+        let pin = "87dd23dd1434af333a9f0783742f9c6f0adfd61c173b9407d12b816b116f2aa1";
+        let user = Uuid::new_v4();
+        let links = [
+            (
+                "VLESS",
+                "pcs",
+                format!("vless://{user}@203.0.113.10:443?security=tls&sni=203.0.113.10&PIN#vless"),
+            ),
+            (
+                "Trojan",
+                "pcs",
+                "trojan://secret@203.0.113.10:443?security=tls&sni=203.0.113.10&PIN#trojan"
+                    .to_owned(),
+            ),
+            (
+                "AnyTLS",
+                "hpkp",
+                "anytls://secret@203.0.113.10:443?sni=203.0.113.10&PIN#anytls".to_owned(),
+            ),
+        ];
+        let bad_values = [
+            "zz".repeat(32),
+            pin[..62].to_owned(),
+            format!("{pin}00"),
+            format!("{pin},"),
+            format!("{pin},abcd"),
+            format!("sha256:{pin}"),
+        ];
+        for (protocol, field, template) in &links {
+            for value in &bad_values {
+                for extra in ["", "&insecure=1"] {
+                    let link = template.replace(
+                        "PIN",
+                        &format!(
+                            "{field}={}{extra}",
+                            utf8_percent_encode(value, NON_ALPHANUMERIC)
+                        ),
+                    );
+                    let error = format!("{:#}", parse_share_uri(&link).unwrap_err());
+                    assert!(
+                        error.contains(&format!("{protocol} 链接的证书固定（{field}）无效")),
+                        "{link}: {error}"
+                    );
+                    assert!(error.contains("不会改成不校验证书"), "{link}: {error}");
+                }
+            }
+            // 同一个参数写两次：不猜用哪一个。
+            let twice = template.replace("PIN", &format!("{field}={pin}&{field}={pin}"));
+            let error = format!("{:#}", parse_share_uri(&twice).unwrap_err());
+            assert!(error.contains("重复"), "{twice}: {error}");
+            assert!(error.contains(field), "{twice}: {error}");
         }
     }
 
@@ -3095,6 +3295,7 @@ mod tests {
             ShoesClientProtocol::Tls {
                 verify: false,
                 sni_hostname: "anytls.example.com".to_owned(),
+                server_fingerprints: Vec::new(),
                 vision: false,
                 protocol: Box::new(ShoesClientProtocol::Anytls {
                     password: "p@ss:word".to_owned(),
@@ -3396,6 +3597,7 @@ mod tests {
         ShoesClientProtocol::Tls {
             verify,
             sni_hostname: sni.to_owned(),
+            server_fingerprints: Vec::new(),
             vision: false,
             protocol: Box::new(ShoesClientProtocol::Websocket {
                 matching_path: Some(path.to_owned()),

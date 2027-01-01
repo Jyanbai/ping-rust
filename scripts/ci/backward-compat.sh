@@ -316,7 +316,8 @@ diff -u "$WORK/hash-socks5-auth-edited-before" "$WORK/hash-socks5-auth-edited-af
 echo 'v0.2.1: edited authenticated SOCKS5 URL matches loopback listener: PASS'
 
 # #215: v0.2.1 rejects unknown chain client protocols such as Hysteria2, TUIC,
-# AnyTLS and WireGuard, so such a chain node moves the whole chain state to
+# AnyTLS and WireGuard, and its TLS client would drop a certificate pin
+# (server_fingerprints) and stop verifying, so such a chain node moves the whole chain state to
 # chain_proxy_extended and leaves the default (disabled, empty) chain_proxy that
 # v0.2.1 can still read. Earlier steps added legacy profiles, so compare v0.2.1
 # with itself just before and after the new nodes instead of with the first capture.
@@ -327,7 +328,8 @@ cp /etc/shoes/ping-rust-state.json "$WORK/before-hy2-state.json"
 hy2_uri='hysteria2://compat-password@192.0.2.20:8443?sni=hy2.example.com&alpn=h3#compat-hy2'
 tuic_uri='tuic://01234567-89ab-4def-8123-456789abcdef:compat-password@192.0.2.21:8443?sni=tuic.example.com&alpn=h3#compat-tuic'
 anytls_uri='anytls://compat-password@192.0.2.22:443?sni=anytls.example.com#compat-anytls'
-for uri in "$hy2_uri" "$tuic_uri" "$anytls_uri"; do
+vless_pin_uri='vless://89abcdef-0123-4567-89ab-cdef01234567@192.0.2.24:443?security=tls&type=tcp&sni=vless.example.com&pcs=abababababababababababababababababababababababababababababababab#compat-vless-pin'
+for uri in "$hy2_uri" "$tuic_uri" "$anytls_uri" "$vless_pin_uri"; do
   LC_ALL=C.UTF-8 expect "$EXPECT_SCRIPT" "$NEW" add "$uri"
 done
 # WireGuard comes from a wg-quick .conf path typed into the same “添加节点” input. The keys are fixed
@@ -362,7 +364,7 @@ assert after["chain_proxy"] == {
     "rules": [], "default_route": "Direct",
 }, after["chain_proxy"]
 extended = after["chain_proxy_extended"]
-names = ("compat-hy2", "compat-tuic", "compat-anytls", "compat-wg")
+names = ("compat-hy2", "compat-tuic", "compat-anytls", "compat-vless-pin", "compat-wg")
 added = {node["name"]: node for node in extended["nodes"] if node["name"] in names}
 assert set(added) == set(names), sorted(added)
 hy2 = added["compat-hy2"]["client"]
@@ -377,6 +379,11 @@ assert anytls["protocol"]["type"] == "tls"
 assert anytls["protocol"]["sni_hostname"] == "anytls.example.com"
 assert anytls["protocol"]["protocol"]["type"] == "anytls"
 assert "quic_settings" not in anytls
+vless_pin = added["compat-vless-pin"]["client"]
+assert vless_pin["protocol"]["type"] == "tls"
+assert vless_pin["protocol"]["verify"] is False
+assert vless_pin["protocol"]["server_fingerprints"] == [":".join(["ab"] * 32)]
+assert vless_pin["protocol"]["protocol"]["type"] == "vless"
 wg = added["compat-wg"]["client"]
 assert wg["address"] == "192.0.2.23:51820"
 assert wg["protocol"]["type"] == "wireguard"
@@ -392,4 +399,4 @@ grep -x 'exit=0' "$WORK/old-with-hy2/info"
 diff -r "$WORK/old-before-hy2" "$WORK/old-with-hy2"
 find /etc/shoes -type f -exec sha256sum {} + | sort -k2 >"$WORK/hash-hy2-after"
 diff -u "$WORK/hash-hy2-before" "$WORK/hash-hy2-after"
-echo 'v0.2.1: legacy info/exports unchanged with Hysteria2, TUIC, AnyTLS and WireGuard chain nodes: PASS'
+echo 'v0.2.1: legacy info/exports unchanged with Hysteria2, TUIC, AnyTLS, certificate-pinned VLESS and WireGuard chain nodes: PASS'

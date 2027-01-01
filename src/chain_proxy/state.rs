@@ -799,6 +799,28 @@ mod tests {
     }
 
     #[test]
+    fn tls_nodes_with_a_certificate_pin_need_the_extended_layout() {
+        let pin = "ab".repeat(32);
+        let user = Uuid::new_v4();
+        for uri in [
+            format!("vless://{user}@203.0.113.10:443?security=tls&sni=edge.example.com&pcs={pin}#vless"),
+            format!("trojan://secret@203.0.113.10:443?security=tls&type=ws&path=%2Fws&sni=edge.example.com&pcs={pin}#trojan"),
+        ] {
+            let mut state = ChainProxyState::default();
+            // 同样的链接不带证书固定：v0.2.1 认识，不需要扩展字段。
+            let plain = uri.replace(&format!("&pcs={pin}"), "").replace('#', "#plain-");
+            state
+                .apply(ChainProxyChange::Add(parse_share_uri(&plain).unwrap()))
+                .unwrap();
+            assert!(!state.needs_extended_layout(), "{plain}");
+            state
+                .apply(ChainProxyChange::Add(parse_share_uri(&uri).unwrap()))
+                .unwrap();
+            assert!(state.needs_extended_layout(), "{uri}");
+        }
+    }
+
+    #[test]
     fn wireguard_nodes_are_first_hop_only_and_need_the_extended_layout() {
         use base64::{engine::general_purpose::STANDARD, Engine};
         use x25519_dalek::{PublicKey, StaticSecret};
