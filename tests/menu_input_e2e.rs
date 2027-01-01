@@ -256,7 +256,7 @@ fn check_main_screens(directory: &Path, original: &BTreeMap<std::path::PathBuf, 
         String::from_utf8_lossy(&output.stdout).into_owned()
     };
     let full = run("主界面（有节点）");
-    assert!(full.contains("14) 完全卸载"), "{full}");
+    assert!(full.contains("12) 完全卸载"), "{full}");
     assert!(!full.contains("4) 用户管理"), "{full}");
     let backup = directory.with_file_name("shoes.main-screens-backup");
     assert!(!backup.exists(), "{} 已存在", backup.display());
@@ -264,8 +264,8 @@ fn check_main_screens(directory: &Path, original: &BTreeMap<std::path::PathBuf, 
     {
         let _restore = MoveBack(directory, backup);
         let short = run("主界面（无节点）");
-        assert!(short.contains("13) 完全卸载"), "{short}");
-        assert!(short.contains("10) 工具"), "{short}");
+        assert!(short.contains("12) 完全卸载"), "{short}");
+        assert!(short.contains("7) 管理协议服务"), "{short}");
         assert!(!short.contains("5) 查看协议配置"), "{short}");
     }
     assert!(snapshot(directory) == *original, "主界面截屏改动了配置");

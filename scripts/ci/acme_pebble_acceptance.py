@@ -367,7 +367,7 @@ def finish_menu(child, stage):
 
 # 主菜单照 vless-all-in-one：标题“服务端管理”，提示符“  请选择: ”不带范围。
 MAIN_MENU = r"服务端管理[\s\S]*?  请选择: "
-PROTOCOL_MENU = r"请选择 \[0-16\]"
+PROTOCOL_MENU = r"请选择 \[0-16(?:/a)?\]"
 DNS_CONFIRM = "仍要继续申请证书吗"
 TOS_CONFIRM = "是否同意这份用户协议"
 ADDRESS_PROMPT = "请输入 VPS 公网域名或 IP"
@@ -377,9 +377,10 @@ def menu_choose_automatic(child, number, port, domain, advanced=False):
     """从主菜单进入添加，选到自动申请证书并填好域名。"""
     step(child, MAIN_MENU, "main menu")
     if advanced:
-        child.sendline("10")
-        step(child, r"请选择 \[0-7\]", "tools menu")
+        # 高级安装在 1) 安装新协议 列表末尾的 a。
         child.sendline("1")
+        step(child, r"请选择 \[0-16/a\]", "install menu")
+        child.sendline("a")
     else:
         child.sendline("1")
     step(child, PROTOCOL_MENU, "protocol menu")

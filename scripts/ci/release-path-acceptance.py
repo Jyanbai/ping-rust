@@ -88,12 +88,13 @@ def menu_add_sudoku(flow, protocol, port):
     try:
         child.expect(MAIN_MENU)
         if flow == "advanced":
-            child.sendline("10")
-            child.expect(r"请选择 \[0-7\]")
+            # 高级安装在 1) 安装新协议 列表末尾的 a。
             child.sendline("1")
+            child.expect(r"请选择 \[0-16/a\]")
+            child.sendline("a")
         else:
             child.sendline("1")
-        child.expect(r"请选择 \[0-16\]")
+        child.expect(r"请选择 \[0-16(?:/a)?\]")
         child.sendline("16" if protocol == "vless-sudoku" else "5")
         if flow == "advanced":
             child.expect("配置名称")
@@ -181,7 +182,7 @@ def menu_add_socks(port):
     try:
         child.expect(MAIN_MENU)
         child.sendline("1")
-        child.expect(r"请选择 \[0-16\]")
+        child.expect(r"请选择 \[0-16(?:/a)?\]")
         child.sendline("15")
         child.expect("请输入端口")
         child.sendline(str(port))

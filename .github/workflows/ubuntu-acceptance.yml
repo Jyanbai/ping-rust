@@ -287,6 +287,10 @@ jobs:
           spawn $env(PRS_COMMAND)
           expect -re {服务端管理.*?  请选择: }
           send "5\r"
+          # 照原版：只有一个配置也先显示列表页，选 1 看详情。
+          expect -re {已安装协议配置}
+          expect -re {请选择 \[0-1/a/b\]}
+          send "1\r"
           expect {
             -re {请选择配置} {
               puts stderr "single profile unexpectedly showed a selection menu"
@@ -368,10 +372,10 @@ jobs:
           set timeout 240
           spawn $env(PRS_COMMAND)
           expect -re {服务端管理.*?  请选择: }
-          send "10\r"
-          # 工具现在是主菜单 10，第 1 项是高级添加配置。
-          expect -re {工具:}
           send "1\r"
+          # 高级安装在 1) 安装新协议 列表末尾的 a。
+          expect -re {请选择 \[0-16/a\]}
+          send "a\r"
           expect -re {选择协议}
           send "7\r"
           expect -re {配置名称}
@@ -409,8 +413,8 @@ jobs:
           send "\r"
           expect -re {服务端管理.*?  请选择: }
           send "5\r"
-          expect -re {请选择配置}
-          expect -re {ANYTLS-25447\.yaml}
+          expect -re {已安装协议配置}
+          expect -re {端口: [^\r\n]*25447}
           send "2\r"
           expect -re {协议 \(protocol\)[^\r\n]*= anytls}
           expect -re {未生成标准分享链接}
@@ -763,7 +767,7 @@ jobs:
           spawn $env(PRS_COMMAND)
           wait_for {服务端管理.*?  请选择: } main-menu
           send "1\r"
-          wait_for {请选择 \[0-16\]} protocol-menu
+          wait_for {请选择 \[0-16(?:/a)?\]} protocol-menu
           send "$env(PROTOCOL_NUMBER)\r"
           if {$env(PROTOCOL_NUMBER) == "3"} {
             wait_for {Shadowsocks 模式} shadowsocks-mode-menu
@@ -829,8 +833,8 @@ jobs:
           spawn $env(PRS_COMMAND)
           wait_for {服务端管理.*?  请选择: } view-main-menu
           send "5\r"
-          wait_for {请选择配置} view-profile-menu
-          wait_for {0\) 返回} view-profile-back
+          wait_for {已安装协议配置} view-profile-menu
+          wait_for {返回} view-profile-back
           wait_for {请选择} view-profile-prompt
           log_file -a -noappend $env(VIEW_LOG)
           send "$env(PROFILE_NUMBER)\r"
@@ -891,7 +895,7 @@ jobs:
           spawn $env(PRS_COMMAND)
           expect -re {服务端管理.*?  请选择: }
           send "1\r"
-          expect -re {请选择 \[0-16\]}
+          expect -re {请选择 \[0-16(?:/a)?\]}
           send "3\r"
           expect {Shadowsocks 模式}
           send "2\r"
@@ -950,7 +954,7 @@ jobs:
           spawn $env(PRS_COMMAND)
           expect -re {服务端管理.*?  请选择: }
           send "1\r"
-          expect -re {请选择 \[0-16\]}
+          expect -re {请选择 \[0-16(?:/a)?\]}
           send "6\r"
           expect {输入端口}
           send "25464\r"
@@ -995,8 +999,8 @@ jobs:
           spawn $env(PRS_COMMAND)
           wait_for {服务端管理.*?  请选择: } naive-view-main-menu
           send "5\r"
-          wait_for {请选择配置} naive-view-profile-menu
-          wait_for {0\) 返回} naive-view-profile-back
+          wait_for {已安装协议配置} naive-view-profile-menu
+          wait_for {返回} naive-view-profile-back
           wait_for {请选择} naive-view-profile-prompt
           log_file -a -noappend $env(VIEW_LOG)
           send "$env(PROFILE_NUMBER)\r"
@@ -1241,8 +1245,8 @@ jobs:
           spawn $env(PRS_COMMAND)
           wait_for {服务端管理.*?  请选择: } main-menu
           send "5\r"
-          wait_for {请选择配置} view-profile-menu
-          wait_for {VLESS-REALITY-25450\.yaml} view-profile-file
+          wait_for {已安装协议配置} view-profile-menu
+          wait_for {端口: [^\r\n]*25450} view-profile-file
           wait_for {请选择} view-profile-prompt
           send "$env(PROFILE_NUMBER)\r"
           wait_for {协议 \(protocol\)[^\r\n]*= vless} view-info

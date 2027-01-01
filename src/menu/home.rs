@@ -1,7 +1,9 @@
 //! 主界面：照 vless-all-in-one 原版 `main_menu` 和 `show_status` 的画法与编号。
-//! 原版 6 订阅服务、9 CF Tunnel、10 端口转发 ping-rust 没有，这三个位置放
-//! 6 更改协议配置、9 导出客户端配置、10 工具；4 用户管理留给用户管理 PR。
-//! 没有节点时照原版换短菜单，并保留工具（恢复备份）和完全卸载。
+//! 原版 6 订阅服务 ping-rust 没有，这个位置放 6 更改协议配置；原版 9 CF Tunnel、
+//! 10 端口转发也没有，删掉后后面的编号依次前移。4 用户管理留给用户管理 PR。
+//! 导出客户端配置在 5 查看协议配置里（b），高级安装在 1 安装新协议里（a），
+//! 备份 / 恢复配置在 7 管理协议服务里。没有节点时照原版换短菜单，
+//! 并保留 7 管理协议服务（恢复备份）和完全卸载。
 
 use anyhow::Result;
 use colored::Colorize;
@@ -19,8 +21,6 @@ pub(super) enum Action {
     Change,
     Services,
     Routing,
-    Export,
-    Tools,
     Bbr,
     Logs,
     SelfUpdate,
@@ -47,26 +47,25 @@ pub(super) const FULL_MENU: &[Entry] = &[
     Item(6, "更改协议配置", Change),
     Item(7, "管理协议服务", Services),
     Item(8, "分流管理", Routing),
-    Item(9, "导出客户端配置", Export),
-    Item(10, "工具", Tools),
     Group,
-    Item(11, "BBR 网络优化", Bbr),
-    Item(12, "查看运行日志", Logs),
+    Item(9, "BBR 网络优化", Bbr),
+    Item(10, "查看运行日志", Logs),
     Group,
-    Item(13, "检查脚本更新", SelfUpdate),
-    Item(14, "完全卸载", Uninstall),
+    Item(11, "检查脚本更新", SelfUpdate),
+    Item(12, "完全卸载", Uninstall),
     Item(0, "退出", Exit),
 ];
 
-/// 没有节点时的短菜单（原版 35516–35524 行），另补完全卸载。
+/// 没有节点时的短菜单（原版 35516–35524 行），编号与完整菜单一致，
+/// 另留 7 管理协议服务（恢复备份）和完全卸载。
 pub(super) const SHORT_MENU: &[Entry] = &[
     Item(1, "安装协议", Install),
     Group,
-    Item(10, "工具", Tools),
-    Item(11, "BBR 网络优化", Bbr),
+    Item(7, "管理协议服务", Services),
+    Item(9, "BBR 网络优化", Bbr),
     Group,
-    Item(12, "检查脚本更新", SelfUpdate),
-    Item(13, "完全卸载", Uninstall),
+    Item(11, "检查脚本更新", SelfUpdate),
+    Item(12, "完全卸载", Uninstall),
     Item(0, "退出", Exit),
 ];
 
@@ -310,43 +309,41 @@ mod tests {
                 (6, "更改协议配置"),
                 (7, "管理协议服务"),
                 (8, "分流管理"),
-                (9, "导出客户端配置"),
-                (10, "工具"),
-                (11, "BBR 网络优化"),
-                (12, "查看运行日志"),
-                (13, "检查脚本更新"),
-                (14, "完全卸载"),
+                (9, "BBR 网络优化"),
+                (10, "查看运行日志"),
+                (11, "检查脚本更新"),
+                (12, "完全卸载"),
                 (0, "退出"),
             ]
         );
         assert_eq!(parse(FULL_MENU, "4"), None, "4 号留给用户管理");
-        assert_eq!(parse(FULL_MENU, "14"), Some(Uninstall));
+        assert_eq!(parse(FULL_MENU, "12"), Some(Uninstall));
         assert_eq!(parse(FULL_MENU, "0"), Some(Exit));
-        for invalid in ["", "15", "-1", "a"] {
+        for invalid in ["", "13", "14", "-1", "a"] {
             assert_eq!(parse(FULL_MENU, invalid), None);
         }
     }
 
     #[test]
-    fn short_menu_keeps_tools_and_uninstall() {
+    fn short_menu_keeps_restore_and_uninstall_with_the_same_numbers() {
         assert_eq!(
             keys(SHORT_MENU),
             [
                 (1, "安装协议"),
-                (10, "工具"),
-                (11, "BBR 网络优化"),
-                (12, "检查脚本更新"),
-                (13, "完全卸载"),
+                (7, "管理协议服务"),
+                (9, "BBR 网络优化"),
+                (11, "检查脚本更新"),
+                (12, "完全卸载"),
                 (0, "退出"),
             ]
         );
-        assert_eq!(parse(SHORT_MENU, "12"), Some(SelfUpdate));
-        assert_eq!(parse(SHORT_MENU, "13"), Some(Uninstall));
+        assert_eq!(parse(SHORT_MENU, "7"), Some(Services));
+        assert_eq!(parse(SHORT_MENU, "12"), Some(Uninstall));
         assert_eq!(parse(SHORT_MENU, "5"), None);
-        for action in [Install, Tools, Bbr, SelfUpdate, Uninstall, Exit] {
-            assert!(SHORT_MENU
-                .iter()
-                .any(|entry| matches!(entry, Item(_, _, found) if *found == action)));
+        for entry in SHORT_MENU {
+            if let Item(key, _, action) = entry {
+                assert_eq!(parse(FULL_MENU, &key.to_string()), Some(*action));
+            }
         }
     }
 
@@ -358,7 +355,7 @@ mod tests {
             assert_eq!(unique.len(), keys.len());
         }
         assert_eq!(full_menu_label(Change), "6) 更改协议配置");
-        assert_eq!(full_menu_label(Tools), "10) 工具");
+        assert_eq!(full_menu_label(Services), "7) 管理协议服务");
     }
 
     #[test]

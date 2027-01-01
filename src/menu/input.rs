@@ -380,17 +380,6 @@ where
     )
 }
 
-pub(crate) fn port(prompt: impl AsRef<str>, default: Option<u16>) -> Result<u16> {
-    let default = default.map(|v| v.to_string());
-    validated_text(prompt, default.as_deref(), false, |v| {
-        v.trim()
-            .parse::<u16>()
-            .ok()
-            .filter(|port| *port > 0)
-            .context("请输入 1 到 65535 的端口")
-    })
-}
-
 /// 注入的 reader 在终端环境由 SecureReader 提供不回显的整行输入。
 pub(crate) fn read_password(
     reader: &mut impl BufRead,

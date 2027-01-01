@@ -31,22 +31,24 @@ proc main_empty_stays {} {
         timeout { exit 1 }
     }
 }
-proc tools_menu {} {
-    expect_or_fail {工具:} "tools menu"
-    expect_or_fail {请选择 \[0-7\]: } "tools prompt"
+# 5) 查看协议配置的列表页：序号看详情，a 全部分享链接，b 导出客户端配置。
+proc view_list {} {
+    expect_or_fail {已安装协议配置} "view list"
+    expect_or_fail {请选择 \[0-[0-9]+/a/b\]: } "view list prompt"
 }
+proc view_first {} { view_list; send_choice 1 }
 # 固定完整列表，同时匹配精确名称、连续编号与末尾返回；两条入口共用同一断言。
 proc protocol_menu {} {
-    expect_or_fail {1\) VLESS-REALITY\r?\n2\) Hysteria2\r?\n3\) Shadowsocks\r?\n4\) VLESS-XHTTP-REALITY\r?\n5\) VLESS-ENC\r?\n6\) NaiveProxy\r?\n7\) AnyTLS\r?\n8\) TUIC\r?\n9\) VLESS-TLS-Vision\r?\n10\) Trojan-TLS\r?\n11\) VLESS-WS-TLS\r?\n12\) Trojan-REALITY\r?\n13\) Snell v3\r?\n14\) VMess-WS-TLS\r?\n15\) SOCKS5\r?\n16\) VLESS-Sudoku\r?\n0\) 返回\r?\n} "complete protocol order and exact names"
-    expect_or_fail {请选择 \[0-16\]: } "protocol prompt"
+    expect_or_fail {1\) VLESS-REALITY\r?\n2\) Hysteria2\r?\n3\) Shadowsocks\r?\n4\) VLESS-XHTTP-REALITY\r?\n5\) VLESS-ENC\r?\n6\) NaiveProxy\r?\n7\) AnyTLS\r?\n8\) TUIC\r?\n9\) VLESS-TLS-Vision\r?\n10\) Trojan-TLS\r?\n11\) VLESS-WS-TLS\r?\n12\) Trojan-REALITY\r?\n13\) Snell v3\r?\n14\) VMess-WS-TLS\r?\n15\) SOCKS5\r?\n16\) VLESS-Sudoku\r?\n(?:a\) 高级安装 \(自定义参数\)\r?\n)?0\) 返回\r?\n} "complete protocol order and exact names"
+    expect_or_fail {请选择 \[0-16(?:/a)?\]: } "protocol prompt"
 }
 proc enter_protocol_menu {advanced} {
+    # 高级安装在 1) 安装新协议 的列表末尾：a) 高级安装 (自定义参数)。
+    send_choice 1
     if {$advanced} {
-        send_choice 10
-        tools_menu
-        send_choice 1
-    } else {
-        send_choice 1
+        expect_or_fail {a\) 高级安装 \(自定义参数\)} "advanced install entry"
+        expect_or_fail {请选择 \[0-16/a\]: } "install list prompt"
+        send_choice a
     }
     protocol_menu
 }
@@ -115,7 +117,7 @@ proc result_page {} {
     main_menu
 }
 proc back_to_main {advanced} {
-    if {$advanced} { tools_menu; send_choice 0 }
+    if {$advanced} { protocol_menu; send_choice 0 }
     main_menu
 }
 if {$port eq "--qr-width"} {
@@ -141,7 +143,7 @@ if {$port eq "--qr-width"} {
         match_max 65536
         main_menu
         send_choice 5
-        choose_profile
+        view_first
         expect {
             -re {按回车继续\.\.\.} { set details $expect_out(buffer) }
             eof { puts stderr "menu ended during QR result"; exit 1 }
@@ -241,7 +243,7 @@ expect_or_fail {核心: shoes [^\r\n]+} "core line"
 expect_or_fail {状态: [^\r\n]*(运行中|已停止)} "service status"
 expect_or_fail "协议: \[^\r\n\]*已安装 \\($profile_count个\\)" "node count"
 expect_or_fail "• \[^\r\n\]*VLESS-Reality-Vision \[^\r\n\]*- 端口: $port" "node protocol and port"
-expect_or_fail {14\) [^\r\n]*完全卸载} "full main menu"
+expect_or_fail {12\) [^\r\n]*完全卸载} "full main menu"
 main_menu
 main_empty_stays
 send_choice abc
@@ -250,9 +252,9 @@ send_choice 4
 expect_or_fail {✗ 无效选择\r?\n  请选择: } "slot 4 is reserved for user management"
 foreach advanced {0 1} {
     enter_protocol_menu $advanced
-    empty_stays 16
+    empty_stays {16(?:/a)?}
     send_choice 17
-    expect_or_fail {✗ 无效选择\r?\n请选择 \[0-16\]: } "exact invalid protocol number"
+    expect_or_fail {✗ 无效选择\r?\n请选择 \[0-16(?:/a)?\]: } "exact invalid protocol number"
     send_choice 0
     back_to_main $advanced
 }
@@ -267,7 +269,7 @@ foreach slug $slugs {
     send_choice 0
     protocol_menu
     send_choice 0
-    tools_menu
+    protocol_menu
     send_choice 0
     main_menu
 }
@@ -487,7 +489,7 @@ result_page
 # Successful view/help return via one result page and keep the process alive.
 log_user 0
 send_choice 5
-choose_profile
+view_first
 expect_or_fail {地址 \(address\)[^\r\n]*= } "view address"
 expect_or_fail [format {端口 \(port\)[^\r\n]*= %s} $port] "view port"
 expect_or_fail {用户ID \(id\)[^\r\n]*= } "view UUID"
@@ -496,17 +498,18 @@ expect_or_fail {用户ID \(id\)[^\r\n]*= } "view UUID"
 expect_or_fail {------------- END -------------} "complete view details"
 result_page
 log_user 1
-send_choice 10
-tools_menu
-send_choice 7
-expect_or_fail {高级帮助：ping-rust --help} "help moved into tools"
+send_choice 5
+view_list
+send_choice a
+expect_or_fail {所有协议分享链接} "all share links"
 result_page
-send_choice 10
-tools_menu
-send_choice 2
-expect_or_fail {输入 SNI 域名，空格分隔[^\r\n]*: } "SNI input"
-send_choice 0
-tools_menu
+# 导出客户端配置在 5) 查看协议配置 的 b 项；输入 0 直接回到主菜单。
+send_choice 5
+view_list
+send_choice b
+choose_profile
+expect_or_fail {客户端格式:} "export formats"
+expect_or_fail {请选择 \[0-3\]: } "export format prompt"
 send_choice 0
 main_menu
 send_choice 2
@@ -528,12 +531,13 @@ main_menu
 send -- "\004"
 successful_exit
 # A single terminal EOF on a result page must exit without redrawing the menu.
-foreach choice {5 10} {
+foreach choice {1 a} {
     log_user 0
     spawn $binary
     main_menu
+    send_choice 5
+    view_list
     send_choice $choice
-    if {$choice == 5} { choose_profile } else { tools_menu; send_choice 7 }
     expect_or_fail {按回车继续\.\.\.} "result page EOF"
     send -- "\004"
     successful_exit

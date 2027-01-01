@@ -54,11 +54,12 @@ wait_for {服务端管理.*?  请选择: } main-menu
 if {$flow == "quick"} {
     send "1\r"
 } else {
-    send "10\r"
-    wait_for {请选择 \[0-7\]} tools-menu
+    # 高级安装在 1) 安装新协议 列表末尾的 a。
     send "1\r"
+    wait_for {请选择 \[0-16/a\]} install-menu
+    send "a\r"
 }
-wait_for {请选择 \[0-16\]} protocol-menu
+wait_for {请选择 \[0-16(?:/a)?\]} protocol-menu
 send "7\r"
 expect {
     -re {配置名称} { send "menu-anytls-$flow-$mode\r"; exp_continue }
@@ -132,18 +133,13 @@ set profile_count [exec python3 -c {import json; from pathlib import Path; print
 set view_log [exec mktemp]
 spawn $binary
 wait_for {服务端管理.*?  请选择: } view-main-menu
-if {$profile_count == 1} {
-    # 只有一个配置时菜单直接展示结果页，不出现选择列表。
-    log_file -a -noappend $view_log
-    send "5\r"
-} else {
-    send "5\r"
-    wait_for {请选择配置} view-profile-menu
-    wait_for {0\) 返回} view-profile-back
-    wait_for {请选择} view-profile-prompt
-    log_file -a -noappend $view_log
-    send "$profile_number\r"
-}
+# 照原版：即使只有一个配置也先显示列表页（序号 / a / b）。
+send "5\r"
+wait_for {已安装协议配置} view-profile-menu
+wait_for {返回} view-profile-back
+wait_for {请选择 \[0-[0-9]+/a/b\]} view-profile-prompt
+log_file -a -noappend $view_log
+send "$profile_number\r"
 wait_for {按回车继续} view-result-page
 log_file
 send "\r"
