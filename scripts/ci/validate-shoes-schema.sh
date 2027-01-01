@@ -105,6 +105,11 @@ cat \
   "$out/socks5.yaml" \
   "$out/naiveproxy-external.yaml" >"$out/all-twelve.yaml"
 shoes --dry-run "$out/all-twelve.yaml"
+# shoes v0.4.0 删除了这些键（改名或移除）。生成的配置一个都不能写，v0.3.x 和 v0.4.0 才能读同一份文件。
+if grep -nE '^[[:space:]-]*(global_limits|client_proxy|client_proxies|shadowtls_password|aead|force_aead|sni_targets|default_target|server_fingerprint|alpn_protocol):' "$out"/*.yaml; then
+  echo '生成的配置含 shoes v0.4.0 已删除的键' >&2
+  exit 1
+fi
 grep -F "alpn_protocols:" "$out/naiveproxy-self-signed.yaml"
 grep -F "type: naiveproxy" "$out/naiveproxy-self-signed.yaml"
 grep -F "padding: false" "$out/naiveproxy-no-padding.yaml"

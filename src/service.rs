@@ -1055,6 +1055,34 @@ mod tests {
     }
 
     #[test]
+    fn hot_reload_remains_available_for_v038_source_pin_after_pin_upgrade() {
+        assert_ne!(
+            installer::verified_pin(),
+            "7680938b96a245a21d9e481ad009205b956e4436"
+        );
+        let previous_pin = installer::ShoesProvenance {
+            source: "verified-pin".into(),
+            version: Some("0.3.8".into()),
+            revision: Some("7680938b96a245a21d9e481ad009205b956e4436".into()),
+            binary_sha256: Some("a".repeat(64)),
+            ..Default::default()
+        };
+        assert_eq!(
+            hot_reload_unavailable_reason(true, true, &previous_pin, ""),
+            None
+        );
+
+        let unknown = installer::ShoesProvenance {
+            revision: Some("0".repeat(40)),
+            ..previous_pin.clone()
+        };
+        assert_eq!(
+            hot_reload_unavailable_reason(true, true, &unknown, ""),
+            Some(HotReloadReason::ShoesSourceUnsupported(unknown))
+        );
+    }
+
+    #[test]
     fn hot_reload_reason_service_not_running() {
         assert_eq!(
             hot_reload_unavailable_reason(false, true, &pin_provenance(), ""),
