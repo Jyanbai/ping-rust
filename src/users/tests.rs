@@ -407,7 +407,7 @@ fn traffic_rules_count_each_direction_once_and_quota_drops_before_counting() {
     assert!(script.contains("add counter inet ping_rust_traffic x_aaaa\n"));
     assert!(!script.contains("x_bbbb"), "不限流量的用户没有用尽计数器");
     assert!(script.contains(
-        "add quota inet ping_rust_traffic q_aaaa { over 1073741824 bytes used 123 bytes }\n"
+        "add quota inet ping_rust_traffic q_aaaa over 1073741824 bytes used 123 bytes\n"
     ));
     assert!(!script.contains("q_bbbb"));
     for transport in ["tcp", "udp"] {
@@ -434,6 +434,16 @@ fn traffic_rules_count_each_direction_once_and_quota_drops_before_counting() {
         );
     }
     assert!(script.contains("priority -5"));
+}
+
+#[test]
+fn lowering_a_quota_below_the_used_bytes_keeps_it_exhausted() {
+    // 内核拒绝已用大于上限的配额对象：已用按上限写入，照样立即丢包。
+    let entries = [traffic_entry("aaaa", 20001, Some((GIB, 3 * GIB)))];
+    let script = nft::render_traffic(&entries, &TableObjects::default());
+    assert!(script.contains(
+        "add quota inet ping_rust_traffic q_aaaa over 1073741824 bytes used 1073741824 bytes\n"
+    ));
 }
 
 #[test]

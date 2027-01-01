@@ -469,8 +469,11 @@ pub(crate) fn render_traffic(entries: &[TrafficEntry], existing: &TableObjects) 
     }
     for entry in entries {
         if let Some((limit, used)) = entry.quota {
+            // 内核拒绝已用大于上限的配额；已用到上限时配额照样立即丢包。
+            // 不带大括号的写法 nftables 0.9.x 和 1.x 都接受。
+            let used = used.min(limit);
             script.push_str(&format!(
-                "add quota inet {TRAFFIC_TABLE} {} {{ over {limit} bytes used {used} bytes }}\n",
+                "add quota inet {TRAFFIC_TABLE} {} over {limit} bytes used {used} bytes\n",
                 quota_name(&entry.key)
             ));
         }
