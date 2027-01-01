@@ -851,6 +851,7 @@ fn parse_vless(input: &str) -> Result<ChainNode> {
             if vision && transport != "tcp" {
                 bail!("VLESS Vision 只能搭配 TCP 传输");
             }
+            refuse_certificate_pin(&query, "VLESS")?;
             ShoesClientProtocol::Tls {
                 verify: !query_flag_map(&query, &["insecure", "allowinsecure"]),
                 sni_hostname: required_sni(&url, &query)?,
@@ -904,6 +905,7 @@ fn parse_trojan(input: &str) -> Result<ChainNode> {
     {
         bail!("当前版本尚未验证 Trojan-Reality 分享链接导入");
     }
+    refuse_certificate_pin(&query, "Trojan")?;
     let transport = query.get("type").map(String::as_str).unwrap_or("tcp");
     let protocol = wrap_transport(ShoesClientProtocol::Trojan { password }, transport, &query)?;
     let protocol = ShoesClientProtocol::Tls {
@@ -913,6 +915,22 @@ fn parse_trojan(input: &str) -> Result<ChainNode> {
         protocol: Box::new(protocol),
     };
     build_node(&url, protocol)
+}
+
+/// 链式出口还不能按 `pcs` 校验证书。忽略它会让导入显示成功，
+/// 之后每条经过这个出口的连接都因证书不受信而失败，所以直接拒绝。
+/// 链接同时要求不校验证书（insecure=1）时，按旧行为导入，不受影响。
+fn refuse_certificate_pin(query: &BTreeMap<String, String>, protocol: &str) -> Result<()> {
+    let pinned = query
+        .get("pcs")
+        .is_some_and(|value| !value.trim().is_empty());
+    if pinned && !query_flag_map(query, &["insecure", "allowinsecure"]) {
+        bail!(
+            "{protocol} 链接带有证书固定（pcs），链式代理暂不支持按证书指纹校验；\
+             请暂时在服务端用 prs url <节点> --allow-insecure 导出旧链接（不校验证书）再导入"
+        );
+    }
+    Ok(())
 }
 
 fn wrap_transport(
@@ -1770,6 +1788,55 @@ mod tests {
         .unwrap();
         assert_eq!(trojan.protocol_name(), "Trojan-WS-TLS");
         assert!(!trojan.supports_udp_over_tcp());
+    }
+
+    #[test]
+    fn vless_and_trojan_tls_links_with_certificate_pin_are_refused() {
+        let pin = "87dd23dd1434af333a9f0783742f9c6f0adfd61c173b9407d12b816b116f2aa1";
+        let user = Uuid::new_v4();
+        let pinned = [
+            (
+                "VLESS",
+                format!("vless://{user}@203.0.113.10:443?security=tls&type=tcp&flow=xtls-rprx-vision&sni=203.0.113.10&pcs={pin}#vision"),
+            ),
+            (
+                "VLESS",
+                format!("vless://{user}@203.0.113.10:443?security=tls&type=ws&path=%2Fws&host=203.0.113.10&sni=203.0.113.10&PCS={pin}#ws"),
+            ),
+            (
+                "Trojan",
+                format!("trojan://secret@203.0.113.10:443?security=tls&type=tcp&sni=203.0.113.10&pcs={pin}#trojan"),
+            ),
+        ];
+        for (protocol, link) in &pinned {
+            let error = parse_share_uri(link).unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("{protocol} 链接带有证书固定（pcs）")),
+                "{link}: {error}"
+            );
+            assert!(error.contains("--allow-insecure"), "{link}: {error}");
+
+            // 旧链接（insecure=1，不带 pcs）照常导入，且不校验证书。
+            let legacy = link
+                .replace(&format!("pcs={pin}"), "insecure=1&allowInsecure=1")
+                .replace(&format!("PCS={pin}"), "insecure=1&allowInsecure=1");
+            let node = parse_share_uri(&legacy).unwrap();
+            assert!(matches!(
+                node.client.protocol,
+                ShoesClientProtocol::Tls { verify: false, .. }
+            ));
+
+            // 同时要求不校验证书时按旧行为导入；空的 pcs 不算证书固定。
+            for extra in ["&insecure=1", ""] {
+                let both = if extra.is_empty() {
+                    link.replace(&format!("pcs={pin}"), "pcs=")
+                        .replace(&format!("PCS={pin}"), "PCS=")
+                } else {
+                    link.replace('#', &format!("{extra}#"))
+                };
+                parse_share_uri(&both).unwrap();
+            }
+        }
     }
 
     /// 每种可导入的协议各一条指向 `[2001:db8::1]:8443` 的链接，附协议名。
