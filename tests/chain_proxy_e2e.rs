@@ -117,6 +117,19 @@ fn spawn_shoes(shoes: &Path, config: &Path) -> io::Result<ChildGuard> {
         .map(ChildGuard)
 }
 
+/// 和 [`spawn_shoes`] 一样，但把 shoes 的输出写进文件，失败时附在断言信息里。
+/// 测试配置只含测试用的 UUID 和保留域名。
+fn spawn_shoes_logged(shoes: &Path, config: &Path, log: &Path) -> io::Result<ChildGuard> {
+    let output = fs::File::create(log)?;
+    Command::new(shoes)
+        .arg(config)
+        .stdin(Stdio::null())
+        .stdout(output.try_clone()?)
+        .stderr(output)
+        .spawn()
+        .map(ChildGuard)
+}
+
 fn wait_for_port(port: u16) -> io::Result<()> {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -439,21 +452,23 @@ fn xudp_hostname_rule_routes_udp_through_the_chain_exit() -> io::Result<()> {
     let node = directory.path().join("node.yaml");
     let client = directory.path().join("client.yaml");
     let user_id = "00000000-0000-4000-8000-0000000000a1";
+    let exit_user_id = "00000000-0000-4000-8000-0000000000a2";
     let routed = "xudp-routed.example.com";
     let other = "xudp-other.example.com";
 
-    // 只有 Chain 出口认识测试域名，证明名字是由出口解析的。
+    // 只有 Chain 出口认识测试域名，证明名字是由出口解析的。出口用 VLESS：shoes 的 SOCKS
+    // 客户端不能作为 UDP 的链式出口（ping-rust 也按不支持 UDP 处理）。
     write_config(
         &exit,
         &format!(
-            "- address: 127.0.0.1:{exit_port}\n  protocol:\n    type: socks\n    udp_enabled: true\n  dns:\n    hosts:\n      {routed}: 127.0.0.1\n      {other}: 127.0.0.1\n  rules:\n    - allow-all-direct\n"
+            "- address: 127.0.0.1:{exit_port}\n  protocol:\n    type: vless\n    user_id: {exit_user_id}\n    udp_enabled: true\n  dns:\n    hosts:\n      {routed}: 127.0.0.1\n      {other}: 127.0.0.1\n  rules:\n    - allow-all-direct\n"
         ),
     )?;
     // 与 ping-rust 生成的分流规则同形：裸域名 mask 走 chain，0.0.0.0/0、::/0 为默认路由。
     write_config(
         &node,
         &format!(
-            "- address: 127.0.0.1:{node_port}\n  protocol:\n    type: vless\n    user_id: {user_id}\n    udp_enabled: true\n  rules:\n    - masks: {routed}\n      action: allow\n      client_chains:\n        chain:\n          - address: 127.0.0.1:{exit_port}\n            protocol:\n              type: socks\n    - masks: 0.0.0.0/0\n      action: block\n    - masks: ::/0\n      action: block\n"
+            "- address: 127.0.0.1:{node_port}\n  protocol:\n    type: vless\n    user_id: {user_id}\n    udp_enabled: true\n  rules:\n    - masks: {routed}\n      action: allow\n      client_chains:\n        chain:\n          - address: 127.0.0.1:{exit_port}\n            protocol:\n              type: vless\n              user_id: {exit_user_id}\n              udp_enabled: true\n    - masks: 0.0.0.0/0\n      action: block\n    - masks: ::/0\n      action: block\n"
         ),
     )?;
     write_config(
@@ -466,12 +481,25 @@ fn xudp_hostname_rule_routes_udp_through_the_chain_exit() -> io::Result<()> {
         validate_config(shoes, config)?;
     }
 
-    let _exit = spawn_shoes(shoes, &exit)?;
-    let _node = spawn_shoes(shoes, &node)?;
-    let _client = spawn_shoes(shoes, &client)?;
+    let logs = ["exit", "node", "client"].map(|name| directory.path().join(format!("{name}.log")));
+    let _exit = spawn_shoes_logged(shoes, &exit, &logs[0])?;
+    let _node = spawn_shoes_logged(shoes, &node, &logs[1])?;
+    let _client = spawn_shoes_logged(shoes, &client, &logs[2])?;
     for port in [exit_port, node_port, client_port] {
         wait_for_port(*port)?;
     }
+    let shoes_logs = || {
+        logs.iter()
+            .map(|path| {
+                format!(
+                    "--- {} ---\n{}",
+                    path.file_name().unwrap_or_default().to_string_lossy(),
+                    fs::read_to_string(path).unwrap_or_default()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
 
     let session = socks_udp_associate(*client_port)?;
     let reply = udp_round_trip_by_name(
@@ -484,7 +512,8 @@ fn xudp_hostname_rule_routes_udp_through_the_chain_exit() -> io::Result<()> {
     assert_eq!(
         reply.as_deref(),
         Some(&b"echo:xudp-routed"[..]),
-        "UDP to a routed hostname must reach the origin through the chain exit"
+        "UDP to a routed hostname must reach the origin through the chain exit\n{}",
+        shoes_logs()
     );
 
     let blocked = udp_round_trip_by_name(
@@ -495,8 +524,10 @@ fn xudp_hostname_rule_routes_udp_through_the_chain_exit() -> io::Result<()> {
         Duration::from_secs(3),
     );
     assert_eq!(
-        blocked, None,
-        "UDP to a hostname outside the routing rule must follow the default route (block)"
+        blocked,
+        None,
+        "UDP to a hostname outside the routing rule must follow the default route (block)\n{}",
+        shoes_logs()
     );
     Ok(())
 }
