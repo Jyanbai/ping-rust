@@ -29,7 +29,7 @@ LC_ALL=C.UTF-8 expect "$EXPECT_SCRIPT" "$NEW" add_and_route "$socks_uri" a "$soc
 ls -la /etc/shoes /etc/shoes/profiles
 for f in /etc/shoes/config.yaml /etc/shoes/ping-rust-state.json; do test -s "$f"; done
 :
-jq -e '.chain_proxy.enabled == true and (.chain_proxy.nodes | length) >= 1' /etc/shoes/ping-rust-state.json >/dev/null \
+jq -e '.chain_proxy.enabled == true and (.chain_proxy.nodes | length) >= 1 and (.chain_proxy.rules | length) == 0 and (.chain_proxy.default_route | type) == "object" and .chain_proxy.default_route.Chain != null' /etc/shoes/ping-rust-state.json >/dev/null \
   || { echo "Chain 2.0 state missing"; jq '.chain_proxy' /etc/shoes/ping-rust-state.json | sed -E 's/"(password|uuid|private_key|key)": "[^"]*"/"\1": "<redacted>"/g'; exit 1; }
 mapfile -t ids < <(jq -r '.profiles[].id' /etc/shoes/ping-rust-state.json)
 test "${#ids[@]}" -eq 2

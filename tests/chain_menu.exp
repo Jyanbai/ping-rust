@@ -106,6 +106,11 @@ proc choose_exit {exit} {
 # between 在回答覆盖前执行（模拟另一个会话同时修改）。
 proc add_rule {key masks exit overwrite reactivate {between ""}} {
     send_choice 1
+    return [answer_rule $key $masks $exit $overwrite $reactivate $between]
+}
+
+# 从“请选择规则类型”开始回答添加分流规则的各步（添加节点后选 y 直接到这里）。
+proc answer_rule {key masks exit overwrite reactivate {between ""}} {
     expect_or_fail {请选择 \[0-[0-9]+/c/a\]: } "rule type"
     send_choice $key
     if {$key eq "c"} {
@@ -166,7 +171,7 @@ switch -- $action {
         open_chain
         add_node [arg 0]
         send_choice y
-        set outcome [add_rule [arg 1] "" [arg 2] y y]
+        set outcome [answer_rule [arg 1] "" [arg 2] y y]
         if {$outcome ne "added"} { fail "add_and_route did not add the rule: $outcome" }
         # 节点和规则一起提交，成功后先后打印“节点已添加”和“已添加规则”。
         if {[string first "节点已添加" $added_output] < 0} { fail "add_and_route did not add the node" }
