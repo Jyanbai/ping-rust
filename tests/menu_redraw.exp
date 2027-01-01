@@ -142,7 +142,11 @@ foreach {key input} {
 choose 0
 redrawn $routing ""
 choose 4
-submenu_result {当前分流配置} $routing ""
+# 照原版，“查看当前配置”是三级页面：先清屏重画，结果页按回车后重画分流管理。
+if {[string first $clear [read_until [title 当前分流配置]]] < 0} { fail "当前分流配置 前未清屏" }
+without_clear {按回车继续\.\.\.}
+wait_for_enter
+redrawn $routing ""
 choose 0
 redrawn $main main
 
