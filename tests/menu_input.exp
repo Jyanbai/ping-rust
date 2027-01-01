@@ -575,7 +575,7 @@ expect_or_fail {已安装的协议:} "uninstall protocol list"
 expect_or_fail {  选择要卸载的协议 \[0-[0-9]+\]: } "uninstall prompt"
 send_choice 1
 expect {
-    -re {端口实例} {
+    -re {有以下端口实例} {
         expect_or_fail {卸载所有端口} "uninstall all ports"
         expect_or_fail {请选择要卸载的端口 \[0-[0-9]+\]: } "uninstall port prompt"
         send_choice 1
