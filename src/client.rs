@@ -2313,6 +2313,73 @@ mod tests {
     }
 
     #[test]
+    fn share_uri_percent_encodes_spaces_in_user_set_passwords() {
+        let mut socks = ManagedProfile {
+            h2mux: Default::default(),
+            id: Uuid::nil(),
+            name: "socks-space".to_owned(),
+            port: 1080,
+            server_address: None,
+            credentials: Credentials::Socks5 {
+                listen: Some(crate::config::Socks5Listen::new("0.0.0.0")),
+                username: Some("my user".to_owned()),
+                password: Some("my pass+word".to_owned()),
+                udp_enabled: true,
+            },
+            certificate_path: None,
+            certificate_key_path: None,
+            self_signed_certificate: false,
+            naive_certificate_validity: None,
+        };
+        let uri = share_uri(&socks, "203.0.113.10").unwrap();
+        assert!(
+            uri.starts_with("socks5://my%20user:my%20pass%2Bword@203.0.113.10:1080#"),
+            "{uri}"
+        );
+        // 链式导入只做百分号解码；+ 必须原样读回成 +，空格必须读回成空格。
+        let node = crate::chain_proxy::parse_share_uri(&uri).unwrap();
+        assert!(matches!(
+            node.client.protocol,
+            crate::chain_proxy::ShoesClientProtocol::Socks {
+                username: Some(ref user),
+                password: Some(ref password)
+            } if user == "my user" && password == "my pass+word"
+        ));
+
+        // 不含空格的密码输出保持不变。
+        socks.credentials = Credentials::Socks5 {
+            listen: Some(crate::config::Socks5Listen::new("0.0.0.0")),
+            username: Some("alice".to_owned()),
+            password: Some("a-b_c.d*e~f".to_owned()),
+            udp_enabled: true,
+        };
+        let uri = share_uri(&socks, "203.0.113.10").unwrap();
+        assert!(
+            uri.starts_with("socks5://alice:a-b_c.d*e%7Ef@203.0.113.10:1080#"),
+            "{uri}"
+        );
+
+        let mut anytls = anytls_profile(AnyTlsSecurity::Tls);
+        anytls.certificate_path = Some(PUBLIC_CERT.into());
+        let Credentials::AnyTls { users, .. } = &mut anytls.credentials else {
+            unreachable!("test profile is AnyTLS");
+        };
+        users[0].password = "any tls pass".to_owned();
+        let uri = insecure_render(&anytls, ClientFormat::Nekobox, "203.0.113.10").unwrap();
+        assert!(
+            uri.starts_with("anytls://any%20tls%20pass@203.0.113.10:443/?"),
+            "{uri}"
+        );
+        let parsed = url::Url::parse(&uri).unwrap();
+        assert_eq!(
+            percent_encoding::percent_decode_str(parsed.username())
+                .decode_utf8()
+                .unwrap(),
+            "any tls pass"
+        );
+    }
+
+    #[test]
     fn generated_socks5_username_flows_through_uri_and_client_exports() {
         let username = config::generated_socks5_username();
         let profile = ManagedProfile {
