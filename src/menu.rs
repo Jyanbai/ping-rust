@@ -1600,25 +1600,26 @@ async fn fast_add_config_menu_once() -> Result<MenuControl> {
             AnyTlsMode::default()
         };
         let (port, acme_domain) = 'port: loop {
-            let port = match input::validated_text("请输入端口", Some("随机"), true, |value| {
-                match if value == "随机" {
-                    PortChoice::Random
-                } else {
-                    parse_port_choice(value).context("请输入 1 到 65535 的端口")?
-                } {
-                    PortChoice::Back => Err(input::back()),
-                    PortChoice::Random => fast_add::select_port(protocol, None),
-                    PortChoice::Fixed(port) => fast_add::select_port(protocol, Some(port)),
-                }
-            }) {
-                Err(error)
-                    if input::is_back(&error)
-                        && matches!(protocol, Protocol::Shadowsocks | Protocol::AnyTls) =>
-                {
-                    continue 'options
-                }
-                result => result?,
-            };
+            let port =
+                match input::validated_text("请输入端口", Some("随机"), true, |value| {
+                    match if value == "随机" {
+                        PortChoice::Random
+                    } else {
+                        parse_port_choice(value).context("请输入 1 到 65535 的端口")?
+                    } {
+                        PortChoice::Back => Err(input::back()),
+                        PortChoice::Random => fast_add::select_port(protocol, None),
+                        PortChoice::Fixed(port) => fast_add::select_port(protocol, Some(port)),
+                    }
+                }) {
+                    Err(error)
+                        if input::is_back(&error)
+                            && matches!(protocol, Protocol::Shadowsocks | Protocol::AnyTls) =>
+                    {
+                        continue 'options
+                    }
+                    result => result?,
+                };
             if protocol == Protocol::NaiveProxy || !protocol.requires_certificate(anytls_mode) {
                 break (port, None);
             }
@@ -1642,7 +1643,8 @@ async fn fast_add_config_menu_once() -> Result<MenuControl> {
         if protocol == Protocol::NaiveProxy {
             let server_name =
                 input::checked_text("请输入域名/SNI", None, false, config::validate_server_name)?;
-            let Some(source) = select_certificate_source("TLS 证书模式", &NAIVE_CERTIFICATE_SOURCES)?
+            let Some(source) =
+                select_certificate_source("TLS 证书模式", &NAIVE_CERTIFICATE_SOURCES)?
             else {
                 return Ok(MenuControl::Continue);
             };
@@ -2592,7 +2594,10 @@ mod tests {
     #[test]
     fn certificate_sources_keep_old_numbers_and_add_automatic_last() {
         let labels = |sources: &[(CertificateSource, &str)]| {
-            sources.iter().map(|(source, _)| *source).collect::<Vec<_>>()
+            sources
+                .iter()
+                .map(|(source, _)| *source)
+                .collect::<Vec<_>>()
         };
         use CertificateSource::{Automatic, Existing, SelfSigned};
         assert_eq!(labels(&FAST_CERTIFICATE_SOURCES), [SelfSigned, Automatic]);

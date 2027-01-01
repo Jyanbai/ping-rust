@@ -104,7 +104,9 @@ pub(crate) fn ensure_installed_for(binary: &Path) -> Result<()> {
     if !utils::command_exists("systemctl") {
         bail!("自动续期需要 systemd，但本机没有 systemctl");
     }
-    let binary = binary.canonicalize().unwrap_or_else(|_| binary.to_path_buf());
+    let binary = binary
+        .canonicalize()
+        .unwrap_or_else(|_| binary.to_path_buf());
     let service = service_contents(&binary)?;
     let service_path = unit_path(SERVICE_UNIT);
     let timer_path = unit_path(TIMER_UNIT);

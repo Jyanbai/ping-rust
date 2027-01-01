@@ -621,7 +621,10 @@ fn missing_timer_is_rebuilt_only_while_nodes_use_automatic_certificates() {
     assert!(!timer_missing(&in_use, false), "没有节点使用时不重建");
     assert!(!timer_missing(&in_use, true));
     in_use.insert("proxy.example.com".to_owned(), vec!["trojan".to_owned()]);
-    assert!(timer_missing(&in_use, false), "卸载保留配置后重新安装要重建");
+    assert!(
+        timer_missing(&in_use, false),
+        "卸载保留配置后重新安装要重建"
+    );
     assert!(!timer_missing(&in_use, true), "已有定时器保留原来的时刻");
     assert!(TIMER_MISSING_HINT.contains("sudo prs acme renew"));
 }
