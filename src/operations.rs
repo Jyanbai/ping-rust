@@ -142,6 +142,14 @@ pub async fn restore(archive_path: &Path) -> Result<Option<PathBuf>> {
         rollback_restore(destination, &rollback, had_existing)?;
         return Err(error.context("收紧恢复配置权限失败，原配置已回滚"));
     }
+    // 过期的自动证书会让 shoes 校验和启动全部失败，先换成占位证书。
+    let acme_domains = match crate::acme::prepare_restored_certificates() {
+        Ok(count) => count,
+        Err(error) => {
+            rollback_restore(destination, &rollback, had_existing)?;
+            return Err(error.context("准备恢复的自动证书失败，原配置已回滚"));
+        }
+    };
     if let Err(error) = config::validate_with_shoes(Path::new(utils::CONFIG_FILE)).await {
         rollback_restore(destination, &rollback, had_existing)?;
         return Err(error.context("恢复配置未通过 shoes 校验，原配置已回滚"));
@@ -155,6 +163,14 @@ pub async fn restore(archive_path: &Path) -> Result<Option<PathBuf>> {
                 )));
             }
             return Err(error.context("恢复后的服务启动失败，原配置和服务已回滚"));
+        }
+    }
+    // 还有节点使用自动证书时重建续期定时器；配置已经恢复，失败只提示。
+    if acme_domains > 0 {
+        if let Err(error) = crate::acme::timer::ensure_installed() {
+            eprintln!(
+                "警告：配置已恢复，但重建证书续期定时器失败：{error:#}；可运行 sudo ping-rust acme renew 检查"
+            );
         }
     }
     Ok(had_existing.then_some(rollback))
