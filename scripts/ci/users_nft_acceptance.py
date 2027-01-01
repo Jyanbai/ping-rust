@@ -449,8 +449,11 @@ def full():
     fetch_ok(proxy_of(rita["id"]), description="直连路由的 rita")
     refused = users("route", rita["id"], "node:missing", check=False)
     expect(refused.returncode != 0, "路由目标不存在时拒绝")
-    users("route", rita["id"], "global")
-    expect(user_named("rita")["route"] == {"type": "global"}, "改回使用全局规则")
+    users("route", rita["id"], "global", timeout=120)
+    expect(user_named("rita")["route"] == {"type": "global"}, "改回使用全局规则，之后的命令不被配置锁卡住")
+    expect("route_previous" not in open("/etc/shoes/ping-rust-users.json").read(), "改完路由清掉记下的原路由")
+    sync = users("sync", timeout=120)
+    expect("重写路由失败" not in sync.stderr, "路由一致时同步不重写")
     fetch_ok(proxy_of(rita["id"]), description="改回全局规则的 rita")
     fetch_ok(bob_proxy, description="改路由不影响 bob")
 
