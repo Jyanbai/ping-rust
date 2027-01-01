@@ -706,7 +706,7 @@ mod tests {
         ] {
             let mut state = ChainProxyState::default();
             // 同样的链接不带证书固定：v0.2.1 认识，不需要扩展字段。
-            let plain = uri.replace(&format!("&pcs={pin}"), "");
+            let plain = uri.replace(&format!("&pcs={pin}"), "").replace('#', "#plain-");
             state
                 .apply(ChainProxyChange::Add(parse_share_uri(&plain).unwrap()))
                 .unwrap();
