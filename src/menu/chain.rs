@@ -181,6 +181,7 @@ async fn nodes_menu() -> Result<()> {
             (5, "查看"),
             (6, "选择出口"),
             (7, "配置节点 H2MUX"),
+            (8, "导入 WireGuard 配置文件"),
             (0, "返回"),
         ];
         let selected_action = select_keyed("节点管理", &items)?;
@@ -235,6 +236,7 @@ async fn nodes_menu() -> Result<()> {
                         .await?;
                     }
                 }
+                8 => import_wireguard_chain_node().await?,
                 _ => unreachable!(),
             }
             Ok(())

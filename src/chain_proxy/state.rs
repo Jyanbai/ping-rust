@@ -697,6 +697,45 @@ mod tests {
     }
 
     #[test]
+    fn wireguard_nodes_are_first_hop_only_and_need_the_extended_layout() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use x25519_dalek::{PublicKey, StaticSecret};
+        let private_key = STANDARD.encode([41_u8; 32]);
+        let server_public =
+            STANDARD.encode(PublicKey::from(&StaticSecret::from([42_u8; 32])).as_bytes());
+        let (wireguard, _) = crate::chain_proxy::parse_wireguard_conf(
+            &format!(
+                "[Interface]\nPrivateKey = {private_key}\nAddress = 172.16.0.2/32\n[Peer]\nPublicKey = {server_public}\nEndpoint = 203.0.113.10:51820\n"
+            ),
+            Some("wg"),
+        )
+        .unwrap();
+        let socks = parse_share_uri("socks5://203.0.113.11:1080#socks").unwrap();
+        let state = |hops: Vec<ChainHop>| ChainProxyState {
+            nodes: vec![wireguard.clone(), socks.clone()],
+            chains: vec![ChainDefinition {
+                id: Uuid::new_v4(),
+                name: "edge".to_owned(),
+                hops,
+            }],
+            ..ChainProxyState::default()
+        };
+        let valid = state(vec![ChainHop::Node(wireguard.id), ChainHop::Node(socks.id)]);
+        valid.validate().unwrap();
+        assert!(valid.needs_extended_layout());
+        let error = state(vec![ChainHop::Node(socks.id), ChainHop::Node(wireguard.id)])
+            .validate()
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("第 2 跳")
+                && error.contains("WireGuard")
+                && error.contains("只能作为 Chain 的第一跳"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn routing_preset_overwrite_preserves_latest_fields_and_rejects_deleted_rule() {
         let original = RoutingRule {
             id: Uuid::new_v4(),

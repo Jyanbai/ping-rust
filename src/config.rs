@@ -2853,11 +2853,11 @@ fn load_state_for_update() -> Result<ManagedState> {
 pub(crate) struct ChainNodeUnknownToOldReleases {
     pub name: String,
     pub protocol: &'static str,
-    /// v0.3.8 认识 Hysteria2，但不认识 TUIC、AnyTLS。
+    /// v0.3.8 认识 Hysteria2，但不认识 TUIC、AnyTLS、WireGuard。
     pub unknown_to_v0_3_8: bool,
 }
 
-/// ping-rust v0.3.7 及更早版本读不懂的链式节点（Hysteria2、TUIC、AnyTLS）；没有受管状态时为空。
+/// ping-rust v0.3.7 及更早版本读不懂的链式节点（Hysteria2、TUIC、AnyTLS、WireGuard）；没有受管状态时为空。
 /// 不用 sudo 时 /etc/shoes 是 0700，`try_exists` 会报错而不是把它当成不存在。
 pub(crate) fn chain_nodes_unknown_to_old_releases() -> Result<Vec<ChainNodeUnknownToOldReleases>> {
     let path = Path::new(utils::STATE_FILE);

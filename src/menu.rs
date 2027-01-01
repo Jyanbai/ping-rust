@@ -1353,13 +1353,32 @@ async fn add_chain_node() -> Result<()> {
         false,
         chain_proxy::parse_share_uri_with_notices,
     )?;
+    save_imported_chain_node(parsed, &notices, false).await
+}
+
+/// 节点管理第 8 项：读取 wg-quick `.conf`，列出忽略的内容，确认后添加。
+async fn import_wireguard_chain_node() -> Result<()> {
+    let (parsed, notices) = input::validated_text(
+        "WireGuard 配置文件路径（wg-quick .conf，例如 /root/wg0.conf）",
+        None,
+        false,
+        |path| chain_proxy::read_wireguard_conf(std::path::Path::new(path.trim())),
+    )?;
+    save_imported_chain_node(parsed, &notices, true).await
+}
+
+async fn save_imported_chain_node(
+    parsed: ChainNode,
+    notices: &[String],
+    confirm_notices: bool,
+) -> Result<()> {
     println!(
         "识别结果：{} | {} | {}",
         parsed.name,
         parsed.protocol_name(),
         parsed.address()
     );
-    for notice in &notices {
+    for notice in notices {
         println!("{} {notice}", "注意：".yellow());
     }
     if parsed.first_hop_only() {
@@ -1367,6 +1386,10 @@ async fn add_chain_node() -> Result<()> {
             "{} 只能作为 Chain 的第一跳，不能放在其他节点之后。",
             parsed.protocol_name()
         );
+    }
+    if confirm_notices && !notices.is_empty() && !input::confirm("确认按上面的说明导入？", true)?
+    {
+        return Ok(());
     }
     let name = input::checked_text(
         "节点名称",

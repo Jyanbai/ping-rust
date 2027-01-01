@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- 链式代理可以导入 WireGuard 出口：节点管理新增第 8 项“导入 WireGuard 配置文件”，读取 wg-quick `.conf`（#215 的第 3 步）。WireGuard 只能作为 Chain 的第一跳；只支持一个 `[Peer]`，`DNS`、`PostUp` 等只影响本机网卡或执行脚本的行会被忽略并在导入前列出，AmneziaWG 参数和 WARP 的 `Reserved` 会被拒绝。ping-rust 不内置 WARP 注册，README 说明如何用外部工具生成配置后导入。有 WireGuard 节点时同样回退不到 v0.3.8 及更早版本（`self-update` 拒绝，`--allow-downgrade` 放行）。
 - 链式代理可以导入 TUIC v5（`tuic://`）和 AnyTLS（`anytls://`）分享链接作为出口（#263，#215 的第 2 步）。TUIC 是原生 QUIC，只能作为 Chain 的第一跳，需要 shoes v0.3.8 及以上稳定版，支持 `udp_relay_mode` 的 native 和 quic；AnyTLS 可以放在任意一跳，UDP 走 UDP-over-TCP，不支持 Reality。有这些节点时链式代理状态同样写进 `chain_proxy_extended`；v0.3.8 不认识这两种节点，回退到 v0.3.8 会读不出管理状态，降级前请先删除它们，`self-update` 换到 v0.3.8 及更早版本会被拒绝，加 `--allow-downgrade` 才放行。
 
 ## 0.3.8

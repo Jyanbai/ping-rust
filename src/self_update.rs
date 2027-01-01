@@ -29,7 +29,7 @@ const LAST_RELEASE_WITHOUT_ACME: Version = Version::new(0, 3, 7);
 /// v0.3.7 及更早的 Release 不认识 `chain_proxy_extended`（有 Hysteria2 链式节点时整份链式状态存在这里）：
 /// 链式代理停用时，旧版增删普通节点会丢掉全部链式代理配置；启用时，旧版拒绝所有修改。
 const LAST_RELEASE_WITHOUT_CHAIN_EXTENDED: Version = Version::new(0, 3, 7);
-/// v0.3.8 认识 `chain_proxy_extended` 和 Hysteria2，但不认识 TUIC、AnyTLS 链式节点：读 state 会直接失败。
+/// v0.3.8 认识 `chain_proxy_extended` 和 Hysteria2，但不认识 TUIC、AnyTLS、WireGuard 链式节点：读 state 会直接失败。
 const LAST_RELEASE_WITHOUT_TUIC_ANYTLS_CHAIN: Version = Version::new(0, 3, 8);
 
 #[derive(Debug)]

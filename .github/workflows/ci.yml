@@ -653,9 +653,10 @@ jobs:
           if-no-files-found: warn
 
   chain-outbounds:
-    # #215：链式代理的 Hysteria2、TUIC、AnyTLS 出口对固定 sing-box v1.14.2 服务端真跑 TCP、UDP、
-    # Salamander 混淆、证书指纹、TUIC 两种 UDP 中继模式、错误凭据、默认证书校验，以及
-    # Hysteria2 → SOCKS5、TUIC → AnyTLS、SOCKS5 → AnyTLS 两跳 Chain。只走 127.0.0.1，不联网测速。
+    # #215：链式代理的 Hysteria2、TUIC、AnyTLS、WireGuard 出口对固定 sing-box v1.14.2 服务端真跑 TCP、UDP、
+    # Salamander 混淆、证书指纹、TUIC 两种 UDP 中继模式、错误凭据、默认证书校验、WireGuard 错误公钥不直连，
+    # 以及 Hysteria2 → SOCKS5、TUIC → AnyTLS、SOCKS5 → AnyTLS、WireGuard → SOCKS5 两跳 Chain。
+    # 只走 127.0.0.1（WireGuard 隧道内用 198.18.0.0/15 再由 sing-box 改写回 127.0.0.1），不联网测速。
     name: Chain outbounds with sing-box
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -695,7 +696,7 @@ jobs:
             echo "PING_RUST_SHOES_E2E_BIN=$directory/shoes"
             echo "PING_RUST_SING_BOX_BIN=$sing_box"
           } >> "$GITHUB_ENV"
-      - name: Run Hysteria2, TUIC and AnyTLS chain outbound tests against sing-box
+      - name: Run Hysteria2, TUIC, AnyTLS and WireGuard chain outbound tests against sing-box
         shell: bash
         env:
           PING_RUST_REQUIRE_E2E: "1"
@@ -703,8 +704,8 @@ jobs:
           set -euo pipefail
           cargo test --locked --bin ping-rust chain_proxy::outbound_e2e_tests \
             -- --ignored --test-threads=1 2>&1 | tee "$RUNNER_TEMP/chain-outbound-e2e.log"
-          # 过滤条件写错时 cargo test 会以 0 个测试通过；这里要求八个测试都真的跑了。
-          grep -E '^test result: ok\. 8 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/chain-outbound-e2e.log"
+          # 过滤条件写错时 cargo test 会以 0 个测试通过；这里要求十一个测试都真的跑了。
+          grep -E '^test result: ok\. 11 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/chain-outbound-e2e.log"
 
   mihomo-tls-pin-evidence:
     # #187 阶段 2：只做 Mihomo v1.19.33 自签 TLS 证书固定取证，不改变产品导出行为。

@@ -314,8 +314,8 @@ find /etc/shoes -type f -exec sha256sum {} + | sort -k2 >"$WORK/hash-socks5-auth
 diff -u "$WORK/hash-socks5-auth-edited-before" "$WORK/hash-socks5-auth-edited-after"
 echo 'v0.2.1: edited authenticated SOCKS5 URL matches loopback listener: PASS'
 
-# #215: v0.2.1 rejects unknown chain client protocols such as Hysteria2, TUIC
-# and AnyTLS, so such a chain node moves the whole chain state to
+# #215: v0.2.1 rejects unknown chain client protocols such as Hysteria2, TUIC,
+# AnyTLS and WireGuard, so such a chain node moves the whole chain state to
 # chain_proxy_extended and leaves the default (disabled, empty) chain_proxy that
 # v0.2.1 can still read. Earlier steps added legacy profiles, so compare v0.2.1
 # with itself just before and after the new nodes instead of with the first capture.
@@ -329,6 +329,23 @@ anytls_uri='anytls://compat-password@192.0.2.22:443?sni=anytls.example.com#compa
 for uri in "$hy2_uri" "$tuic_uri" "$anytls_uri"; do
   expect "$EXPECT_SCRIPT" "$NEW" add "$uri"
 done
+# WireGuard comes from a wg-quick .conf (node menu item 8). The keys are fixed
+# test values (private key: 32 bytes of 0x29; peer: public key of 32 bytes of 0x2a).
+wg_conf="$WORK/compat-wg.conf"
+cat >"$wg_conf" <<'CONF'
+[Interface]
+PrivateKey = KSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSk=
+Address = 172.16.0.2/32, 2001:db8::2/128
+DNS = 192.0.2.53
+
+[Peer]
+PublicKey = B6r/Pp/BZydVRPTDpqF82Dfy7G54zYpXsePfs8wDWnY=
+AllowedIPs = 0.0.0.0/0, ::/0
+Endpoint = 192.0.2.23:51820
+CONF
+chmod 600 "$wg_conf"
+expect "$EXPECT_SCRIPT" "$NEW" import_wireguard_back
+expect "$EXPECT_SCRIPT" "$NEW" import_wireguard "$wg_conf"
 python3 - "$WORK/before-hy2-state.json" /etc/shoes/ping-rust-state.json <<'PY'
 import json
 import sys
@@ -344,9 +361,9 @@ assert after["chain_proxy"] == {
     "rules": [], "default_route": "Direct",
 }, after["chain_proxy"]
 extended = after["chain_proxy_extended"]
-added = {node["name"]: node for node in extended["nodes"]
-         if node["name"] in ("compat-hy2", "compat-tuic", "compat-anytls")}
-assert set(added) == {"compat-hy2", "compat-tuic", "compat-anytls"}, sorted(added)
+names = ("compat-hy2", "compat-tuic", "compat-anytls", "compat-wg")
+added = {node["name"]: node for node in extended["nodes"] if node["name"] in names}
+assert set(added) == set(names), sorted(added)
 hy2 = added["compat-hy2"]["client"]
 assert hy2["protocol"]["type"] == "hysteria2"
 assert hy2["quic_settings"]["sni_hostname"] == "hy2.example.com"
@@ -359,6 +376,11 @@ assert anytls["protocol"]["type"] == "tls"
 assert anytls["protocol"]["sni_hostname"] == "anytls.example.com"
 assert anytls["protocol"]["protocol"]["type"] == "anytls"
 assert "quic_settings" not in anytls
+wg = added["compat-wg"]["client"]
+assert wg["address"] == "192.0.2.23:51820"
+assert wg["protocol"]["type"] == "wireguard"
+assert wg["protocol"]["addresses"] == ["172.16.0.2/32", "2001:db8::2/128"]
+assert wg["protocol"]["public_key"] == "B6r/Pp/BZydVRPTDpqF82Dfy7G54zYpXsePfs8wDWnY="
 extended["nodes"] = [node for node in extended["nodes"] if node["name"] not in added]
 assert extended == before["chain_proxy"], "existing chain objects must not change"
 PY
@@ -369,4 +391,4 @@ grep -x 'exit=0' "$WORK/old-with-hy2/info"
 diff -r "$WORK/old-before-hy2" "$WORK/old-with-hy2"
 find /etc/shoes -type f -exec sha256sum {} + | sort -k2 >"$WORK/hash-hy2-after"
 diff -u "$WORK/hash-hy2-before" "$WORK/hash-hy2-after"
-echo 'v0.2.1: legacy info/exports unchanged with Hysteria2, TUIC and AnyTLS chain nodes: PASS'
+echo 'v0.2.1: legacy info/exports unchanged with Hysteria2, TUIC, AnyTLS and WireGuard chain nodes: PASS'
