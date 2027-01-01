@@ -2626,6 +2626,7 @@ fn uninstall_menu() -> Result<()> {
     crate::utils::require_linux_root()?;
     let _lock = crate::utils::exclusive_lock(std::path::Path::new(crate::utils::LOCK_FILE))?;
     let renewal_removed = crate::acme::timer::remove()?;
+    let users_removed = crate::users::remove_for_uninstall();
     let unit_removed = service::uninstall_unit()?;
     let binary_removed = installer::uninstall_binary()?;
     let aliases_removed = crate::utils::remove_command_aliases()?;
@@ -2635,8 +2636,8 @@ fn uninstall_menu() -> Result<()> {
         Vec::new()
     };
     println!(
-        "卸载完成：二进制={}，systemd={}，快捷命令清理={}，配置清理={}，证书续期定时器清理={}",
-        binary_removed, unit_removed, aliases_removed, purge, renewal_removed
+        "卸载完成：二进制={}，systemd={}，快捷命令清理={}，配置清理={}，证书续期定时器清理={}，用户流量规则清理={}",
+        binary_removed, unit_removed, aliases_removed, purge, renewal_removed, users_removed
     );
     for directory in pre_restore_removed {
         println!("已删除恢复备份时保留的旧配置：{}", directory.display());

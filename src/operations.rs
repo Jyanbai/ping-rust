@@ -170,6 +170,8 @@ pub async fn restore(archive_path: &Path) -> Result<Option<PathBuf>> {
             return Err(error.context("恢复后的服务启动失败，原配置和服务已回滚"));
         }
     }
+    // 恢复的配置带有用户数据时按它重建用户流量规则；配置已经恢复，失败只提示。
+    crate::users::resync_after_restore();
     // 还有节点使用自动证书时重建续期定时器；配置已经恢复，失败只提示。
     if acme_domains > 0 {
         if let Err(error) = crate::acme::timer::ensure_installed() {

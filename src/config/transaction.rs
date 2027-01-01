@@ -72,7 +72,7 @@ impl DeletionResult {
         mut remove_credential: impl FnMut(Option<&Path>) -> Result<()>,
     ) -> ManagedProfile {
         self.rollback.take();
-        if self.profile.self_signed_certificate {
+        if self.profile.self_signed_certificate && !self.credentials_shared {
             for path in [
                 self.profile.certificate_path.as_deref(),
                 self.profile.certificate_key_path.as_deref(),

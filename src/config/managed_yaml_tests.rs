@@ -761,3 +761,87 @@ async fn ensure_profiles_rebuilds_missing_copy_with_unmodeled_fields() {
 fn lock(directory: &Path) -> utils::ExclusiveLock {
     utils::exclusive_lock(&directory.join("lock")).unwrap()
 }
+
+#[tokio::test]
+async fn cloning_a_node_for_a_user_keeps_every_other_node_and_regenerates_credentials() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let (state, expected) = write_fixture(path).await;
+    let parent = state.profiles[1].clone();
+    let id = Uuid::new_v4();
+    let request = CloneRequest {
+        parent: parent.id,
+        id,
+        name: "socks5-alice".to_owned(),
+        port: 20000,
+    };
+
+    // 端口、UUID 和名称冲突在改动前拒绝。
+    let current = load_state_from(&path.join("ping-rust-state.json")).unwrap();
+    let taken = CloneRequest {
+        parent: parent.id,
+        id,
+        name: "socks5-alice".to_owned(),
+        port: parent.port,
+    };
+    assert!(preflight_clone(&current, &taken).is_err());
+    let duplicate_name = CloneRequest {
+        parent: parent.id,
+        id,
+        name: parent.name.clone(),
+        port: 20000,
+    };
+    assert!(preflight_clone(&current, &duplicate_name).is_err());
+    let duplicate_id = CloneRequest {
+        parent: parent.id,
+        id: parent.id,
+        name: "socks5-alice".to_owned(),
+        port: 20000,
+    };
+    assert!(preflight_clone(&current, &duplicate_id).is_err());
+    preflight_clone(&current, &request).unwrap();
+
+    let cloned = clone_profile_at(path, request, lock(path), false)
+        .await
+        .unwrap();
+    assert_eq!(cloned.profile_id, id);
+    assert_eq!(cloned.profile.port, 20000);
+    assert_eq!(cloned.profile.name, "socks5-alice");
+    assert_eq!(cloned.profile.server_address, parent.server_address);
+    assert_eq!(cloned.profile.protocol(), parent.protocol());
+    drop(cloned);
+
+    let entries = read_entries(path);
+    assert_eq!(entries.len(), 4);
+    assert!(entries[..3] == expected, "原有节点必须保持不变");
+    assert_eq!(entries[3]["address"], "0.0.0.0:20000");
+    let saved = load_state_from(&path.join("ping-rust-state.json")).unwrap();
+    assert_eq!(saved.profiles.len(), 4);
+    assert_eq!(
+        serde_json::to_value(&saved.profiles[..3]).unwrap(),
+        serde_json::to_value(&state.profiles).unwrap()
+    );
+    let (
+        Credentials::Socks5 {
+            username: parent_user,
+            password: parent_password,
+            ..
+        },
+        Credentials::Socks5 {
+            username, password, ..
+        },
+    ) = (&parent.credentials, &saved.profiles[3].credentials)
+    else {
+        panic!("复制的节点必须仍是 SOCKS5");
+    };
+    assert!(username.is_some() && password.is_some());
+    assert_ne!(username, parent_user);
+    assert_ne!(password, parent_password);
+
+    let deleted = delete_profile_at(path, id, lock(path), false)
+        .await
+        .unwrap();
+    assert_eq!(deleted.profile.id, id);
+    drop(deleted);
+    assert!(read_entries(path) == expected);
+}
