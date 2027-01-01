@@ -10,13 +10,14 @@ use base64::{
     Engine,
 };
 use clap::ValueEnum;
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use rustls::{
     pki_types::{pem::PemObject, CertificateDer},
     server::ParsedCertificate,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use url::form_urlencoded::{byte_serialize, Serializer};
+use url::form_urlencoded::Serializer;
 use uuid::Uuid;
 
 use crate::{
@@ -1238,8 +1239,17 @@ fn authority_host(server: &str) -> String {
     }
 }
 
+/// 分享链接 userinfo 和名称里保留不转义的字符：字母数字和 `* - . _`，与原来的
+/// `form_urlencoded` 输出一致。区别只在空格：userinfo 和 fragment 不会把 `+` 解码成空格，
+/// 所以空格必须写成 `%20`，不能写成 `+`。
+const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'*')
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_');
+
 fn encode(value: &str) -> String {
-    byte_serialize(value.as_bytes()).collect()
+    utf8_percent_encode(value, URI_COMPONENT).to_string()
 }
 
 #[cfg(test)]
