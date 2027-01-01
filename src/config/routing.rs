@@ -186,22 +186,6 @@ pub(crate) fn render_profile_route(
     Some(catch_all(client))
 }
 
-/// 这组规则是否正好是某个单用户路由的渲染结果。一致性检查据此放过用户节点。
-pub(super) fn is_profile_route_rendering(rules: &[ServerRule], state: &ChainProxyState) -> bool {
-    let candidates = std::iter::once(ProfileRoute::Direct)
-        .chain(state.nodes.iter().map(|node| ProfileRoute::Node(node.id)))
-        .chain(
-            state
-                .chains
-                .iter()
-                .map(|chain| ProfileRoute::Chain(chain.id)),
-        )
-        .chain(state.pools.iter().map(|pool| ProfileRoute::Pool(pool.id)));
-    candidates
-        .filter_map(|route| render_profile_route(state, &route))
-        .any(|rendered| rendered == rules)
-}
-
 /// Render the v0.2.x spelling of the v2 rules. This is used only while reading
 /// a configuration written before shoes gained the typed `domain_pattern`
 /// mask. The state remains authoritative and callers must immediately rewrite
@@ -398,7 +382,6 @@ mod tests {
         ];
         for route in &routes {
             let rules = render_profile_route(&state, route).unwrap();
-            assert!(is_profile_route_rendering(&rules, &state), "{route:?}");
             assert_dry_run_accepts(
                 "config::routing::tests::profile_routes_send_all_traffic_to_one_exit_and_are_recognized",
                 rules,
@@ -410,8 +393,6 @@ mod tests {
             crate::yaml::to_value(&chain).unwrap()[0]["client_chains"],
             chain_value(&state, state.chains[0].id)
         );
-        // 全局分流规则不是任何单用户路由，一致性检查仍然照常比对。
-        assert!(!is_profile_route_rendering(&render_rules(&state), &state));
         assert!(render_profile_route(&state, &ProfileRoute::Node(Uuid::new_v4())).is_none());
         assert!(render_profile_route(&state, &ProfileRoute::Pool(Uuid::new_v4())).is_none());
     }

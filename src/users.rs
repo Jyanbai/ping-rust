@@ -583,26 +583,30 @@ fn remove_pending(id: Uuid) -> Result<()> {
 }
 
 /// 设置单用户路由并立刻写进 shoes 配置；优先于全局分流规则。
+/// 先保存用户数据再改配置：中途失败时配置仍是全局规则，一致性检查放行，
+/// 下次改全局分流时再按用户数据写入；改配置失败时把用户数据改回原来的路由。
 pub(crate) async fn set_route(id: Uuid, route: UserRoute) -> Result<()> {
     utils::require_linux_root()?;
-    {
+    let previous = {
         let _lock = lock()?;
-        let file = store::load(&users_path())?.context("还没有添加过用户")?;
-        if !file.users.contains_key(&id) {
-            bail!("未找到用户节点 {id}");
+        let mut file = store::load(&users_path())?.context("还没有添加过用户")?;
+        let user = file
+            .users
+            .get_mut(&id)
+            .with_context(|| format!("未找到用户节点 {id}"))?;
+        let previous = std::mem::replace(&mut user.route, route.clone());
+        store::save(&users_path(), &file)?;
+        previous
+    };
+    let change = config::ProfileChange::Route(route.to_profile_route());
+    if let Err(error) = crate::deployment::update_and_activate(id, change).await {
+        let _lock = lock()?;
+        if let Err(restore) = save_route(id, previous) {
+            eprintln!("警告：把用户数据改回原来的路由失败：{restore:#}");
         }
+        return Err(error);
     }
-    let result = crate::deployment::update_and_activate(
-        id,
-        config::ProfileChange::Route(route.to_profile_route()),
-    )
-    .await?;
-    // 配置锁仍由 result 持有。
-    let saved = save_route(id, route);
-    drop(result);
-    saved.context(
-        "路由已写进 shoes 配置，但保存用户数据失败；以后改全局分流规则时这个用户会回到全局规则",
-    )
+    Ok(())
 }
 
 fn save_route(id: Uuid, route: UserRoute) -> Result<()> {
