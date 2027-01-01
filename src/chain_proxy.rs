@@ -1929,22 +1929,7 @@ pub fn pool_probe_summary(results: &[PoolProbeResult]) -> String {
         .join("\n")
 }
 
-pub async fn test_chain(
-    state: &ChainProxyState,
-    chain_id: Uuid,
-    timeout: Duration,
-) -> Result<Duration> {
-    let name = state
-        .chains
-        .iter()
-        .find(|chain| chain.id == chain_id)
-        .with_context(|| format!("未找到 Chain {chain_id}"))?
-        .name
-        .clone();
-    test_chain_as(state, chain_id, &name, timeout).await
-}
-
-/// 和 [`test_chain`] 一样，但错误里用调用方给的名字（菜单里是节点名，不是内部链路名）。
+/// 对一条链路做一次完整代理测试。错误里用调用方给的名字（菜单里是节点名，不是内部链路名）。
 pub async fn test_chain_as(
     state: &ChainProxyState,
     chain_id: Uuid,
