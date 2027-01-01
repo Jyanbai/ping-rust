@@ -117,12 +117,14 @@ fn spawn_shoes(shoes: &Path, config: &Path) -> io::Result<ChildGuard> {
         .map(ChildGuard)
 }
 
-/// 和 [`spawn_shoes`] 一样，但把 shoes 的输出写进文件，失败时附在断言信息里。
+/// 和 [`spawn_shoes`] 一样，但以 debug 级别把 shoes 的日志写进文件，失败时附在断言信息里。
 /// 测试配置只含测试用的 UUID 和保留域名。
 fn spawn_shoes_logged(shoes: &Path, config: &Path, log: &Path) -> io::Result<ChildGuard> {
     let output = fs::File::create(log)?;
+    // shoes 默认只记 error；debug 才会记下路由和会话建立的过程。
     Command::new(shoes)
         .arg(config)
+        .env("RUST_LOG", "debug")
         .stdin(Stdio::null())
         .stdout(output.try_clone()?)
         .stderr(output)
