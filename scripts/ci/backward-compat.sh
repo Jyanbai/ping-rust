@@ -317,6 +317,10 @@ echo 'v0.2.1: edited authenticated SOCKS5 URL matches loopback listener: PASS'
 # #215: v0.2.1 rejects unknown chain client protocols such as Hysteria2, so a
 # Hysteria2 chain node moves the whole chain state to chain_proxy_extended and
 # leaves the default (disabled, empty) chain_proxy that v0.2.1 can still read.
+# Earlier steps added legacy profiles, so compare v0.2.1 with itself just
+# before and after the Hysteria2 node instead of with the first capture.
+capture "$OLD" "$WORK/old-before-hy2"
+grep -x 'exit=0' "$WORK/old-before-hy2/info"
 cp /etc/shoes/ping-rust-state.json "$WORK/before-hy2-state.json"
 hy2_uri='hysteria2://compat-password@192.0.2.20:8443?sni=hy2.example.com&alpn=h3#compat-hy2'
 expect "$EXPECT_SCRIPT" "$NEW" add "$hy2_uri"
@@ -343,9 +347,9 @@ assert extended == before["chain_proxy"], "existing chain objects must not chang
 PY
 find /etc/shoes -type f -exec sha256sum {} + | sort -k2 >"$WORK/hash-hy2-before"
 "$NEW" info >"$WORK/hy2-new-info" 2>&1
-capture "$OLD" "$WORK/old"
-grep -x 'exit=0' "$WORK/old/info"
-python3 "$(dirname "$0")/compare-compat-outputs.py" "$WORK/new" "$WORK/old"
+capture "$OLD" "$WORK/old-with-hy2"
+grep -x 'exit=0' "$WORK/old-with-hy2/info"
+diff -r "$WORK/old-before-hy2" "$WORK/old-with-hy2"
 find /etc/shoes -type f -exec sha256sum {} + | sort -k2 >"$WORK/hash-hy2-after"
 diff -u "$WORK/hash-hy2-before" "$WORK/hash-hy2-after"
 echo 'v0.2.1: legacy info/exports unchanged with a Hysteria2 chain node: PASS'
