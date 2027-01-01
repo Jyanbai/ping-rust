@@ -53,15 +53,20 @@ def run(*args, check=True, env=None, timeout=240):
         env=merged,
         timeout=timeout,
     )
-    # 输出只含测试域名和回环地址；分享链接里的测试凭据随 runner 销毁。
+    # 日志里不留分享链接、密码和二维码。
     print(f"$ ping-rust {' '.join(args)} -> {result.returncode}")
-    if result.stdout.strip():
-        print(result.stdout.rstrip())
-    if result.stderr.strip():
-        print(result.stderr.rstrip())
+    for text in (result.stdout, result.stderr):
+        for line in redact(text):
+            print(line)
     if check and result.returncode != 0:
         raise AssertionError(f"ping-rust {' '.join(args)} failed with {result.returncode}")
     return result
+
+
+def redact(text):
+    hidden = ("://", "密码", "password", "█", "▀", "▄", "uuid", "UUID")
+    return [line for line in text.splitlines() if line.strip()
+            and not any(word in line for word in hidden)]
 
 
 def sh(*args, check=True):
@@ -452,6 +457,8 @@ def main():
     ACME_ENV.update({
         "PING_RUST_ACME_DIRECTORY": "https://localhost:14000/dir",
         "PING_RUST_ACME_CA_BUNDLE": str(ca),
+        # Pebble 没指定 profile 时会随机挑一个，测试固定用 90 天的 default。
+        "PING_RUST_ACME_PROFILE": "default",
         "NO_COLOR": "1",
     })
     try:
