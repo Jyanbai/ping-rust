@@ -285,8 +285,8 @@ jobs:
           log_user 0
           set timeout 180
           spawn $env(PRS_COMMAND)
-          expect -re {请选择 \[0-10\]}
-          send "3\r"
+          expect -re {服务端管理.*?  请选择: }
+          send "5\r"
           expect {
             -re {请选择配置} {
               puts stderr "single profile unexpectedly showed a selection menu"
@@ -346,9 +346,9 @@ jobs:
               exit 52
             }
           }
-          expect -re {按回车返回主菜单}
+          expect -re {按回车继续}
           send "\r"
-          expect -re {请选择 \[0-10\]}
+          expect -re {服务端管理.*?  请选择: }
           send "0\r"
           expect {
             eof {}
@@ -367,11 +367,11 @@ jobs:
           log_user 0
           set timeout 240
           spawn $env(PRS_COMMAND)
-          expect -re {请选择 \[0-10\]}
-          send "9\r"
-          # #77 起"9 其他（运维工具）"改为"9 工具"，第 2 项仍是高级添加配置。
+          expect -re {服务端管理.*?  请选择: }
+          send "10\r"
+          # 工具现在是主菜单 10，第 1 项是高级添加配置。
           expect -re {工具:}
-          send "2\r"
+          send "1\r"
           expect -re {选择协议}
           send "7\r"
           expect -re {配置名称}
@@ -405,18 +405,18 @@ jobs:
               exit 53
             }
           }
-          expect -re {按回车返回主菜单}
+          expect -re {按回车继续}
           send "\r"
-          expect -re {请选择 \[0-10\]}
-          send "3\r"
+          expect -re {服务端管理.*?  请选择: }
+          send "5\r"
           expect -re {请选择配置}
           expect -re {ANYTLS-25447\.yaml}
           send "2\r"
           expect -re {协议 \(protocol\)[^\r\n]*= anytls}
           expect -re {未生成标准分享链接}
-          expect -re {按回车返回主菜单}
+          expect -re {按回车继续}
           send "\r"
-          expect -re {请选择 \[0-10\]}
+          expect -re {服务端管理.*?  请选择: }
           send "0\r"
           expect {
             eof {}
@@ -727,7 +727,7 @@ jobs:
           log_user 0
           set timeout 180
           spawn $env(PRS_COMMAND)
-          expect -re {请选择 \[0-10\]}
+          expect -re {服务端管理.*?  请选择: }
           send "0\r"
           expect eof
           EXPECT
@@ -761,7 +761,7 @@ jobs:
             }
           }
           spawn $env(PRS_COMMAND)
-          wait_for {请选择 \[0-10\]} main-menu
+          wait_for {服务端管理.*?  请选择: } main-menu
           send "1\r"
           wait_for {请选择 \[0-16\]} protocol-menu
           send "$env(PROTOCOL_NUMBER)\r"
@@ -800,9 +800,9 @@ jobs:
             send "\r"
           }
           wait_for {配置添加成功。} add-success
-          wait_for {按回车返回主菜单} add-result-page
+          wait_for {按回车继续} add-result-page
           send "\r"
-          wait_for {请选择 \[0-10\]} add-main-menu
+          wait_for {服务端管理.*?  请选择: } add-main-menu
           send "0\r"
           expect { eof {} timeout { puts stderr "timeout waiting for add exit"; exit 23 } }
           EXPECT
@@ -827,17 +827,17 @@ jobs:
             }
           }
           spawn $env(PRS_COMMAND)
-          wait_for {请选择 \[0-10\]} view-main-menu
-          send "3\r"
+          wait_for {服务端管理.*?  请选择: } view-main-menu
+          send "5\r"
           wait_for {请选择配置} view-profile-menu
           wait_for {0\) 返回} view-profile-back
           wait_for {请选择} view-profile-prompt
           log_file -a -noappend $env(VIEW_LOG)
           send "$env(PROFILE_NUMBER)\r"
-          wait_for {按回车返回主菜单} view-result-page
+          wait_for {按回车继续} view-result-page
           log_file
           send "\r"
-          wait_for {请选择 \[0-10\]} view-main-menu-after
+          wait_for {服务端管理.*?  请选择: } view-main-menu-after
           send "0\r"
           expect { eof {} timeout { puts stderr "timeout waiting for view exit"; exit 26 } }
           EXPECT
@@ -889,7 +889,7 @@ jobs:
           log_user 0
           set timeout 180
           spawn $env(PRS_COMMAND)
-          expect -re {请选择 \[0-10\]}
+          expect -re {服务端管理.*?  请选择: }
           send "1\r"
           expect -re {请选择 \[0-16\]}
           send "3\r"
@@ -905,9 +905,9 @@ jobs:
           expect {选择 SNI 方式}
           send "1\r"
           expect {配置添加成功。}
-          expect {按回车返回主菜单}
+          expect {按回车继续}
           send "\r"
-          expect -re {请选择 \[0-10\]}
+          expect -re {服务端管理.*?  请选择: }
           send "0\r"
           expect eof
           EXPECT
@@ -948,7 +948,7 @@ jobs:
           log_user 0
           set timeout 180
           spawn $env(PRS_COMMAND)
-          expect -re {请选择 \[0-10\]}
+          expect -re {服务端管理.*?  请选择: }
           send "1\r"
           expect -re {请选择 \[0-16\]}
           send "6\r"
@@ -959,9 +959,9 @@ jobs:
           expect {TLS 证书模式}
           send "2\r"
           expect {配置添加成功。}
-          expect {按回车返回主菜单}
+          expect {按回车继续}
           send "\r"
-          expect -re {请选择 \[0-10\]}
+          expect -re {服务端管理.*?  请选择: }
           send "0\r"
           expect eof
           EXPECT
@@ -993,17 +993,17 @@ jobs:
             }
           }
           spawn $env(PRS_COMMAND)
-          wait_for {请选择 \[0-10\]} naive-view-main-menu
-          send "3\r"
+          wait_for {服务端管理.*?  请选择: } naive-view-main-menu
+          send "5\r"
           wait_for {请选择配置} naive-view-profile-menu
           wait_for {0\) 返回} naive-view-profile-back
           wait_for {请选择} naive-view-profile-prompt
           log_file -a -noappend $env(VIEW_LOG)
           send "$env(PROFILE_NUMBER)\r"
-          wait_for {按回车返回主菜单} naive-view-result-page
+          wait_for {按回车继续} naive-view-result-page
           log_file
           send "\r"
-          wait_for {请选择 \[0-10\]} naive-view-main-menu-after
+          wait_for {服务端管理.*?  请选择: } naive-view-main-menu-after
           send "0\r"
           expect { eof {} timeout { puts stderr "timeout waiting for naive view exit"; exit 29 } }
           EXPECT
@@ -1180,8 +1180,8 @@ jobs:
             }
           }
           spawn $env(PRS_COMMAND)
-          wait_for {请选择 \[0-10\]} main-menu
-          send "2\r"
+          wait_for {服务端管理.*?  请选择: } main-menu
+          send "6\r"
           wait_for {请选择配置} profile-menu
           wait_for {请选择} profile-prompt
           send "$env(PROFILE_NUMBER)\r"
@@ -1194,9 +1194,9 @@ jobs:
           wait_for {输入新端口} port-prompt
           send "25450\r"
           wait_for {配置更改成功} change-success
-          wait_for {按回车返回主菜单} change-result-page
+          wait_for {按回车继续} change-result-page
           send "\r"
-          wait_for {请选择 \[0-10\]} main-menu-return
+          wait_for {服务端管理.*?  请选择: } main-menu-return
           send "0\r"
           wait_for {已退出} exit-message
           expect { eof {} timeout { puts stderr "timeout waiting for change exit"; exit 33 } }
@@ -1239,8 +1239,8 @@ jobs:
             }
           }
           spawn $env(PRS_COMMAND)
-          wait_for {请选择 \[0-10\]} main-menu
-          send "3\r"
+          wait_for {服务端管理.*?  请选择: } main-menu
+          send "5\r"
           wait_for {请选择配置} view-profile-menu
           wait_for {VLESS-REALITY-25450\.yaml} view-profile-file
           wait_for {请选择} view-profile-prompt
@@ -1250,25 +1250,25 @@ jobs:
           wait_for {#VLESS-REALITY-25450} view-profile-label
           wait_for {二维码 \(QR\)} view-qr-heading
           wait_for {▀|▄|█} view-qr-blocks
-          wait_for {按回车返回主菜单} view-result-page
+          wait_for {按回车继续} view-result-page
           send "\r"
-          wait_for {请选择 \[0-10\]} main-menu-after-view
-          send "4\r"
+          wait_for {服务端管理.*?  请选择: } main-menu-after-view
+          send "3\r"
           wait_for {请选择配置} delete-profile-menu
           wait_for {VLESS-REALITY-25450\.yaml} delete-profile-file
           wait_for {请选择} delete-profile-prompt
           send "0\r"
-          wait_for {请选择 \[0-10\]} main-menu-after-delete-return
-          send "4\r"
+          wait_for {服务端管理.*?  请选择: } main-menu-after-delete-return
+          send "3\r"
           wait_for {请选择配置} delete-profile-menu-again
           wait_for {请选择} delete-profile-prompt-again
           send "$env(SS_PROFILE_NUMBER)\r"
           wait_for {确认删除 SHADOWSOCKS-25449\.yaml} delete-confirm
           send "y\r"
           wait_for {配置删除成功。} delete-success
-          wait_for {按回车返回主菜单} delete-result-page
+          wait_for {按回车继续} delete-result-page
           send "\r"
-          wait_for {请选择 \[0-10\]} main-menu-after-delete
+          wait_for {服务端管理.*?  请选择: } main-menu-after-delete
           send "0\r"
           wait_for {已退出} exit-message
           expect { eof {} timeout { puts stderr "timeout waiting for delete exit"; exit 37 } }
@@ -1410,8 +1410,8 @@ jobs:
             }
           }
           spawn $env(PRS_COMMAND)
-          wait_for {请选择 \[0-10\]} main-menu
-          send "2\r"
+          wait_for {服务端管理.*?  请选择: } main-menu
+          send "6\r"
           wait_for {请选择配置} profile-menu
           wait_for {请选择} profile-prompt
           send "$env(PROFILE_NUMBER)\r"
@@ -1428,9 +1428,9 @@ jobs:
           wait_for {启用 H2MUX padding} padding
           send "\r"
           wait_for {配置更改成功} change-success
-          wait_for {按回车返回主菜单} change-result-page
+          wait_for {按回车继续} change-result-page
           send "\r"
-          wait_for {请选择 \[0-10\]} main-menu-return
+          wait_for {服务端管理.*?  请选择: } main-menu-return
           send "0\r"
           wait_for {已退出} exit-message
           expect { eof {} timeout { puts stderr "timeout waiting for H2MUX edit exit"; exit 53 } }
