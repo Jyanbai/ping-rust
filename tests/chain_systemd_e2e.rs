@@ -1822,6 +1822,24 @@ fn run_acceptance(harness: &mut Harness) -> TestResult {
     assert_eq!(rules[1]["id"], youtube);
     assert!(rules[1]["target"]["Chain"].is_string());
 
+    harness.set_stage("walking every routing menu screen and printing it for review");
+    let screens = repo_dir.join("tests/routing_menu_screens.exp");
+    run_status(
+        Command::new("expect")
+            .arg(&screens)
+            .arg(&ping_rust)
+            .arg(&uri_invalid)
+            .env("LC_ALL", "C.UTF-8")
+            .env("PING_RUST_CHAIN_TEST_URL", &success_url)
+            .stdin(Stdio::null()),
+        "PTY routing menu screen walk",
+    )?;
+    let walked: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
+    assert_eq!(
+        walked["chain_proxy"], concurrent["chain_proxy"],
+        "the screen walk must remove everything it added"
+    );
+
     harness.set_stage("removing the all-traffic route");
     run_menu(
         &expect_script,
