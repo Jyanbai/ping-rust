@@ -481,6 +481,15 @@ async fn renew_domains(
     Ok(outcome)
 }
 
+/// 使用自动申请证书的节点名称；没有受管状态时为空。
+pub(crate) fn nodes_using_automatic_certificates() -> Result<Vec<String>> {
+    Ok(Store::system()
+        .domains_in_use(&load_profiles()?)
+        .into_values()
+        .flatten()
+        .collect())
+}
+
 fn load_profiles() -> Result<Vec<config::ManagedProfile>> {
     if !Path::new(utils::STATE_FILE).exists() {
         return Ok(Vec::new());

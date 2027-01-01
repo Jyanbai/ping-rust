@@ -2383,7 +2383,7 @@ async fn update_menu() -> Result<MenuControl> {
         match selected {
             0 => {
                 let executable_before_update = std::env::current_exe();
-                let updated = cli::run_self_update(None, false).await?;
+                let updated = cli::run_self_update(None, false, false).await?;
                 if updated && !io::stdin().is_terminal() {
                     println!("已更新到新版本；请手动重新运行 sudo prs");
                     return Ok(MenuControl::Exit);
@@ -2451,30 +2451,68 @@ fn service_menu() -> Result<()> {
     cli::execute_service(action)
 }
 
+/// 删除配置的确认文字；有恢复备份时保留的旧配置时逐个列出，它们会一并删除。
+fn purge_prompt(pre_restore: &[std::path::PathBuf]) -> String {
+    if pre_restore.is_empty() {
+        return "同时永久删除 /etc/shoes 配置与凭据？".to_owned();
+    }
+    let mut prompt =
+        "恢复备份时自动保留的旧配置也含全部节点凭据，删除配置时会一并删除：\n".to_owned();
+    for directory in pre_restore {
+        prompt.push_str(&format!("  {}\n", directory.display()));
+    }
+    prompt.push_str("同时永久删除 /etc/shoes 配置与凭据，以及上面这些旧配置？");
+    prompt
+}
+
 fn uninstall_menu() -> Result<()> {
     if !input::confirm("确认卸载 shoes？默认保留 /etc/shoes 配置", false)? {
         return Ok(());
     }
-    let purge = input::confirm("同时永久删除 /etc/shoes 配置与凭据？", false)?;
+    let pre_restore = operations::pre_restore_directories()?;
+    let purge = input::confirm(purge_prompt(&pre_restore), false)?;
     crate::utils::require_linux_root()?;
     let _lock = crate::utils::exclusive_lock(std::path::Path::new(crate::utils::LOCK_FILE))?;
     let renewal_removed = crate::acme::timer::remove()?;
     let unit_removed = service::uninstall_unit()?;
     let binary_removed = installer::uninstall_binary()?;
     let aliases_removed = crate::utils::remove_command_aliases()?;
-    if purge && std::path::Path::new(crate::utils::CONFIG_DIR).exists() {
-        std::fs::remove_dir_all(crate::utils::CONFIG_DIR)?;
-    }
+    let pre_restore_removed = if purge {
+        operations::purge_config(&pre_restore)?
+    } else {
+        Vec::new()
+    };
     println!(
         "卸载完成：二进制={}，systemd={}，快捷命令清理={}，配置清理={}，证书续期定时器清理={}",
         binary_removed, unit_removed, aliases_removed, purge, renewal_removed
     );
+    for directory in pre_restore_removed {
+        println!("已删除恢复备份时保留的旧配置：{}", directory.display());
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn purge_prompt_lists_pre_restore_directories() {
+        assert_eq!(purge_prompt(&[]), "同时永久删除 /etc/shoes 配置与凭据？");
+        let prompt = purge_prompt(&[
+            std::path::PathBuf::from("/etc/shoes.pre-restore-100"),
+            std::path::PathBuf::from("/etc/shoes.pre-restore-200"),
+        ]);
+        assert!(
+            prompt.contains("  /etc/shoes.pre-restore-100\n"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("  /etc/shoes.pre-restore-200\n"),
+            "{prompt}"
+        );
+        assert!(prompt.ends_with("以及上面这些旧配置？"), "{prompt}");
+    }
 
     #[tokio::test]
     async fn failed_sni_source_allows_default_source_to_complete() {

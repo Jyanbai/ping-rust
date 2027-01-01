@@ -551,7 +551,7 @@ sudo ping-rust self-update
 
 主菜单 `6) 更新` 打开统一更新中心：可以更新 ping-rust、安装 ping-rust 已验证的 shoes 固定版本，或检查 ping-rust、shoes 与 upstream 状态。推荐使用验证过的固定提交；GitHub Release 是高级选项。
 
-`update` 只更新 shoes 内核；`self-update` 更新 ping-rust 本身。`--allow-downgrade` 只用于 `update`，即 shoes 内核降级；安装已知较低的 shoes GitHub Release 时需要显式使用该参数：
+`update` 只更新 shoes 内核；`self-update` 更新 ping-rust 本身。两者的 `--allow-downgrade` 都表示明确允许降级：`update` 安装已知较低的 shoes GitHub Release 时需要它；`self-update` 在有节点使用自动申请的证书（`--acme`）时，换到没有证书续期功能的 v0.3.7 及更早版本需要它，否则会拒绝，因为降级后续期定时器会一直失败，证书到期后这些节点在客户端会校验失败。`--force` 只表示重新安装同一版本，不会放行这类降级。
 
 ```bash
 sudo ping-rust self-update --version v0.2.2
@@ -612,7 +612,7 @@ sudo ping-rust backup ./shoes-backup.tar.gz
 sudo ping-rust restore ./shoes-backup.tar.gz
 ```
 
-备份包含 VLESS-ENC 服务端 decryption 密钥，请按私钥标准保管。备份还包含其他私钥、UUID 和密码，文件权限为 `0600`，请加密保存。恢复过程拒绝绝对路径、`..`、符号链接和特殊文件；新配置未通过 shoes 校验时会自动恢复旧目录。成功恢复后，旧目录仍保留为 `/etc/shoes.pre-restore-<时间戳>`，确认无误后再手动清理。
+备份包含 VLESS-ENC 服务端 decryption 密钥，请按私钥标准保管。备份还包含其他私钥、UUID 和密码，文件权限为 `0600`，请加密保存。恢复过程拒绝绝对路径、`..`、符号链接和特殊文件；新配置未通过 shoes 校验时会自动恢复旧目录。恢复后会重启 shoes 并确认服务保持运行；启动失败（例如备份里的端口已被其他程序占用）时自动恢复旧目录并重启原服务，命令返回失败。成功恢复后，旧目录仍保留为 `/etc/shoes.pre-restore-<时间戳>`，确认无误后再手动清理；`uninstall --purge` 也会删除这些目录。
 
 ## 文件位置与权限
 
@@ -628,7 +628,7 @@ sudo ping-rust restore ./shoes-backup.tar.gz
 | `/run/lock/ping-rust.lock` | 配置操作进程间互斥 | `0600` |
 | `/etc/systemd/system/shoes.service` | systemd unit | `0644` |
 
-卸载默认保留 `/etc/shoes`。只有 `uninstall --purge` 或菜单二次确认才会删除配置。
+卸载默认保留 `/etc/shoes`。只有 `uninstall --purge` 或菜单二次确认才会删除配置，同时删除恢复备份时自动保留的 `/etc/shoes.pre-restore-<时间戳>` 目录（菜单会先逐个列出）；名称不符合这个格式的目录、符号链接和你自己做的备份文件不会动。
 
 ## 故障排查
 
