@@ -417,12 +417,30 @@ jobs:
           expect -re {服务端管理.*?  请选择: }
           send "5\r"
           expect -re {已安装协议配置}
-          expect -re {端口: [^\r\n]*25447}
-          send "2\r"
-          expect -re {协议 \(protocol\)[^\r\n]*= anytls}
+          # 列表按协议分组：找到 AnyTLS 那一行的序号；同一协议多个节点时再在端口页选 25447。
+          expect -re {([0-9]+)(?:\x1b\[[0-9;]*m)*\) AnyTLS - 端口: [^\r\n]*25447}
+          set anytls_group $expect_out(1,string)
+          expect -re {请选择 \[0-[0-9]+/a/b\]}
+          send "$anytls_group\r"
+          expect {
+            -re {([0-9]+)(?:\x1b\[[0-9;]*m)*\) 端口 (?:\x1b\[[0-9;]*m)*25447} {
+              set anytls_port $expect_out(1,string)
+              expect -re {请选择要查看的端口}
+              send "$anytls_port\r"
+              exp_continue
+            }
+            -re {AnyTLS 配置详情} {}
+            timeout {
+              puts stderr "AnyTLS Reality details missing"
+              exit 55
+            }
+          }
           expect -re {未生成标准分享链接}
           expect -re {按回车继续}
           send "\r"
+          expect -re {已安装协议配置}
+          expect -re {请选择 \[0-[0-9]+/a/b\]}
+          send "0\r"
           expect -re {服务端管理.*?  请选择: }
           send "0\r"
           expect {
