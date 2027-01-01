@@ -358,6 +358,12 @@ fn parse_vmess(input: &str) -> Result<ChainNode> {
         .filter(|port| (1..=65535).contains(port))
         .context("VMess 端口必须在 1..=65535 范围内")?;
     let host = field("add")?;
+    // 有些生成器把 IPv6 写成 `[2001:db8::1]`，去掉方括号后再统一加一层。
+    let host = host
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .filter(|inner| inner.contains(':'))
+        .unwrap_or(host);
     let url = Url::parse(&format!(
         "http://{}:{port}",
         if host.contains(':') {
@@ -509,6 +515,13 @@ fn parse_vless(input: &str) -> Result<ChainNode> {
     {
         bail!("暂不支持 VLESS Encryption 作为链式出口");
     }
+    // fm 是 Sudoku 外观参数；当作普通 VLESS 保存会添加成功但连不上。
+    if url
+        .query_pairs()
+        .any(|(name, _)| name.eq_ignore_ascii_case("fm"))
+    {
+        bail!("当前链式代理出口不支持 Sudoku 外观（fm 参数），不能当作普通 VLESS 导入");
+    }
     let user_id = decode_component(url.username())?;
     Uuid::parse_str(&user_id).context("VLESS 用户 ID 必须是有效 UUID")?;
     let transport = query.get("type").map(String::as_str).unwrap_or("tcp");
@@ -605,7 +618,15 @@ fn wrap_transport(
     query: &BTreeMap<String, String>,
 ) -> Result<ShoesClientProtocol> {
     match transport {
-        "tcp" => Ok(protocol),
+        "tcp" => {
+            if let Some(header) = query
+                .get("headertype")
+                .filter(|header| !header.is_empty() && *header != "none")
+            {
+                bail!("当前链式代理不支持 TCP headerType={header} 伪装，不能当作普通 TCP 导入");
+            }
+            Ok(protocol)
+        }
         "ws" | "websocket" => {
             let path = query.get("path").cloned().unwrap_or_else(|| "/".to_owned());
             if !path.starts_with('/')
