@@ -364,7 +364,7 @@ impl SecureTarget {
         ensure_chain_proxy_matches_state(
             &snapshot.servers,
             &state,
-            &crate::users::profile_routes(directory)?,
+            &crate::users::user_nodes(directory)?,
         )?;
         Ok(Self {
             state,

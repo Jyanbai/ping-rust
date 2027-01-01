@@ -60,6 +60,13 @@ pub(crate) fn profile_routes(directory: &Path) -> Result<BTreeMap<Uuid, config::
         .collect())
 }
 
+/// 配置目录里用户数据有记录的节点：这些节点的 shoes 规则可以是单用户路由。
+pub(crate) fn user_nodes(directory: &Path) -> Result<BTreeSet<Uuid>> {
+    Ok(store::load(&directory.join(store::USERS_FILE_NAME))?
+        .map(|file| file.users.into_keys().collect())
+        .unwrap_or_default())
+}
+
 /// 解析路由：global、direct、node:名称、chain:名称、pool:名称（名称也可以写 UUID）。
 pub(crate) fn parse_route(text: &str, chain: &ChainProxyState) -> Result<UserRoute> {
     let text = text.trim();
@@ -583,8 +590,9 @@ fn remove_pending(id: Uuid) -> Result<()> {
 }
 
 /// 设置单用户路由并立刻写进 shoes 配置；优先于全局分流规则。
-/// 先保存用户数据再改配置：中途失败时配置仍是全局规则，一致性检查放行，
-/// 下次改全局分流时再按用户数据写入；改配置失败时把用户数据改回原来的路由。
+/// 先保存用户数据再改配置；改配置失败时把用户数据改回原来的路由。中途中断时配置里还是
+/// 旧路由，一致性检查照样放行（用户节点的规则可以是任何一种路由的写法），重新运行
+/// `users route` 或下次改全局分流时按用户数据写入。
 pub(crate) async fn set_route(id: Uuid, route: UserRoute) -> Result<()> {
     utils::require_linux_root()?;
     let previous = {

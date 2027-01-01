@@ -856,49 +856,74 @@ async fn user_routes_survive_global_routing_changes_and_protect_their_target() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
     let (state, _) = write_fixture(path).await;
-    let node = crate::chain_proxy::parse_share_uri("socks5://127.0.0.1:18081#exit").unwrap();
-    let node_id = node.id;
-    drop(
-        update_chain_proxy_at(path, ChainProxyChange::Add(node), lock(path), false)
-            .await
-            .unwrap(),
-    );
+    let first = crate::chain_proxy::parse_share_uri("socks5://127.0.0.1:18081#exit-a").unwrap();
+    let second = crate::chain_proxy::parse_share_uri("socks5://127.0.0.1:18082#exit-b").unwrap();
+    let (a, b) = (first.id, second.id);
+    for change in [
+        ChainProxyChange::Add(first),
+        ChainProxyChange::Add(second),
+        ChainProxyChange::SetEnabled(true),
+    ] {
+        drop(
+            update_chain_proxy_at(path, change, lock(path), false)
+                .await
+                .unwrap(),
+        );
+    }
     let routed = state.profiles[1].id;
-    let users = |route: Value| {
-        let file = json!({"version": 1, "users": {routed.to_string(): {"name": "default", "route": route}}});
+    // 和 users route 一样的顺序：先写用户数据，再改这个节点的配置。
+    let set_route = |route: Option<ProfileRoute>| async move {
+        let json = match &route {
+            None => json!({"type": "global"}),
+            Some(ProfileRoute::Direct) => json!({"type": "direct"}),
+            Some(ProfileRoute::Node(id)) => json!({"type": "node", "id": id}),
+            Some(ProfileRoute::Chain(id)) => json!({"type": "chain", "id": id}),
+            Some(ProfileRoute::Pool(id)) => json!({"type": "pool", "id": id}),
+        };
+        let file = json!({"version": 1, "users": {routed.to_string(): {"name": "default", "route": json}}});
         fs::write(path.join("ping-rust-users.json"), file.to_string()).unwrap();
+        update_profile_at(path, routed, ProfileChange::Route(route), lock(path), false)
+            .await
+            .map(drop)
     };
-    users(json!({"type": "node", "id": node_id}));
-    let route = ProfileRoute::Node(node_id);
-    drop(
-        update_profile_at(
-            path,
-            routed,
-            ProfileChange::Route(Some(route.clone())),
-            lock(path),
-            false,
-        )
-        .await
-        .unwrap(),
-    );
-    let current = load_state_from(&path.join("ping-rust-state.json")).unwrap();
-    let own =
-        crate::yaml::to_value(render_profile_route(&current.chain_proxy, &route).unwrap()).unwrap();
+    let current = || load_state_from(&path.join("ping-rust-state.json")).unwrap();
+    let rendered = |route: &ProfileRoute| {
+        crate::yaml::to_value(render_profile_route(&current().chain_proxy, route).unwrap()).unwrap()
+    };
+    let global = || crate::yaml::to_value(chain_proxy_rules(&current())).unwrap();
+
+    // 链式代理开着时：node A → node B → 全局 → 直连 → node A 都能改。
+    set_route(Some(ProfileRoute::Node(a))).await.unwrap();
+    assert!(read_entries(path)[1]["rules"] == rendered(&ProfileRoute::Node(a)));
+    set_route(Some(ProfileRoute::Node(b))).await.unwrap();
+    assert!(read_entries(path)[1]["rules"] == rendered(&ProfileRoute::Node(b)));
+    set_route(None).await.unwrap();
+    assert!(read_entries(path)[1]["rules"] == global());
+    set_route(Some(ProfileRoute::Direct)).await.unwrap();
+    set_route(Some(ProfileRoute::Node(a))).await.unwrap();
+    let own = rendered(&ProfileRoute::Node(a));
     assert!(read_entries(path)[1]["rules"] == own);
 
     // 改全局分流：其他节点跟着变，用户节点保持自己的路由。
-    let result = update_chain_proxy_at(path, ChainProxyChange::SetEnabled(true), lock(path), false)
-        .await
-        .unwrap();
-    let global = crate::yaml::to_value(chain_proxy_rules(&result.state)).unwrap();
-    drop(result);
+    let rule = crate::chain_proxy::RoutingRule {
+        id: Uuid::new_v4(),
+        name: "docs".to_owned(),
+        enabled: true,
+        masks: vec!["203.0.113.0/24".to_owned()],
+        target: crate::chain_proxy::RouteTarget::Direct,
+    };
+    drop(
+        update_chain_proxy_at(path, ChainProxyChange::AddRule(rule), lock(path), false)
+            .await
+            .unwrap(),
+    );
     let entries = read_entries(path);
-    assert!(entries[0]["rules"] == global && entries[2]["rules"] == global);
+    assert!(entries[0]["rules"] == global() && entries[2]["rules"] == global());
     assert!(entries[1]["rules"] == own);
     assert!(read_yaml::<Value>(&profile_file(path, &state.profiles[1]))["rules"] == own);
 
     // 还有用户路由指向这个链式节点时不能删除它。
-    let error = update_chain_proxy_at(path, ChainProxyChange::Delete(node_id), lock(path), false)
+    let error = update_chain_proxy_at(path, ChainProxyChange::Delete(a), lock(path), false)
         .await
         .err()
         .unwrap();
@@ -907,17 +932,27 @@ async fn user_routes_survive_global_routing_changes_and_protect_their_target() {
         "{error:#}"
     );
 
-    // 改回全局规则后用户节点和其他节点一样，链式节点也可以删除了。
+    // 写完用户数据、还没改配置时中断：其他操作不受影响，下次改全局分流时按用户数据写入。
+    let file = json!({"version": 1, "users": {routed.to_string(): {"name": "default", "route": {"type": "node", "id": b}}}});
+    fs::write(path.join("ping-rust-users.json"), file.to_string()).unwrap();
+    let name = ProfileChange::Name("renamed".to_owned());
     drop(
-        update_profile_at(path, routed, ProfileChange::Route(None), lock(path), false)
+        update_profile_at(path, state.profiles[0].id, name, lock(path), false)
             .await
             .unwrap(),
     );
-    assert!(read_entries(path)[1]["rules"] == global);
-    users(json!({"type": "global"}));
     drop(
-        update_chain_proxy_at(path, ChainProxyChange::Delete(node_id), lock(path), false)
+        update_chain_proxy_at(path, ChainProxyChange::Delete(a), lock(path), false)
             .await
             .unwrap(),
     );
+    assert!(read_entries(path)[1]["rules"] == rendered(&ProfileRoute::Node(b)));
+
+    // 没有用户数据记录的节点照常按全局规则比对。
+    fs::remove_file(path.join("ping-rust-users.json")).unwrap();
+    let error = update_chain_proxy_at(path, ChainProxyChange::SetEnabled(false), lock(path), false)
+        .await
+        .err()
+        .unwrap();
+    assert!(format!("{error:#}").contains("不一致"), "{error:#}");
 }

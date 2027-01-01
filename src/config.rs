@@ -67,7 +67,9 @@ use commit::{
 use commit::{commit_prepared, commit_prepared_with_state_writer};
 use managed_yaml::ManagedYaml;
 pub(crate) use routing::{chain_value, ProfileRoute};
-use routing::{render_legacy_rules, render_profile_route, render_rules};
+use routing::{
+    is_profile_route_rendering, render_legacy_rules, render_profile_route, render_rules,
+};
 use schema::{
     default_h3_alpn, ChainRule, InnerProtocol, NaiveUser, QuicSettings, RealityTarget,
     ServerConfig, ServerProtocol, ServerRule, ShadowTlsHandshake, ShadowTlsTarget,
@@ -932,22 +934,21 @@ fn normalize_h2mux(rules: &mut [ServerRule]) {
     }
 }
 
-/// `routes` 是用户数据里的单用户路由：这些节点的规则等于自己的路由时不参与全局规则比对；
-/// 其余节点（包括路由还没写进配置的用户节点）照常按全局规则比对。
+/// `user_nodes` 是用户数据里有记录的节点：它们的规则可以是任何一种单用户路由的写法，
+/// 不参与全局规则的比对。用户数据和配置里的路由暂时不一致（例如改路由中途中断）时也放行，
+/// 下次改路由或改全局分流时按用户数据重写。其余节点照常按全局规则比对。
 fn ensure_chain_proxy_matches_state(
     servers: &[ServerConfig],
     state: &ManagedState,
-    routes: &BTreeMap<Uuid, ProfileRoute>,
+    user_nodes: &BTreeSet<Uuid>,
 ) -> Result<()> {
     state.chain_proxy.validate().context("链式代理状态无效")?;
     let mut servers = servers
         .iter()
         .zip(&state.profiles)
         .filter(|(server, profile)| {
-            routes
-                .get(&profile.id)
-                .and_then(|route| render_profile_route(&state.chain_proxy, route))
-                .is_none_or(|rendered| rendered != server.rules)
+            !(user_nodes.contains(&profile.id)
+                && is_profile_route_rendering(&server.rules, &state.chain_proxy))
         })
         .map(|(server, _)| server.clone())
         .collect::<Vec<_>>();
@@ -1244,8 +1245,8 @@ async fn generate_inner_with_lock(
         snapshot.check_copies(&state.profiles)?;
         ensure_servers_match_state(&snapshot.servers, &state.profiles)
             .context("配置文件与管理状态不一致；请先备份并修复，ping-rust 不会覆盖现有配置")?;
-        let routes = crate::users::profile_routes(managed_directory)?;
-        ensure_chain_proxy_matches_state(&snapshot.servers, &state, &routes)?;
+        let user_nodes = crate::users::user_nodes(managed_directory)?;
+        ensure_chain_proxy_matches_state(&snapshot.servers, &state, &user_nodes)?;
         utils::ensure_directory(managed_directory, 0o700)?;
     }
     validate_generation_conflicts(&request, &state.profiles)?;
@@ -1438,8 +1439,8 @@ pub(crate) fn preflight_profile_change(id: Uuid, change: &ProfileChange) -> Resu
     let mut servers = load_servers(Path::new(utils::CONFIG_FILE))?;
     ensure_servers_match_state(&servers, &state.profiles)
         .context("配置文件与管理状态不一致；请先备份并修复，ping-rust 不会覆盖现有配置")?;
-    let routes = crate::users::profile_routes(Path::new(utils::CONFIG_DIR))?;
-    ensure_chain_proxy_matches_state(&servers, &state, &routes)?;
+    let user_nodes = crate::users::user_nodes(Path::new(utils::CONFIG_DIR))?;
+    ensure_chain_proxy_matches_state(&servers, &state, &user_nodes)?;
     validate_profile_change(&state, index, id, change)?;
     if let ProfileChange::Route(route) = change {
         route_change_rules(&state, route.as_ref())?;
@@ -1487,7 +1488,7 @@ async fn update_profile_at(
     ensure_chain_proxy_matches_state(
         &snapshot.servers,
         &state,
-        &crate::users::profile_routes(directory)?,
+        &crate::users::user_nodes(directory)?,
     )?;
 
     validate_profile_change(&state, index, id, &change)?;
@@ -1640,7 +1641,7 @@ async fn clone_profile_at(
     ensure_chain_proxy_matches_state(
         &snapshot.servers,
         &state,
-        &crate::users::profile_routes(directory)?,
+        &crate::users::user_nodes(directory)?,
     )?;
     preflight_clone(&state, &request)?;
     let index = state
@@ -2753,7 +2754,7 @@ async fn ensure_profile_files_at(directory: &Path, validate_with_shoes: bool) ->
     ensure_chain_proxy_matches_state(
         &snapshot.servers,
         &state,
-        &crate::users::profile_routes(directory)?,
+        &crate::users::user_nodes(directory)?,
     )?;
     if complete && !socks5::listen_migration_pending(state_path)? {
         return Ok(false);
@@ -2782,7 +2783,7 @@ pub(crate) fn prepare_managed_snapshot(
     ensure_chain_proxy_matches_state(
         &snapshot.servers,
         &state,
-        &crate::users::profile_routes(directory)?,
+        &crate::users::user_nodes(directory)?,
     )
     .context("备份内容不一致")?;
     ensure_chain_proxy_has_no_direct_udp_path(&state, quic_udp_routing_blocker)
@@ -3216,7 +3217,7 @@ async fn update_chain_proxy_at(
     ensure_chain_proxy_matches_state(
         &snapshot.servers,
         &state,
-        &crate::users::profile_routes(directory)?,
+        &crate::users::user_nodes(directory)?,
     )?;
     state.chain_proxy.apply(change)?;
     ensure_installed_chain_quic_udp_routing(&state).await?;
@@ -3274,7 +3275,7 @@ async fn delete_profile_at(
     ensure_chain_proxy_matches_state(
         &snapshot.servers,
         &state,
-        &crate::users::profile_routes(directory)?,
+        &crate::users::user_nodes(directory)?,
     )?;
     snapshot.remove(index);
     let profile = state.profiles.remove(index);
@@ -3725,7 +3726,7 @@ pub(crate) fn validate_managed_snapshot(
     ensure_chain_proxy_matches_state(
         &snapshot.servers,
         &state,
-        &crate::users::profile_routes(state_path.parent().unwrap_or(Path::new(".")))?,
+        &crate::users::user_nodes(state_path.parent().unwrap_or(Path::new(".")))?,
     )
     .context("备份内容不一致")?;
     ensure_chain_proxy_has_no_direct_udp_path(&state, quic_udp_routing_blocker)
@@ -4304,7 +4305,7 @@ mod tests {
             .unwrap();
         let mut servers = vec![first, second];
         apply_chain_proxy_rules(&mut servers, &state);
-        ensure_chain_proxy_matches_state(&servers, &state, &BTreeMap::new()).unwrap();
+        ensure_chain_proxy_matches_state(&servers, &state, &BTreeSet::new()).unwrap();
         let yaml = crate::yaml::to_string(&servers).unwrap();
         validate_yaml(&yaml).unwrap();
         assert_eq!(yaml.matches("client_chains:").count(), 4);
@@ -4319,9 +4320,9 @@ mod tests {
             .chain_proxy
             .apply(ChainProxyChange::SetEnabled(false))
             .unwrap();
-        assert!(ensure_chain_proxy_matches_state(&servers, &state, &BTreeMap::new()).is_err());
+        assert!(ensure_chain_proxy_matches_state(&servers, &state, &BTreeSet::new()).is_err());
         apply_chain_proxy_rules(&mut servers, &state);
-        ensure_chain_proxy_matches_state(&servers, &state, &BTreeMap::new()).unwrap();
+        ensure_chain_proxy_matches_state(&servers, &state, &BTreeSet::new()).unwrap();
         let direct_yaml = crate::yaml::to_string(&servers).unwrap();
         assert!(!direct_yaml.contains("client_chains:"));
         assert_eq!(direct_yaml.matches("allow-all-direct").count(), 2);

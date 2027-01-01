@@ -123,7 +123,7 @@ fn legacy_config_yaml_reads_back_and_reserializes_identically() {
     assert_eq!(servers.len(), expected.as_array().unwrap().len());
     let state = load_state_from(&fixture_root().join("compat/state.json")).unwrap();
     ensure_servers_match_state(&servers, &state.profiles).unwrap();
-    ensure_chain_proxy_matches_state(&servers, &state, &BTreeMap::new()).unwrap();
+    ensure_chain_proxy_matches_state(&servers, &state, &std::collections::BTreeSet::new()).unwrap();
     let yaml = to_yaml(&servers);
     validate_yaml(&yaml).unwrap();
     assert_eq!(yaml_to_json(&yaml), expected);
@@ -238,7 +238,7 @@ fn golden_chain_v2_config_is_semantically_unchanged() {
         server.rules = direct_rules();
     }
     apply_chain_proxy_rules(&mut servers, &state);
-    ensure_chain_proxy_matches_state(&servers, &state, &BTreeMap::new()).unwrap();
+    ensure_chain_proxy_matches_state(&servers, &state, &std::collections::BTreeSet::new()).unwrap();
     let rendered = yaml_to_json(&to_yaml(&servers));
     let wildcard_rules = rendered
         .as_array()
