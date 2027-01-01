@@ -1,5 +1,7 @@
 """Probe Mihomo certificate pin candidates and unmodified ping-rust exports."""
 
+import base64
+import binascii
 import json
 import os
 import re
@@ -9,6 +11,7 @@ import sys
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 import tls_client_acceptance as tls
 
@@ -16,10 +19,28 @@ import tls_client_acceptance as tls
 SPELLINGS = ("hex-lower", "hex-upper", "colon-lower", "colon-upper")
 PIN_CASES = ("matching-leaf", "wrong-pin", "different-key", "same-key-reissued", "mismatched-name")
 PRODUCT_EXPORT, PRODUCT_REISSUED = "product-export", "product-export/reissued"
+# #205：候选分享链接 = `prs url --allow-insecure` 的原样输出去掉跳过校验的参数，只写 pin；
+# 写进 Mihomo file provider，由固定版本的链接转换器原样解析。
+URI_CASES = {"uri/matching-leaf": "matching-leaf", "uri/no-pin": "no-pin",
+             "uri/wrong-pin": "wrong-pin", "uri/same-key-reissued": "same-key-reissued"}
+URI_MATCHING, URI_NO_PIN, URI_WRONG_PIN, URI_REISSUED = URI_CASES
 CANDIDATES = {
     "no-pin": "no-pin", **{f"{spelling}/{case}": case for spelling in SPELLINGS for case in PIN_CASES},
-    PRODUCT_EXPORT: "matching-leaf", PRODUCT_REISSUED: "same-key-reissued",
+    PRODUCT_EXPORT: "matching-leaf", PRODUCT_REISSUED: "same-key-reissued", **URI_CASES,
 }
+URI_SCHEMES = {
+    "hysteria2": "hysteria2", "tuic": "tuic", "trojan-tls": "trojan", "anytls": "anytls",
+    "vless-tls": "vless", "vless-ws-tls": "vless", "vmess-ws-tls": "vmess",
+}
+URI_PIN_FIELDS = {
+    "hysteria2": "pinSHA256", "tuic": "pcs", "trojan-tls": "pcs", "anytls": "hpkp",
+    "vless-tls": "pcs", "vless-ws-tls": "pcs", "vmess-ws-tls": "pcs",
+}
+# 按 Mihomo v1.19.33 common/convert 源码，只有这五种链接的 pin 会交给 fingerprint；
+# VMess JSON 和 TUIC 不读 pin，预期以证书错误被拒（证明不会降级为跳过校验）。
+URI_PIN_HONOURED = frozenset({"hysteria2", "vless-tls", "vless-ws-tls", "trojan-tls", "anytls"})
+URI_INSECURE_FLAGS = ("insecure", "allowInsecure")
+URI_GROUP, URI_PROVIDER = "uri-probe", "uri"
 PASS_EVIDENCE = {
     "no-pin": {"certificate"}, "matching-leaf": {"marker"}, "wrong-pin": {"pin-mismatch"},
     "different-key": {"pin-mismatch"}, "same-key-reissued": {"pin-mismatch"},
@@ -56,10 +77,16 @@ class Results:
         self.record("-", "-", "fail", "cleanup")
 
 
+def expected_case(slug, candidate):
+    if candidate in URI_CASES and slug not in URI_PIN_HONOURED:
+        return "no-pin"
+    return CANDIDATES.get(candidate)
+
+
 def matrix_status(rows):
     expected = {(protocol, candidate) for protocol in tls.PROTOCOLS for candidate in CANDIDATES}
     observed = {(row["protocol"], row["candidate"]) for row in rows if row["verdict"] == "pass"
-                and row["evidence"] in PASS_EVIDENCE.get(CANDIDATES.get(row["candidate"]), ())}
+                and row["evidence"] in PASS_EVIDENCE.get(expected_case(row["protocol"], row["candidate"]), ())}
     return int(len(rows) != len(expected) or observed != expected)
 
 
@@ -83,12 +110,12 @@ def candidate_verdict(case, observed):
     return ("fail", phase) if status else ("pass", evidence)
 
 
-def route_evidence(trace, outbound):
+def route_evidence(trace, outbound, used=None):
     origin = rf"{re.escape(tls.LOOPBACK)}:\d+ --> {re.escape(tls.LOOPBACK)}:{tls.ORIGIN_PORT}"
     routes = re.findall(rf"\[TCP\] (?:dial (\S+) \(match ([^)]*)\) ({origin}) error: (.*)"
                         rf"|{origin} match (\S+) using ([^\s\"]+)\"?[ \t]*$)",
                         trace, re.M)
-    if len(routes) == 1 and routes[0][-2:] == ("Match", outbound):
+    if len(routes) == 1 and routes[0][-2:] == ("Match", used or outbound):
         return True, None
 
     rejections = set()
@@ -235,6 +262,55 @@ def product_config(ping_rust, work, node):
                                       for key, value in routing_config(node.name).items())
 
 
+def legacy_uri(ping_rust, work, node):
+    shared = tls.checked([*tls.SUDO, ping_rust, "url", node.profile, "--server-address", tls.LOOPBACK,
+                          "--allow-insecure"], "export", log=work / "uri-legacy-cli")
+    lines = shared.splitlines()
+    if len(lines) != 1 or not lines[0]:
+        raise tls.Failure("export")
+    return lines[0]
+
+
+def pinned_uri(legacy, slug, digest=None):
+    """Drop the legacy skip-verification flags and add only the pin; returns (uri, proxy name)."""
+    try:
+        if slug == "vmess-ws-tls":
+            prefix = "vmess://"
+            if not legacy.startswith(prefix):
+                raise ValueError
+            payload = json.loads(base64.b64decode(legacy[len(prefix):], validate=True))
+            if payload.pop("insecure") != "1" or "pcs" in payload or not payload["ps"]:
+                raise ValueError
+            if digest is not None:
+                payload["pcs"] = digest
+            encoded = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()
+            return prefix + base64.b64encode(encoded).decode(), payload["ps"]
+        parts = urlsplit(legacy)
+        query = parse_qsl(parts.query, keep_blank_values=True, strict_parsing=True)
+        flags = sorted((key, value) for key, value in query if key in URI_INSECURE_FLAGS)
+        name = unquote(parts.fragment)
+        if (parts.scheme != URI_SCHEMES[slug] or flags != sorted((flag, "1") for flag in URI_INSECURE_FLAGS)
+                or any(key in {"allow_insecure", *URI_PIN_FIELDS.values()} for key, _ in query) or not name):
+            raise ValueError
+        query = [(key, value) for key, value in query if key not in URI_INSECURE_FLAGS]
+        if digest is not None:
+            query.append((URI_PIN_FIELDS[slug], digest))
+        return urlunsplit(parts._replace(query=urlencode(query))), name
+    except (KeyError, TypeError, ValueError, binascii.Error):
+        raise tls.Failure("export") from None
+
+
+def uri_provider_path(label):
+    return f"./uri-providers/{label}.txt"
+
+
+def uri_config(label):
+    return {**routing_config(URI_GROUP),
+            "proxy-providers": {URI_PROVIDER: {"type": "file", "path": uri_provider_path(label),
+                                               "health-check": {"enable": False}}},
+            "proxy-groups": [{"name": URI_GROUP, "type": "select", "use": [URI_PROVIDER]}]}
+
+
 @dataclass(frozen=True)
 class Mihomo:
     binary: Path
@@ -252,9 +328,13 @@ class Mihomo:
         home.mkdir(mode=0o700)
         return cls(binary, home)
 
-    def observe(self, case, config, work, label, server, pid, *, outbound):
+    def observe(self, case, config, work, label, server, pid, *, outbound, provider=None, used=None):
         path, log = work / f"{label}.yaml", work / f"{label}.log"
         path.write_text(config, encoding="utf-8")
+        if provider is not None:
+            links = self.home / uri_provider_path(label)
+            links.parent.mkdir(mode=0o700, exist_ok=True)
+            links.write_text(provider + "\n", encoding="utf-8")
         env = {key: value for key, value in os.environ.items() if key not in {"SSL_CERT_FILE", "SSL_CERT_DIR"}}
         env.update(NO_COLOR="1", TERM="dumb")
         args = [self.binary, "-d", self.home, "-f", path]
@@ -269,7 +349,7 @@ class Mihomo:
             tls.require_service_pid(pid)
             result, alive = tls.request_via_socks(work, label, server, pid, client)
         trace = re.sub(r"\x1b\[[0-9;]*m", "", log.read_text(encoding="utf-8", errors="replace"))
-        attempted, rejection = route_evidence(trace, outbound)
+        attempted, rejection = route_evidence(trace, outbound, used)
         marker_case = tls.POSITIVE if case in {"matching-leaf", "mismatched-name"} and not rejection else tls.CERTIFICATE
         return replace(tls.observe_origin(marker_case, server, before, result, alive),
                        outbound_attempt=attempted, rejection=rejection)
@@ -289,12 +369,18 @@ def run_protocol(slug, protocol, port, ping_rust, work, backend, server, results
             results.record(slug, candidate, "fail", str(error))
         return
 
-    def probe(candidate, pid, config=None, *, outbound=None, phase=None):
+    def probe(candidate, pid, config=None, *, outbound=None, phase=None, uri=None):
         if phase is None:
             try:
-                case = CANDIDATES[candidate]
-                observed = backend.observe(case, config, work, candidate.replace("/", "-"), server, pid,
-                                           outbound=outbound)
+                case = expected_case(slug, candidate)
+                label = candidate.replace("/", "-")
+                extra = {}
+                if uri is not None:
+                    link, name = uri
+                    config = json.dumps(uri_config(label))
+                    extra = {"provider": link, "used": f"{URI_GROUP}[{name}]"}
+                observed = backend.observe(case, config, work, label, server, pid,
+                                           outbound=outbound, **extra)
                 verdict, evidence = candidate_verdict(case, observed)
             except tls.Failure as error:
                 if str(error) == "port-conflict":
@@ -319,6 +405,26 @@ def run_protocol(slug, protocol, port, ping_rust, work, backend, server, results
     if not product_passed:
         probe(PRODUCT_REISSUED, node.pid, phase="positive-control")
 
+    def probe_uri(candidate, pid, link=None, *, phase=None):
+        return probe(candidate, pid, outbound=URI_GROUP, phase=phase, uri=link)
+
+    honoured = slug in URI_PIN_HONOURED
+    try:
+        legacy = legacy_uri(ping_rust, work, node)
+        uri_links = {URI_MATCHING: pinned_uri(legacy, slug, digest), URI_NO_PIN: pinned_uri(legacy, slug),
+                     URI_WRONG_PIN: pinned_uri(legacy, slug, f"{int(digest[0], 16) ^ 1:x}{digest[1:]}")}
+    except tls.Failure as error:
+        uri_links, uri_phase = None, str(error)
+        for candidate in URI_CASES:
+            probe_uri(candidate, node.pid, phase=uri_phase)
+    else:
+        uri_passed = probe_uri(URI_MATCHING, node.pid, uri_links[URI_MATCHING])
+        uri_phase = None if uri_passed or not honoured else "positive-control"
+        for candidate in (URI_NO_PIN, URI_WRONG_PIN):
+            probe_uri(candidate, node.pid, uri_links[candidate], phase=uri_phase)
+        if uri_phase is not None:
+            probe_uri(URI_REISSUED, node.pid, phase=uri_phase)
+
     passing = {spelling for spelling in SPELLINGS if probe_candidate("matching-leaf", node.pid, digest, spelling)}
     probe_candidate("no-pin", node.pid, phase=None if passing else "positive-control")
     wrong_digest = f"{int(digest[0], 16) ^ 1:x}{digest[1:]}"
@@ -327,10 +433,11 @@ def run_protocol(slug, protocol, port, ping_rust, work, backend, server, results
                         phase=None if spelling in passing else "positive-control")
     for case in ("different-key", "same-key-reissued", "mismatched-name"):
         reuse_export = case == "same-key-reissued" and product_passed
+        reuse_uri = case == "same-key-reissued" and uri_links is not None and uri_phase is None
         for spelling in SPELLINGS:
             if spelling not in passing:
                 probe_candidate(case, node.pid, spelling=spelling, phase="positive-control")
-        if not (passing or reuse_export):
+        if not (passing or reuse_export or reuse_uri):
             continue
         entered = False
         try:
@@ -341,6 +448,8 @@ def run_protocol(slug, protocol, port, ping_rust, work, backend, server, results
                         probe_candidate(case, pid, fingerprint, spelling)
                 if reuse_export:
                     probe(PRODUCT_REISSUED, pid, exported, outbound=node.name)
+                if reuse_uri:
+                    probe_uri(URI_REISSUED, pid, uri_links[URI_MATCHING])
         except tls.Failure as error:
             if entered or str(error) in {"port-conflict", "restore-certificate"}:
                 raise
@@ -349,6 +458,8 @@ def run_protocol(slug, protocol, port, ping_rust, work, backend, server, results
                     probe_candidate(case, node.pid, spelling=spelling, phase=str(error))
             if reuse_export:
                 probe(PRODUCT_REISSUED, node.pid, phase=str(error))
+            if reuse_uri:
+                probe_uri(URI_REISSUED, node.pid, phase=str(error))
 
 
 def main():
