@@ -60,6 +60,12 @@ pub enum Command {
         #[command(subcommand)]
         command: crate::acme::Command,
     },
+    /// 多用户管理：每个用户一个独立节点，按端口统计流量、配额、到期和 IP 数
+    #[command(hide = true)]
+    Users {
+        #[command(subcommand)]
+        command: crate::users::Command,
+    },
     /// 管理现有 SOCKS5 节点
     Socks5 {
         #[command(subcommand)]
@@ -393,6 +399,7 @@ pub async fn run(cli: Cli) -> Result<()> {
     match cli.command.unwrap_or(Command::Menu) {
         Command::Sni { command } => crate::sni::run(command).await,
         Command::Acme { command } => crate::acme::run(command).await,
+        Command::Users { command } => crate::users::run(command).await,
         Command::Socks5 {
             command:
                 Socks5Command::Secure {
@@ -450,6 +457,8 @@ pub async fn run(cli: Cli) -> Result<()> {
             println!("安装成功：ping-rust {}", env!("CARGO_PKG_VERSION"));
             // 卸载时保留了配置、之后重新安装：还有节点使用自动证书就重建续期定时器。
             crate::acme::restore_timer_after_install(&report.destination);
+            // 用过用户管理就重建流量同步定时器和 nftables 规则。
+            crate::users::restore_after_install(&report.destination);
             if !no_bootstrap {
                 if !quiet {
                     println!("正在零输入部署默认 VLESS-REALITY（随机端口）...");
@@ -764,6 +773,7 @@ pub async fn run(cli: Cli) -> Result<()> {
             let _lock =
                 crate::utils::exclusive_lock(std::path::Path::new(crate::utils::LOCK_FILE))?;
             let renewal_removed = crate::acme::timer::remove()?;
+            let users_removed = crate::users::remove_for_uninstall();
             let unit_removed = service::uninstall_unit()?;
             let binary_removed = installer::uninstall_binary()?;
             let aliases_removed = crate::utils::remove_command_aliases()?;
@@ -773,8 +783,8 @@ pub async fn run(cli: Cli) -> Result<()> {
                 Vec::new()
             };
             println!(
-                "卸载完成：二进制={}，systemd={}，快捷命令清理={}，配置清理={}，证书续期定时器清理={}",
-                binary_removed, unit_removed, aliases_removed, purge, renewal_removed
+                "卸载完成：二进制={}，systemd={}，快捷命令清理={}，配置清理={}，证书续期定时器清理={}，用户流量规则清理={}",
+                binary_removed, unit_removed, aliases_removed, purge, renewal_removed, users_removed
             );
             for directory in pre_restore_removed {
                 println!("已删除恢复备份时保留的旧配置：{}", directory.display());
@@ -1066,7 +1076,10 @@ fn write_plain_add_uri(
 /// 自动证书只用于需要 TLS 证书的协议，并且要有指向本机的域名。
 fn restore_acme_timer_for_current_binary() {
     match std::env::current_exe() {
-        Ok(binary) => crate::acme::restore_timer_after_install(&binary),
+        Ok(binary) => {
+            crate::acme::restore_timer_after_install(&binary);
+            crate::users::restore_after_install(&binary);
+        }
         Err(error) => eprintln!("警告：无法确定 ping-rust 的路径，没有检查证书续期定时器：{error}"),
     }
 }
@@ -2076,7 +2089,7 @@ pub async fn show_info(selector: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn print_saved_share(
+pub(crate) fn print_saved_share(
     selector: Option<&str>,
     server_address: Option<&str>,
     tls: TlsExport,

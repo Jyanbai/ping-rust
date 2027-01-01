@@ -138,6 +138,61 @@ pub async fn generate_and_activate(request: GenerationRequest) -> Result<Generat
     Ok(result)
 }
 
+/// 用户管理：复制节点并激活。调用方已持有配置锁（先写好用户记录再提交节点）。
+/// 激活失败时配置和服务状态回滚，和新增节点一样。
+pub(crate) async fn clone_and_activate(
+    request: config::CloneRequest,
+    lock: utils::ExclusiveLock,
+) -> Result<GenerationResult> {
+    utils::require_linux_root()?;
+    let service_snapshot = service::capture_snapshot()?;
+    let hot_reload_snapshot = capture_reload_readiness(&service_snapshot).filter(|snapshot| {
+        config::load_state().is_ok_and(|state| {
+            state
+                .profiles
+                .iter()
+                .all(|profile| snapshot.listening_ports.contains(&profile.port))
+        })
+    });
+    let mut result = config::clone_profile_locked(request, lock).await?;
+    let strategy = plan_apply(
+        ApplyOperation::AddOrEdit,
+        true,
+        service_snapshot.was_active(),
+        1,
+        hot_reload_snapshot.is_ready(),
+    );
+    let activation = if strategy == ApplyStrategy::HotReload {
+        let snapshot = hot_reload_snapshot
+            .into_snapshot()
+            .expect("hot reload strategy requires a snapshot");
+        let mut expected = snapshot.listening_ports.clone();
+        expected.insert(result.profile.port);
+        service::hot_reload_and_verify(snapshot, &expected, &BTreeSet::new())
+    } else {
+        hot_reload_snapshot.report_controlled_restart(service_snapshot.was_active());
+        service::activate_and_verify()
+    };
+    if let Err(activation) = activation {
+        let _rollback_timer = performance::stage("rollback_restore");
+        let config_rollback = result.rollback_managed();
+        let service_rollback = service::restore_snapshot(service_snapshot);
+        return match (config_rollback, service_rollback) {
+            (Ok(()), Ok(())) => Err(activation.context("shoes 激活失败，用户节点和服务状态已回滚")),
+            (Err(config), Ok(())) => bail!(
+                "shoes 激活失败，服务状态已恢复，但用户节点回滚失败：激活={activation:#}；配置={config:#}"
+            ),
+            (Ok(()), Err(service)) => bail!(
+                "shoes 激活失败，用户节点已回滚，但服务状态恢复失败：激活={activation:#}；服务={service:#}"
+            ),
+            (Err(config), Err(service)) => bail!(
+                "shoes 激活失败，用户节点与服务状态回滚均失败：激活={activation:#}；配置={config:#}；服务={service:#}"
+            ),
+        };
+    }
+    Ok(result)
+}
+
 pub async fn update_and_activate(id: Uuid, change: ProfileChange) -> Result<GenerationResult> {
     utils::require_linux_root()?;
     // 先校验节点和修改类型，再决定是否自动升级 shoes：无效请求不能留下升级、迁移或重启。
@@ -219,6 +274,10 @@ pub async fn update_and_activate(id: Uuid, change: ProfileChange) -> Result<Gene
         };
     }
     result.finish_update();
+    if observable_port_change {
+        // 配置锁仍由 result 持有：按新端口写回用户规则。
+        crate::users::refresh_after_node_change_with_lock_held();
+    }
     Ok(result)
 }
 
@@ -290,6 +349,8 @@ pub async fn delete_and_activate(id: Uuid) -> Result<config::ManagedProfile> {
             ),
         };
     }
+    // 配置锁仍由 result 持有：删掉已删除节点的用户规则。
+    crate::users::refresh_after_node_change_with_lock_held();
     Ok(result.finish())
 }
 
