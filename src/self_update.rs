@@ -24,6 +24,8 @@ const RELEASES_API: &str = "https://api.github.com/repos/Jyanbai/ping-rust/relea
 const MAX_ARCHIVE_SIZE: u64 = 64 * 1024 * 1024;
 const MAX_CHECKSUM_SIZE: u64 = 64 * 1024;
 const MAX_BINARY_SIZE: u64 = 64 * 1024 * 1024;
+/// v0.3.7 及更早的 Release 没有 `acme` 子命令：降级后续期定时器会一直失败，自动证书到期后不再更新。
+const LAST_RELEASE_WITHOUT_ACME: Version = Version::new(0, 3, 7);
 
 #[derive(Debug)]
 pub enum UpdateReport {
@@ -52,7 +54,11 @@ struct ReleaseAsset {
     digest: Option<String>,
 }
 
-pub async fn update(requested: Option<&str>, force: bool) -> Result<UpdateReport> {
+pub async fn update(
+    requested: Option<&str>,
+    force: bool,
+    allow_downgrade: bool,
+) -> Result<UpdateReport> {
     utils::require_linux()?;
 
     let target = target_for(std::env::consts::OS, std::env::consts::ARCH)?;
@@ -83,6 +89,11 @@ pub async fn update(requested: Option<&str>, force: bool) -> Result<UpdateReport
     {
         return Ok(UpdateReport::Current { current, available });
     }
+    check_acme_downgrade(
+        &available,
+        allow_downgrade,
+        crate::acme::nodes_using_automatic_certificates,
+    )?;
 
     let archive_name = format!("ping-rust-{target}.tar.gz");
     let archive_asset = unique_asset(&release.assets, &archive_name)?;
@@ -136,6 +147,29 @@ pub async fn update(requested: Option<&str>, force: bool) -> Result<UpdateReport
         to: available,
         destination,
     })
+}
+
+/// 有节点使用自动申请的证书时，拒绝换到没有证书续期功能的版本，除非用户明确允许。
+/// 只有目标版本确实没有续期功能时才读取受管状态。
+fn check_acme_downgrade(
+    target: &Version,
+    allow_downgrade: bool,
+    nodes: impl FnOnce() -> Result<Vec<String>>,
+) -> Result<()> {
+    if allow_downgrade || *target > LAST_RELEASE_WITHOUT_ACME {
+        return Ok(());
+    }
+    let nodes = nodes().context(
+        "无法确认是否有节点使用自动申请的证书；请用 sudo 运行，或确认后加 --allow-downgrade",
+    )?;
+    if nodes.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "有 {} 个节点使用自动申请的证书（{}）。ping-rust v{target} 没有证书续期功能，降级后续期定时器会一直失败，证书到期后这些节点在客户端会校验失败。请先删除这些节点，或改用 --cert/--key 提供的证书；确认要降级，加 --allow-downgrade，之后需要自己更新这些证书",
+        nodes.len(),
+        nodes.join("、")
+    )
 }
 
 async fn fetch_release(tag: Option<&String>) -> Result<GithubRelease> {
@@ -408,6 +442,50 @@ fn executable_mode(_path: &Path) -> Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn acme_nodes() -> Result<Vec<String>> {
+        Ok(vec!["naive-acme".to_owned()])
+    }
+
+    fn unreachable_nodes() -> Result<Vec<String>> {
+        panic!("不需要读取受管状态")
+    }
+
+    #[test]
+    fn refuses_downgrade_without_acme_while_automatic_certificates_are_used() {
+        let error = check_acme_downgrade(&Version::new(0, 3, 7), false, acme_nodes)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("naive-acme"), "{error}");
+        assert!(error.contains("--allow-downgrade"), "{error}");
+        let error = check_acme_downgrade(&Version::new(0, 2, 1), false, acme_nodes)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("v0.2.1"), "{error}");
+        assert!(
+            check_acme_downgrade(&Version::parse("0.3.7-rc.1").unwrap(), false, acme_nodes)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn acme_downgrade_guard_allows_explicit_override_and_newer_targets() {
+        check_acme_downgrade(&Version::new(0, 3, 7), true, unreachable_nodes).unwrap();
+        check_acme_downgrade(&Version::new(0, 3, 8), false, unreachable_nodes).unwrap();
+        check_acme_downgrade(&Version::new(0, 4, 0), false, unreachable_nodes).unwrap();
+        check_acme_downgrade(&Version::new(0, 3, 7), false, || Ok(Vec::new())).unwrap();
+    }
+
+    #[test]
+    fn acme_downgrade_guard_fails_closed_when_state_is_unreadable() {
+        let error =
+            check_acme_downgrade(&Version::new(0, 3, 7), false, || anyhow::bail!("权限不足"))
+                .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("--allow-downgrade"),
+            "{error:#}"
+        );
+    }
 
     fn write_archive(path: &Path, entries: &[(&str, &[u8])]) {
         let file = File::create(path).unwrap();
