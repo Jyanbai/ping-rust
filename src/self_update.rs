@@ -32,6 +32,9 @@ const LAST_RELEASE_WITHOUT_CHAIN_EXTENDED: Version = Version::new(0, 3, 7);
 /// v0.3.8 认识 `chain_proxy_extended` 和 Hysteria2，但不认识 TUIC、AnyTLS、WireGuard 链式节点：读 state 会直接失败；
 /// 也不认识 TLS 出口的证书固定（`server_fingerprints`）：读到会悄悄丢掉，之后写出的配置完全不校验证书。
 const LAST_RELEASE_WITHOUT_TUIC_ANYTLS_CHAIN: Version = Version::new(0, 3, 8);
+/// v0.3.8 及更早的 Release 没有用户管理：降级后用户节点变成普通节点，流量统计、配额、到期、
+/// 禁用和 IP 数限制全部失效；旧版也不认识 `users` 子命令，同步定时器会一直失败，所以降级时删除它们。
+const LAST_RELEASE_WITHOUT_USERS: Version = Version::new(0, 3, 8);
 
 #[derive(Debug)]
 pub enum UpdateReport {
@@ -105,6 +108,11 @@ pub async fn update(
         allow_downgrade,
         crate::config::chain_nodes_unknown_to_old_releases,
     )?;
+    check_users_downgrade(
+        &available,
+        allow_downgrade,
+        crate::users::users_lost_on_downgrade,
+    )?;
 
     let archive_name = format!("ping-rust-{target}.tar.gz");
     let archive_asset = unique_asset(&release.assets, &archive_name)?;
@@ -152,6 +160,9 @@ pub async fn update(
         bail!("当前 ping-rust 路径不是普通文件：{}", destination.display());
     }
     replace_binary(&extracted, &destination, &available).await?;
+    if available <= LAST_RELEASE_WITHOUT_USERS && crate::users::remove_for_uninstall() {
+        println!("ping-rust v{available} 没有用户管理，已删除用户流量同步定时器和 nftables 规则；用户数据文件保留，升级回来后可重新启用");
+    }
 
     Ok(UpdateReport::Updated {
         from: current,
@@ -238,6 +249,28 @@ fn check_chain_extended_downgrade(
         "有 {} 个 ping-rust v{target} 不认识的链式节点（{}）。{consequence}。请先删除这些节点；确认要降级，加 --allow-downgrade",
         blocked.len(),
         blocked.join("、")
+    )
+}
+
+/// 用过用户管理时，拒绝换到没有用户管理的版本，除非用户明确允许。
+/// 只有目标版本确实没有用户管理时才读取用户数据。
+fn check_users_downgrade(
+    target: &Version,
+    allow_downgrade: bool,
+    users: impl FnOnce() -> Result<Vec<String>>,
+) -> Result<()> {
+    if allow_downgrade || *target > LAST_RELEASE_WITHOUT_USERS {
+        return Ok(());
+    }
+    let users = users()
+        .context("无法确认是否在使用用户管理；请用 sudo 运行，或确认后加 --allow-downgrade")?;
+    if users.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "有 {} 个用户设置了独立节点或限制（{}）。ping-rust v{target} 没有用户管理：降级后用户节点变成普通节点，流量统计、配额、到期、禁用和 IP 数限制全部失效，已禁用或到期的用户可以重新连接。确认要降级，加 --allow-downgrade",
+        users.len(),
+        users.join("、")
     )
 }
 
@@ -554,6 +587,22 @@ mod tests {
             chain_node("edge-tuic", "TUIC", true),
             chain_node("edge-anytls", "AnyTLS", true),
         ])
+    }
+
+    #[test]
+    fn refuses_downgrade_that_would_drop_user_management() {
+        let users = || Ok(vec!["alice".to_owned(), "default".to_owned()]);
+        for target in [Version::new(0, 3, 8), Version::new(0, 3, 7)] {
+            let error = check_users_downgrade(&target, false, users)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("alice"), "{error}");
+            assert!(error.contains("IP 数限制"), "{error}");
+            assert!(error.contains("--allow-downgrade"), "{error}");
+        }
+        check_users_downgrade(&Version::new(0, 3, 8), true, unreachable_nodes).unwrap();
+        check_users_downgrade(&Version::new(0, 3, 9), false, unreachable_nodes).unwrap();
+        check_users_downgrade(&Version::new(0, 3, 8), false, || Ok(Vec::new())).unwrap();
     }
 
     #[test]

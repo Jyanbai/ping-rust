@@ -1,0 +1,1300 @@
+//! 多用户管理（后端）。
+//!
+//! 一个用户就是一个独立节点：复制原节点的协议、SNI、证书、加密方式和 path，重新生成凭据，
+//! 在 20000–20999 里自动选端口。原有节点显示为 default 用户，端口、凭据和链接都不变。
+//! 流量、配额、停用、到期和 IP 数限制都按端口用 nftables 实现（见 `nft` 模块），
+//! 用户数据单独保存在 `/etc/shoes/ping-rust-users.json`，受管 state 的格式不变。
+//!
+//! 降级到没有用户管理的版本后，用户节点变成普通节点，流量统计、配额、到期、禁用和
+//! IP 数限制全部失效（自更新降级时会删除定时器和 nftables 规则）。
+
+mod nft;
+mod store;
+mod timer;
+
+#[cfg(test)]
+mod tests;
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::RangeInclusive,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{bail, Context, Result};
+use clap::{Subcommand, ValueEnum};
+use serde::Serialize;
+use time::Date;
+use uuid::Uuid;
+
+use crate::{
+    config::{self, ManagedProfile, ManagedState, Protocol},
+    utils,
+};
+
+pub(crate) use nft::NftablesMissing;
+pub(crate) use store::{DisableReason, SyncStatus, UserRecord, UserRoute, UsersFile};
+
+/// 用户节点端口的自动选择范围；添加后提醒在安全组放行这段 TCP 和 UDP。
+pub(crate) const USER_PORT_RANGE: RangeInclusive<u16> = 20000..=20999;
+pub(crate) const SECURITY_GROUP_REMINDER: &str =
+    "提醒：如果云服务器有安全组或防火墙，请放行 20000-20999 端口的 TCP 和 UDP。";
+pub(crate) const IP_LIMIT_NOTE: &str =
+    "IP 数按客户端 IP 计算，不是设备数：IPv4 和 IPv6 分别最多 N 个（IPv6 按 /64 计），同一 IP 下的多台设备算一个，空闲 2 分钟后释放名额。";
+
+fn users_path() -> PathBuf {
+    PathBuf::from(store::USERS_FILE)
+}
+
+// ---- 纯逻辑：记录整理、到期、配额、按月重置 ----
+
+/// 让用户记录和节点一一对应：删掉节点已经不存在的记录，给没有记录的节点补一个 default 用户。
+pub(crate) fn reconcile(file: &mut UsersFile, profiles: &[ManagedProfile]) -> bool {
+    let present: BTreeSet<Uuid> = profiles.iter().map(|profile| profile.id).collect();
+    let before = file.users.len();
+    file.users.retain(|id, _| present.contains(id));
+    let mut changed = file.users.len() != before;
+    for profile in profiles {
+        let record = file
+            .users
+            .entry(profile.id)
+            .or_insert_with(UserRecord::default_user);
+        if record.pending {
+            record.pending = false;
+            changed = true;
+        }
+    }
+    changed || file.users.len() != before
+}
+
+/// 清零流量。流量用尽停用的用户恢复；到期和手动禁用的不恢复。
+/// `month` 给出时是按月重置：这个用户本月已重置过就跳过。
+pub(crate) fn reset_user_traffic(user: &mut UserRecord, month: Option<&str>) -> bool {
+    if let Some(month) = month {
+        if user.traffic_reset_month.as_deref() == Some(month) {
+            return false;
+        }
+        user.traffic_reset_month = Some(month.to_owned());
+    }
+    user.upload_bytes = 0;
+    user.download_bytes = 0;
+    user.quota_exhausted = false;
+    if user.disabled == Some(DisableReason::Quota) {
+        user.disabled = None;
+    }
+    true
+}
+
+/// 按今天（北京时间）处理按月重置、到期和流量用尽，返回是否有变化。
+pub(crate) fn evaluate(file: &mut UsersFile, today: Date) -> bool {
+    let mut changed = false;
+    let settings = &mut file.settings;
+    if settings.monthly_reset_enabled {
+        let month = store::format_month(today);
+        if today.day() >= settings.monthly_reset_day
+            && settings.monthly_reset_last.as_deref() != Some(month.as_str())
+        {
+            for user in file.users.values_mut() {
+                reset_user_traffic(user, Some(&month));
+            }
+            settings.monthly_reset_last = Some(month);
+            file.traffic_fingerprint = None;
+            changed = true;
+        }
+    }
+    for user in file.users.values_mut() {
+        let expired = user
+            .expire_date
+            .as_deref()
+            .and_then(|date| store::parse_date(date).ok())
+            .is_some_and(|date| store::is_expired(date, today));
+        let next = match user.disabled {
+            Some(DisableReason::Manual) => Some(DisableReason::Manual),
+            _ if expired => Some(DisableReason::Expired),
+            _ if user.over_quota() => Some(DisableReason::Quota),
+            _ => None,
+        };
+        if next != user.disabled {
+            user.disabled = next;
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn traffic_entries(file: &UsersFile, profiles: &[ManagedProfile]) -> Vec<nft::TrafficEntry> {
+    profiles
+        .iter()
+        .filter_map(|profile| {
+            let user = file.users.get(&profile.id)?;
+            Some(nft::TrafficEntry {
+                key: nft::key(profile.id),
+                port: profile.port,
+                quota: (user.quota_bytes > 0).then(|| (user.quota_bytes, user.used_bytes())),
+            })
+        })
+        .collect()
+}
+
+fn control_plan(file: &UsersFile, profiles: &[ManagedProfile]) -> nft::ControlPlan {
+    let mut plan = nft::ControlPlan::default();
+    for profile in profiles {
+        let Some(user) = file.users.get(&profile.id) else {
+            continue;
+        };
+        if user.enabled() {
+            plan.tracked.push(nft::ControlEntry {
+                key: nft::key(profile.id),
+                port: profile.port,
+                ip_limit: user.ip_limit,
+            });
+        } else {
+            plan.disabled_ports.insert(profile.port);
+        }
+    }
+    plan
+}
+
+fn ensure_unique_keys(profiles: &[ManagedProfile]) -> Result<()> {
+    let mut seen = BTreeMap::new();
+    for profile in profiles {
+        if let Some(other) = seen.insert(nft::key(profile.id), profile.id) {
+            bail!(
+                "节点 {} 和 {} 的 UUID 前 16 位相同，无法区分 nftables 规则；请删除其中一个后重建",
+                other,
+                profile.id
+            );
+        }
+    }
+    Ok(())
+}
+
+// ---- 会话：加锁后先把计数器读数记入用户数据，再改动、检查、保存和写回规则 ----
+
+struct Session {
+    file: UsersFile,
+    state: ManagedState,
+    binary: PathBuf,
+    present: BTreeSet<String>,
+    traffic_objects: nft::TableObjects,
+    first_use: bool,
+}
+
+impl Session {
+    /// 调用方必须已持有配置锁。
+    fn open(create: bool) -> Result<Option<Self>> {
+        let path = users_path();
+        let (mut file, first_use) = match store::load(&path)? {
+            Some(file) => (file, false),
+            None if create => (UsersFile::default(), true),
+            None => return Ok(None),
+        };
+        let state = config::load_state()?;
+        ensure_unique_keys(&state.profiles)?;
+        let binary = match nft::require() {
+            Ok(binary) => binary,
+            Err(error) => {
+                if !first_use {
+                    file.settings.last_sync = Some(store::format_datetime(store::beijing_now()));
+                    file.settings.last_sync_status = Some(SyncStatus::NoNftables);
+                    let _ = store::save(&path, &file);
+                }
+                return Err(error);
+            }
+        };
+        reconcile(&mut file, &state.profiles);
+        let present = nft::present_tables(&binary)?;
+        let mut traffic_objects = if present.contains(nft::TRAFFIC_TABLE) {
+            nft::parse_table_objects(&nft::list_table(&binary, nft::TRAFFIC_TABLE)?)
+        } else {
+            nft::TableObjects::default()
+        };
+        // 只清零属于现有用户的计数器；表里多出的计数器在重建时删除。
+        let keys: BTreeMap<String, Uuid> =
+            file.users.keys().map(|id| (nft::key(*id), *id)).collect();
+        let names: BTreeSet<String> = nft::counter_names(keys.keys().cloned())
+            .into_iter()
+            .filter(|name| traffic_objects.counters.contains_key(name))
+            .collect();
+        let deltas = nft::reset_counters(&binary, &names)?;
+        for (key, id) in &keys {
+            let (upload, download) = nft::counter_bytes(&deltas, key);
+            if let Some(user) = file.users.get_mut(id) {
+                user.upload_bytes = user.upload_bytes.saturating_add(upload);
+                user.download_bytes = user.download_bytes.saturating_add(download);
+                if user.quota_bytes > 0 && nft::exhausted_bytes(&deltas, key) > 0 {
+                    user.quota_exhausted = true;
+                }
+            }
+        }
+        for name in &names {
+            traffic_objects.counters.insert(name.clone(), 0);
+        }
+        Ok(Some(Self {
+            file,
+            state,
+            binary,
+            present,
+            traffic_objects,
+            first_use,
+        }))
+    }
+
+    fn reload_state(&mut self) -> Result<()> {
+        self.state = config::load_state()?;
+        ensure_unique_keys(&self.state.profiles)?;
+        reconcile(&mut self.file, &self.state.profiles);
+        Ok(())
+    }
+
+    /// 检查到期和配额、保存用户数据、写回 nftables 规则；`install_units` 时第一次使用会安装定时器。
+    fn commit(mut self, install_units: bool) -> Result<UsersFile> {
+        let path = users_path();
+        let now = store::beijing_now();
+        evaluate(&mut self.file, now.date());
+        self.file.settings.last_sync = Some(store::format_datetime(now));
+        store::save(&path, &self.file)?;
+        let result = self.apply_rules();
+        self.file.settings.last_sync_status = Some(if result.is_ok() {
+            SyncStatus::Ok
+        } else {
+            SyncStatus::NftError
+        });
+        if result.is_err() {
+            self.file.traffic_fingerprint = None;
+            self.file.control_fingerprint = None;
+        }
+        store::save(&path, &self.file)?;
+        result?;
+        if install_units && (self.first_use || !timer::installed()) {
+            timer::ensure_installed(
+                self.file.settings.sync_interval_minutes,
+                self.file.settings.auto_sync,
+            )
+            .context("用户数据已保存，但安装流量同步定时器失败")?;
+        }
+        Ok(self.file)
+    }
+
+    fn apply_rules(&mut self) -> Result<()> {
+        let profiles = &self.state.profiles;
+        let entries = traffic_entries(&self.file, profiles);
+        let fingerprint = nft::traffic_fingerprint(&entries);
+        if !self.present.contains(nft::TRAFFIC_TABLE)
+            || self.file.traffic_fingerprint.as_deref() != Some(fingerprint.as_str())
+        {
+            nft::apply(
+                &self.binary,
+                &nft::render_traffic(&entries, &self.traffic_objects),
+            )
+            .context("写入流量统计规则失败")?;
+            self.file.traffic_fingerprint = Some(fingerprint);
+        }
+        let plan = control_plan(&self.file, profiles);
+        let fingerprint = nft::control_fingerprint(&plan);
+        if !self.present.contains(nft::CONTROL_TABLE)
+            || self.file.control_fingerprint.as_deref() != Some(fingerprint.as_str())
+        {
+            let previous = if self.present.contains(nft::CONTROL_TABLE) {
+                nft::parse_table_objects(&nft::list_table(&self.binary, nft::CONTROL_TABLE)?)
+            } else {
+                nft::TableObjects::default()
+            };
+            let dynamic = nft::supports_dynamic_flag(nft::version(&self.binary));
+            nft::apply(
+                &self.binary,
+                &nft::render_control(&plan, &previous, dynamic),
+            )
+            .context("写入用户停用和 IP 数限制规则失败")?;
+            self.file.control_fingerprint = Some(fingerprint);
+        }
+        Ok(())
+    }
+
+    fn user_mut(&mut self, id: Uuid) -> Result<&mut UserRecord> {
+        self.file
+            .users
+            .get_mut(&id)
+            .with_context(|| format!("未找到用户节点 {id}"))
+    }
+}
+
+fn lock() -> Result<utils::ExclusiveLock> {
+    utils::exclusive_lock(Path::new(utils::LOCK_FILE))
+}
+
+/// 对一个用户做改动：加锁、记入流量、改动、检查、保存并写回规则。
+fn modify<T>(id: Uuid, change: impl FnOnce(&mut Session, Uuid) -> Result<T>) -> Result<T> {
+    utils::require_linux_root()?;
+    let _lock = lock()?;
+    let mut session = Session::open(true)?.expect("create=true always opens a session");
+    session.user_mut(id)?;
+    let value = change(&mut session, id)?;
+    session.commit(true)?;
+    Ok(value)
+}
+
+// ---- 用户操作 ----
+
+fn protocol_of(state: &ManagedState, id: Uuid) -> Result<Protocol> {
+    state
+        .profiles
+        .iter()
+        .find(|profile| profile.id == id)
+        .map(ManagedProfile::protocol)
+        .with_context(|| format!("未找到节点 {id}"))
+}
+
+/// 同一协议下的用户名不区分大小写唯一。
+fn ensure_name_available(
+    file: &UsersFile,
+    state: &ManagedState,
+    protocol: Protocol,
+    name: &str,
+) -> Result<()> {
+    store::validate_user_name(name)?;
+    for profile in &state.profiles {
+        if profile.protocol() != protocol {
+            continue;
+        }
+        if let Some(user) = file.users.get(&profile.id) {
+            if user.name.eq_ignore_ascii_case(name) {
+                if user.name == name {
+                    bail!("用户 {name} 已存在");
+                }
+                bail!("用户名 {name} 与已存在的用户 {} 冲突", user.name);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn port_in_use_on_host(port: u16) -> bool {
+    let status = crate::operations::check_port(port, true, true);
+    !matches!(status.tcp_available, Some(Ok(())) | None)
+        || !matches!(status.udp_available, Some(Ok(())) | None)
+}
+
+pub(crate) fn pick_port(
+    profiles: &[ManagedProfile],
+    in_use_on_host: impl Fn(u16) -> bool,
+) -> Result<u16> {
+    let taken: BTreeSet<u16> = profiles.iter().map(|profile| profile.port).collect();
+    USER_PORT_RANGE
+        .clone()
+        .find(|port| !taken.contains(port) && !in_use_on_host(*port))
+        .context("20000-20999 端口已全部占用，无法再添加用户")
+}
+
+fn profile_name_for(state: &ManagedState, protocol: Protocol, name: &str, id: Uuid) -> String {
+    let plain = format!("{}-{name}", protocol.slug());
+    if config::validate_profile_name(&plain, &state.profiles, None).is_ok() {
+        plain
+    } else {
+        format!("{plain}-{}", &id.simple().to_string()[..8])
+    }
+}
+
+pub(crate) struct AddUserRequest {
+    /// 要复制的节点；选了用户节点时复制它所属的原节点。
+    pub parent: Uuid,
+    pub name: String,
+    pub quota_gb: u64,
+    pub expire_date: Option<Date>,
+    pub ip_limit: Option<u32>,
+    pub route: UserRoute,
+    /// 不指定时在 20000–20999 自动选择。
+    pub port: Option<u16>,
+}
+
+pub(crate) struct AddedUser {
+    pub profile: ManagedProfile,
+}
+
+pub(crate) async fn add_user(request: AddUserRequest) -> Result<AddedUser> {
+    utils::require_linux_root()?;
+    let quota_bytes = store::quota_bytes_from_gb(request.quota_gb)?;
+    if let Some(limit) = request.ip_limit {
+        store::validate_ip_limit(limit)?;
+    }
+    let lock = lock()?;
+    let mut session = Session::open(true)?.expect("create=true always opens a session");
+    let root = match session.file.users.get(&request.parent) {
+        Some(record) => record.parent.unwrap_or(request.parent),
+        None => request.parent,
+    };
+    let protocol = protocol_of(&session.state, root)?;
+    ensure_name_available(&session.file, &session.state, protocol, &request.name)?;
+    let port = match request.port {
+        Some(port) => port,
+        None => pick_port(&session.state.profiles, port_in_use_on_host)?,
+    };
+    let id = Uuid::new_v4();
+    let clone = config::CloneRequest {
+        parent: root,
+        id,
+        name: profile_name_for(&session.state, protocol, &request.name, id),
+        port,
+    };
+    config::preflight_clone(&session.state, &clone)?;
+    session.file.users.insert(
+        id,
+        UserRecord {
+            name: request.name.clone(),
+            parent: Some(root),
+            quota_bytes,
+            expire_date: request.expire_date.map(store::format_date),
+            ip_limit: request.ip_limit,
+            route: request.route.clone(),
+            pending: true,
+            ..UserRecord::default_user()
+        },
+    );
+    store::save(&users_path(), &session.file)?;
+    // 用户记录先写入（pending），节点提交后才清掉标记：中途失败也不会把用户节点当成原有节点。
+    let result = match crate::deployment::clone_and_activate(clone, lock).await {
+        Ok(result) => result,
+        Err(error) => {
+            if let Err(cleanup) = remove_pending(id) {
+                eprintln!("警告：清理未完成的用户记录失败：{cleanup:#}；下次同步会自动清理");
+            }
+            return Err(error);
+        }
+    };
+    // 配置锁仍由 result 持有。
+    session.reload_state()?;
+    let profile = result.profile.clone();
+    let commit = session.commit(true);
+    drop(result);
+    commit.context("用户节点已添加，但流量统计规则没有生效；可运行 sudo prs users sync 重试")?;
+    Ok(AddedUser { profile })
+}
+
+/// 节点没有提交成功时删掉预先写入的用户记录。
+fn remove_pending(id: Uuid) -> Result<()> {
+    let _lock = lock()?;
+    if let Some(mut file) = store::load(&users_path())? {
+        if file.users.get(&id).is_some_and(|user| user.pending) {
+            file.users.remove(&id);
+            store::save(&users_path(), &file)?;
+        }
+    }
+    Ok(())
+}
+
+/// 删除用户节点；default 用户（原有节点）不能在这里删除。
+pub(crate) async fn delete_user(id: Uuid) -> Result<ManagedProfile> {
+    utils::require_linux_root()?;
+    {
+        let _lock = lock()?;
+        if let Some(file) = store::load(&users_path())? {
+            match file.users.get(&id) {
+                Some(user) if user.is_default() => {
+                    bail!("default 用户不能删除：它是原有节点，删除会让这个协议无法使用；要删除整个节点请用节点管理")
+                }
+                Some(_) => {}
+                None => bail!("未找到用户节点 {id}"),
+            }
+        } else {
+            bail!("还没有添加过用户");
+        }
+    }
+    let deleted = crate::deployment::delete_and_activate(id).await?;
+    let _lock = lock()?;
+    if let Some(session) = Session::open(false)? {
+        session.commit(true).context(
+            "用户节点已删除，但清理它的 nftables 规则失败；可运行 sudo prs users sync 重试",
+        )?;
+    }
+    Ok(deleted)
+}
+
+/// 设置配额（GB，0 表示不限）。提高配额后流量用尽停用的用户自动恢复。
+pub(crate) fn set_quota(id: Uuid, gb: u64) -> Result<()> {
+    let bytes = store::quota_bytes_from_gb(gb)?;
+    modify(id, |session, id| {
+        let user = session.user_mut(id)?;
+        user.quota_bytes = bytes;
+        // 配额规则会按新配额和当前已用流量重建；是否用尽按新配额重新判断。
+        user.quota_exhausted = false;
+        if user.disabled == Some(DisableReason::Quota) && !user.over_quota() {
+            user.disabled = None;
+        }
+        Ok(())
+    })
+}
+
+pub(crate) fn reset_traffic(ids: &[Uuid]) -> Result<()> {
+    utils::require_linux_root()?;
+    let _lock = lock()?;
+    let mut session = Session::open(true)?.expect("create=true always opens a session");
+    for id in ids {
+        reset_user_traffic(session.user_mut(*id)?, None);
+    }
+    session.file.traffic_fingerprint = None;
+    session.commit(true)?;
+    Ok(())
+}
+
+/// 手动启用或禁用。启用只解除手动禁用；到期或流量用尽的用户在检查后仍会停用。
+pub(crate) fn set_enabled(id: Uuid, enabled: bool) -> Result<Option<DisableReason>> {
+    modify(id, |session, id| {
+        let user = session.user_mut(id)?;
+        user.disabled = if enabled {
+            None
+        } else {
+            Some(DisableReason::Manual)
+        };
+        Ok(())
+    })?;
+    Ok(current(id)?.and_then(|user| user.disabled))
+}
+
+pub(crate) fn set_expire_date(id: Uuid, date: Option<Date>) -> Result<()> {
+    modify(id, |session, id| {
+        session.user_mut(id)?.expire_date = date.map(store::format_date);
+        Ok(())
+    })
+}
+
+pub(crate) fn set_ip_limit(id: Uuid, limit: Option<u32>) -> Result<()> {
+    if let Some(limit) = limit {
+        store::validate_ip_limit(limit)?;
+    }
+    modify(id, |session, id| {
+        session.user_mut(id)?.ip_limit = limit;
+        Ok(())
+    })
+}
+
+fn current(id: Uuid) -> Result<Option<UserRecord>> {
+    Ok(store::load(&users_path())?.and_then(|file| file.users.get(&id).cloned()))
+}
+
+pub(crate) struct SettingsChange {
+    pub auto_sync: Option<bool>,
+    pub interval_minutes: Option<u8>,
+    pub alert_percent: Option<u8>,
+    pub monthly_reset_day: Option<u8>,
+    pub monthly_reset_enabled: Option<bool>,
+}
+
+pub(crate) fn change_settings(change: SettingsChange) -> Result<store::Settings> {
+    if let Some(minutes) = change.interval_minutes {
+        store::validate_interval(minutes)?;
+    }
+    if let Some(percent) = change.alert_percent {
+        store::validate_alert_percent(percent)?;
+    }
+    if let Some(day) = change.monthly_reset_day {
+        store::validate_reset_day(day)?;
+    }
+    utils::require_linux_root()?;
+    let _lock = lock()?;
+    let mut session = Session::open(true)?.expect("create=true always opens a session");
+    let settings = &mut session.file.settings;
+    let timer_changed = change.auto_sync.is_some() || change.interval_minutes.is_some();
+    if let Some(value) = change.auto_sync {
+        settings.auto_sync = value;
+    }
+    if let Some(value) = change.interval_minutes {
+        settings.sync_interval_minutes = value;
+    }
+    if let Some(value) = change.alert_percent {
+        settings.alert_percent = value;
+    }
+    if let Some(value) = change.monthly_reset_day {
+        settings.monthly_reset_day = value;
+    }
+    if let Some(value) = change.monthly_reset_enabled {
+        settings.monthly_reset_enabled = value;
+    }
+    let file = session.commit(true)?;
+    if timer_changed {
+        timer::ensure_installed(file.settings.sync_interval_minutes, file.settings.auto_sync)?;
+    }
+    Ok(file.settings)
+}
+
+// ---- 同步、开机恢复、卸载 ----
+
+#[derive(Debug, Default)]
+pub(crate) struct SyncReport {
+    pub users: usize,
+    pub disabled: Vec<(String, DisableReason)>,
+}
+
+fn report_of(file: &UsersFile) -> SyncReport {
+    SyncReport {
+        users: file.users.len(),
+        disabled: file
+            .users
+            .values()
+            .filter_map(|user| user.disabled.map(|reason| (user.name.clone(), reason)))
+            .collect(),
+    }
+}
+
+/// 定时器和菜单调用：记入流量、处理到期和按月重置、检查并恢复被清掉的规则。
+/// 没用过用户管理时什么都不做。调用方必须已持有配置锁。
+pub(crate) fn sync_with_lock_held() -> Result<Option<SyncReport>> {
+    let Some(session) = Session::open(false)? else {
+        return Ok(None);
+    };
+    let file = session.commit(false)?;
+    Ok(Some(report_of(&file)))
+}
+
+pub(crate) fn sync() -> Result<Option<SyncReport>> {
+    utils::require_linux_root()?;
+    let _lock = lock()?;
+    sync_with_lock_held()
+}
+
+/// 恢复备份后按恢复的用户数据重建规则。恢复流程持有配置锁，这里不再加锁；失败只警告。
+pub(crate) fn resync_after_restore() {
+    if !Path::new(store::USERS_FILE).exists() {
+        // 恢复的配置没用过用户管理：删掉旧配置留下的规则，免得按旧端口误拦。
+        remove_for_uninstall();
+        return;
+    }
+    if let Err(error) = rebuild_after_restore() {
+        eprintln!(
+            "警告：配置已恢复，但重建用户流量规则失败：{error:#}；可运行 sudo prs users sync 重试"
+        );
+    }
+}
+
+fn rebuild_after_restore() -> Result<()> {
+    let Some(mut session) = Session::open(false)? else {
+        return Ok(());
+    };
+    // 备份里的指纹描述的是备份时的规则，和内核里现在的规则无关：两张表都按恢复的数据重建。
+    session.file.traffic_fingerprint = None;
+    session.file.control_fingerprint = None;
+    // 恢复到新机器时还没有定时器和开机恢复单元：用过用户管理就安装。
+    let install_units = session.file.users.values().any(UserRecord::in_use);
+    session.commit(install_units)?;
+    Ok(())
+}
+
+/// 节点管理改了端口或删了节点之后立即按新端口写回用户规则，不等下一次定时同步。
+/// 调用方必须已持有配置锁；没用过用户管理时什么都不做，失败只警告。
+pub(crate) fn refresh_after_node_change_with_lock_held() {
+    if !Path::new(store::USERS_FILE).exists() {
+        return;
+    }
+    if let Err(error) = sync_with_lock_held() {
+        eprintln!(
+            "警告：节点已更新，但更新用户流量规则失败：{error:#}；可运行 sudo prs users sync 重试"
+        );
+    }
+}
+
+/// 卸载（保留配置）后重新安装 ping-rust：用过用户管理就重建定时器和规则，指向新安装的二进制。
+/// 不读输入；没有 root、不是 Linux 或没有 systemd 时什么都不做。
+pub(crate) fn restore_after_install(binary: &Path) {
+    if utils::require_linux_root().is_err()
+        || !utils::command_exists("systemctl")
+        || timer::installed()
+    {
+        return;
+    }
+    let settings = match store::load(&users_path()) {
+        Ok(Some(file)) if file.users.values().any(UserRecord::in_use) => file.settings,
+        Ok(_) => return,
+        Err(error) => {
+            eprintln!("警告：读取用户数据失败，没有重建用户流量同步定时器：{error:#}");
+            return;
+        }
+    };
+    match timer::ensure_installed_for(binary, settings.sync_interval_minutes, settings.auto_sync)
+        .and_then(|()| sync().map(drop))
+    {
+        Ok(()) => println!("检测到用户管理数据，已重建用户流量同步定时器和规则"),
+        Err(error) => eprintln!(
+            "警告：重建用户流量同步定时器或规则失败：{error:#}；可运行 sudo prs users sync 检查"
+        ),
+    }
+}
+
+/// 卸载或降级到没有用户管理的版本：删除定时器、开机恢复单元和 nftables 表，用户数据文件不动。
+pub(crate) fn remove_system_integration() -> Result<bool> {
+    let units = timer::remove()?;
+    let tables = match nft::binary() {
+        Some(binary) => nft::delete_tables(&binary)?,
+        None => false,
+    };
+    Ok(units || tables)
+}
+
+/// 卸载时调用：失败只警告，不让卸载失败。
+pub(crate) fn remove_for_uninstall() -> bool {
+    match remove_system_integration() {
+        Ok(removed) => removed,
+        Err(error) => {
+            eprintln!("警告：清理用户流量同步定时器或 nftables 规则失败：{error:#}");
+            false
+        }
+    }
+}
+
+/// 用过用户管理（有用户节点或任何限制）时，列出会在降级后失效的用户。
+pub(crate) fn users_lost_on_downgrade() -> Result<Vec<String>> {
+    let Some(file) = store::load(&users_path())? else {
+        return Ok(Vec::new());
+    };
+    Ok(file
+        .users
+        .values()
+        .filter(|user| user.in_use())
+        .map(|user| user.name.clone())
+        .collect())
+}
+
+/// 安装 nftables：只用系统包管理器，不读输入。
+pub(crate) fn install_nftables() -> Result<()> {
+    utils::require_linux_root()?;
+    if nft::binary().is_some() {
+        println!("nftables 已安装");
+        return Ok(());
+    }
+    let attempts: &[(&str, &[&str])] = &[
+        ("apt-get", &["install", "-y", "nftables"]),
+        ("dnf", &["install", "-y", "nftables"]),
+        ("yum", &["install", "-y", "nftables"]),
+        ("apk", &["add", "nftables"]),
+    ];
+    for (manager, args) in attempts {
+        if !utils::command_exists(manager) {
+            continue;
+        }
+        let mut command = std::process::Command::new(manager);
+        command.args(*args).stdin(std::process::Stdio::null());
+        if *manager == "apt-get" {
+            command.env("DEBIAN_FRONTEND", "noninteractive");
+        }
+        let status = command
+            .status()
+            .with_context(|| format!("无法执行 {manager}"))?;
+        if !status.success() {
+            bail!("{manager} 安装 nftables 失败（{status}）");
+        }
+        if nft::binary().is_none() {
+            bail!("{manager} 报告安装成功，但仍找不到 nft 命令");
+        }
+        return Ok(());
+    }
+    bail!("没有找到 apt-get、dnf、yum 或 apk；请手动安装 nftables")
+}
+
+// ---- 查看 ----
+
+#[derive(Debug, Serialize)]
+pub(crate) struct UserView {
+    pub id: Uuid,
+    pub name: String,
+    pub default: bool,
+    pub port: u16,
+    pub quota_bytes: u64,
+    pub upload_bytes: u64,
+    pub download_bytes: u64,
+    pub used_bytes: u64,
+    pub enabled: bool,
+    pub disabled_reason: Option<DisableReason>,
+    pub expire_date: Option<String>,
+    pub days_left: Option<i64>,
+    pub ip_limit: Option<u32>,
+    pub online_ips: Vec<String>,
+    pub route: UserRoute,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct ProtocolGroup {
+    pub protocol: String,
+    pub name: String,
+    pub users: Vec<UserView>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct Overview {
+    pub groups: Vec<ProtocolGroup>,
+    pub settings: store::Settings,
+    pub timer_installed: bool,
+    pub timer_active: bool,
+    pub nftables: bool,
+    /// 单用户路由这一版只保存，生成 shoes 配置时还不生效。
+    pub routes_applied: bool,
+}
+
+/// 按协议分组列出用户。已用流量包括还没同步的计数，不改动任何数据。
+pub(crate) fn overview() -> Result<Overview> {
+    utils::require_linux_root()?;
+    let _lock = lock()?;
+    let state = config::load_state()?;
+    let mut file = store::load(&users_path())?.unwrap_or_default();
+    reconcile(&mut file, &state.profiles);
+    let binary = nft::binary();
+    let (pending, online) = match &binary {
+        Some(binary) => {
+            let present = nft::present_tables(binary)?;
+            let traffic = if present.contains(nft::TRAFFIC_TABLE) {
+                nft::parse_table_objects(&nft::list_table(binary, nft::TRAFFIC_TABLE)?)
+            } else {
+                nft::TableObjects::default()
+            };
+            let control = if present.contains(nft::CONTROL_TABLE) {
+                nft::parse_table_objects(&nft::list_table(binary, nft::CONTROL_TABLE)?)
+            } else {
+                nft::TableObjects::default()
+            };
+            (traffic, control)
+        }
+        None => Default::default(),
+    };
+    let today = store::beijing_now().date();
+    let mut groups: Vec<ProtocolGroup> = Vec::new();
+    let mut ordered: Vec<&ManagedProfile> = state.profiles.iter().collect();
+    // 每个协议里原有节点（default）排在前面，其余按添加顺序。
+    ordered.sort_by_key(|profile| {
+        file.users
+            .get(&profile.id)
+            .is_some_and(|user| !user.is_default())
+    });
+    for profile in ordered {
+        let Some(user) = file.users.get(&profile.id) else {
+            continue;
+        };
+        let key = nft::key(profile.id);
+        let (upload, download) = nft::counter_bytes(&pending.counters, &key);
+        let upload_bytes = user.upload_bytes.saturating_add(upload);
+        let download_bytes = user.download_bytes.saturating_add(download);
+        let expire = user
+            .expire_date
+            .as_deref()
+            .and_then(|date| store::parse_date(date).ok());
+        let view = UserView {
+            id: profile.id,
+            name: user.name.clone(),
+            default: user.is_default(),
+            port: profile.port,
+            quota_bytes: user.quota_bytes,
+            upload_bytes,
+            download_bytes,
+            used_bytes: upload_bytes.saturating_add(download_bytes),
+            enabled: user.enabled(),
+            disabled_reason: user.disabled,
+            expire_date: user.expire_date.clone(),
+            days_left: expire.map(|date| store::days_left(date, today)),
+            ip_limit: user.ip_limit,
+            online_ips: nft::online_addresses(&online, &key),
+            route: user.route.clone(),
+        };
+        let protocol = profile.protocol();
+        match groups
+            .iter_mut()
+            .find(|group| group.protocol == protocol.slug())
+        {
+            Some(group) => group.users.push(view),
+            None => groups.push(ProtocolGroup {
+                protocol: protocol.slug().to_owned(),
+                name: profile.protocol_name().to_owned(),
+                users: vec![view],
+            }),
+        }
+    }
+    // 分组按协议第一次出现的顺序。
+    let order: Vec<&str> = state
+        .profiles
+        .iter()
+        .map(|profile| profile.protocol().slug())
+        .collect();
+    groups.sort_by_key(|group| {
+        order
+            .iter()
+            .position(|slug| *slug == group.protocol)
+            .unwrap_or(usize::MAX)
+    });
+    Ok(Overview {
+        groups,
+        settings: file.settings,
+        timer_installed: timer::installed(),
+        timer_active: timer::timer_active(),
+        nftables: binary.is_some(),
+        routes_applied: false,
+    })
+}
+
+pub(crate) fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.2} {}", UNITS[unit])
+    }
+}
+
+/// `30` 表示 30 天后，`2026-03-01` 表示指定日期，`0` 表示取消到期限制。
+pub(crate) fn parse_expire_input(input: &str, today: Date) -> Result<Option<Date>> {
+    let input = input.trim();
+    if input == "0" {
+        return Ok(None);
+    }
+    if !input.is_empty() && input.bytes().all(|byte| byte.is_ascii_digit()) {
+        let days: u32 = input
+            .parse()
+            .context("到期天数须为 1–36500，且日期可计算")?;
+        return store::expire_after_days(today, days).map(Some);
+    }
+    store::parse_date(input).map(Some).context("无效格式")
+}
+
+// ---- 命令行（定时器、开机恢复和脚本使用；交互菜单在后续版本接入） ----
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum Switch {
+    On,
+    Off,
+}
+
+impl From<Switch> for bool {
+    fn from(value: Switch) -> Self {
+        matches!(value, Switch::On)
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// 按协议列出用户、流量、配额、到期和在线 IP
+    List {
+        /// 输出 JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// 复制一个节点成为新用户（独立端口和凭据）
+    Add {
+        /// 要复制的节点 UUID 或名称
+        #[arg(long)]
+        node: String,
+        /// 用户名：字母、数字、下划线和横线
+        #[arg(long)]
+        name: String,
+        /// 流量配额（GB），0 表示不限
+        #[arg(long, default_value_t = 0)]
+        quota_gb: u64,
+        /// 到期：天数（如 30）或日期（如 2026-03-01）
+        #[arg(long)]
+        expire: Option<String>,
+        /// 最多几个 IP 同时使用
+        #[arg(long)]
+        ip_limit: Option<u32>,
+        /// 指定端口；默认在 20000-20999 自动选择
+        #[arg(long)]
+        port: Option<u16>,
+        /// 允许输出不校验自签 TLS 服务器身份的链接
+        #[arg(long)]
+        allow_insecure: bool,
+    },
+    /// 删除用户节点（default 用户不能删除）
+    Delete {
+        /// 用户节点 UUID 或名称
+        node: String,
+        /// 确认删除（脚本调用时必需）
+        #[arg(long)]
+        yes: bool,
+    },
+    /// 设置用户配额（GB），0 表示不限
+    Quota { node: String, gb: u64 },
+    /// 重置用户流量
+    Reset {
+        /// 用户节点 UUID 或名称；不写时配合 --all
+        node: Option<String>,
+        /// 重置全部用户
+        #[arg(long)]
+        all: bool,
+    },
+    /// 启用用户
+    Enable { node: String },
+    /// 禁用用户
+    Disable { node: String },
+    /// 设置到期：天数、日期（YYYY-MM-DD），0 表示永不过期
+    Expire { node: String, value: String },
+    /// 设置同时使用的 IP 数上限，0 表示不限（按 IP 计，不是设备数）
+    IpLimit { node: String, limit: u32 },
+    /// 流量统计设置
+    Settings {
+        /// 启用或停用自动同步
+        #[arg(long, value_enum)]
+        auto_sync: Option<Switch>,
+        /// 同步间隔（分钟，1-60）
+        #[arg(long)]
+        interval: Option<u8>,
+        /// 告警阈值（1-99%）
+        #[arg(long)]
+        alert_percent: Option<u8>,
+        /// 每月重置日（1-28）
+        #[arg(long)]
+        reset_day: Option<u8>,
+        /// 启用或停用每月重置
+        #[arg(long, value_enum)]
+        monthly_reset: Option<Switch>,
+    },
+    /// 立即同步流量数据
+    Sync,
+    /// 开机时在 shoes 启动前写回规则（由 systemd 调用）
+    #[command(hide = true)]
+    Restore,
+    /// 用系统包管理器安装 nftables
+    InstallNftables,
+}
+
+fn resolve(selector: &str) -> Result<Uuid> {
+    let state = config::load_state()?;
+    Ok(crate::client::select_profile(&state.profiles, Some(selector))?.id)
+}
+
+fn print_overview(overview: &Overview) {
+    for group in &overview.groups {
+        println!("{} ({} 用户)", group.name, group.users.len());
+        for user in &group.users {
+            let quota = if user.quota_bytes == 0 {
+                "无限".to_owned()
+            } else {
+                format_bytes(user.quota_bytes)
+            };
+            let status = match user.disabled_reason {
+                None => "启用".to_owned(),
+                Some(reason) => reason.label().to_owned(),
+            };
+            let expire = match (&user.expire_date, user.days_left) {
+                (Some(date), Some(days)) if days < 0 => format!("已过期 ({date})"),
+                (Some(date), Some(0)) => format!("{date} (今天)"),
+                (Some(date), Some(days)) => format!("{date} (剩余 {days} 天)"),
+                _ => "永久".to_owned(),
+            };
+            let ipv6 = user
+                .online_ips
+                .iter()
+                .filter(|ip| ip.ends_with("/64"))
+                .count();
+            let ipv4 = user.online_ips.len() - ipv6;
+            let limit = user
+                .ip_limit
+                .map_or_else(|| "不限".to_owned(), |limit| limit.to_string());
+            let ips = format!("IPv4 {ipv4}/{limit}，IPv6 /64 {ipv6}/{limit}");
+            println!(
+                "  {} 端口 {} 已用 {} / {} 状态 {} 到期 {} IP {} [{}]",
+                user.name,
+                user.port,
+                format_bytes(user.used_bytes),
+                quota,
+                status,
+                expire,
+                ips,
+                user.id
+            );
+        }
+    }
+    let settings = &overview.settings;
+    println!(
+        "自动同步：{}（每 {} 分钟），告警阈值 {}%，月重置 {}",
+        if overview.timer_installed && overview.timer_active {
+            "已启用"
+        } else if settings.auto_sync && overview.timer_installed {
+            "定时器没有运行"
+        } else {
+            "未启用"
+        },
+        settings.sync_interval_minutes,
+        settings.alert_percent,
+        if settings.monthly_reset_enabled {
+            format!("每月 {} 日", settings.monthly_reset_day)
+        } else {
+            "关闭".to_owned()
+        }
+    );
+    if let Some(last) = &settings.last_sync {
+        println!(
+            "最后同步：{last}（{}）",
+            settings
+                .last_sync_status
+                .map(SyncStatus::label)
+                .unwrap_or("暂无状态")
+        );
+    }
+    if !overview.nftables {
+        println!("{NftablesMissing}");
+    }
+}
+
+pub async fn run(command: Command) -> Result<()> {
+    match command {
+        Command::List { json } => {
+            let overview = overview()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&overview)?);
+            } else {
+                print_overview(&overview);
+            }
+            Ok(())
+        }
+        Command::Add {
+            node,
+            name,
+            quota_gb,
+            expire,
+            ip_limit,
+            port,
+            allow_insecure,
+        } => {
+            let today = store::beijing_now().date();
+            let expire_date = match expire.as_deref() {
+                None => None,
+                Some(value) => parse_expire_input(value, today)?,
+            };
+            let added = add_user(AddUserRequest {
+                parent: resolve(&node)?,
+                name: name.clone(),
+                quota_gb,
+                expire_date,
+                ip_limit: ip_limit.filter(|limit| *limit > 0),
+                route: UserRoute::Global,
+                port,
+            })
+            .await?;
+            println!(
+                "用户 {name} 添加成功：端口 {}，节点 {} ({})",
+                added.profile.port, added.profile.name, added.profile.id
+            );
+            if let Err(error) = crate::cli::print_saved_share(
+                Some(&added.profile.id.to_string()),
+                None,
+                allow_insecure.into(),
+                true,
+            ) {
+                eprintln!("分享链接暂时无法生成：{error:#}");
+            }
+            println!("{SECURITY_GROUP_REMINDER}");
+            Ok(())
+        }
+        Command::Delete { node, yes } => {
+            if !yes {
+                bail!("删除用户需要显式添加 --yes");
+            }
+            let deleted = delete_user(resolve(&node)?).await?;
+            println!("已删除用户节点 {} ({})", deleted.name, deleted.id);
+            Ok(())
+        }
+        Command::Quota { node, gb } => {
+            set_quota(resolve(&node)?, gb)?;
+            if gb == 0 {
+                println!("配额已设置为 无限制");
+            } else {
+                println!("配额已设置为 {gb} GB");
+            }
+            Ok(())
+        }
+        Command::Reset { node, all } => {
+            let ids = match (node, all) {
+                (Some(node), false) => vec![resolve(&node)?],
+                (None, true) => {
+                    let _lock = lock()?;
+                    let state = config::load_state()?;
+                    let mut file = store::load(&users_path())?.unwrap_or_default();
+                    reconcile(&mut file, &state.profiles);
+                    file.users.keys().copied().collect()
+                }
+                _ => bail!("请指定一个用户，或用 --all 重置全部用户"),
+            };
+            reset_traffic(&ids)?;
+            println!("流量已重置");
+            Ok(())
+        }
+        Command::Enable { node } => {
+            match set_enabled(resolve(&node)?, true)? {
+                None => println!("用户已启用"),
+                Some(reason) => println!("已解除手动禁用，但用户仍因{}停用", reason.label()),
+            }
+            Ok(())
+        }
+        Command::Disable { node } => {
+            set_enabled(resolve(&node)?, false)?;
+            println!("用户已禁用，连接已断开");
+            Ok(())
+        }
+        Command::Expire { node, value } => {
+            let date = parse_expire_input(&value, store::beijing_now().date())?;
+            set_expire_date(resolve(&node)?, date)?;
+            match date {
+                None => println!("已设为永不过期"),
+                Some(date) => println!("到期日期已设为 {}", store::format_date(date)),
+            }
+            Ok(())
+        }
+        Command::IpLimit { node, limit } => {
+            let limit = (limit > 0).then_some(limit);
+            set_ip_limit(resolve(&node)?, limit)?;
+            match limit {
+                None => println!("IP 数不限"),
+                Some(limit) => println!("IPv4 和 IPv6 /64 各最多 {limit} 个同时使用"),
+            }
+            println!("{IP_LIMIT_NOTE}");
+            Ok(())
+        }
+        Command::Settings {
+            auto_sync,
+            interval,
+            alert_percent,
+            reset_day,
+            monthly_reset,
+        } => {
+            let settings = change_settings(SettingsChange {
+                auto_sync: auto_sync.map(bool::from),
+                interval_minutes: interval,
+                alert_percent,
+                monthly_reset_day: reset_day,
+                monthly_reset_enabled: monthly_reset.map(bool::from),
+            })?;
+            println!(
+                "自动同步 {}，间隔 {} 分钟，告警阈值 {}%，月重置 {}（每月 {} 日）",
+                if settings.auto_sync {
+                    "启用"
+                } else {
+                    "停用"
+                },
+                settings.sync_interval_minutes,
+                settings.alert_percent,
+                if settings.monthly_reset_enabled {
+                    "启用"
+                } else {
+                    "关闭"
+                },
+                settings.monthly_reset_day
+            );
+            Ok(())
+        }
+        Command::Sync | Command::Restore => {
+            match sync()? {
+                None => println!("还没有使用用户管理"),
+                Some(report) => {
+                    println!("流量数据已同步（{} 个用户）", report.users);
+                    for (name, reason) in report.disabled {
+                        println!("  {name}：{}", reason.label());
+                    }
+                }
+            }
+            Ok(())
+        }
+        Command::InstallNftables => {
+            install_nftables()?;
+            println!("nftables 已就绪");
+            Ok(())
+        }
+    }
+}

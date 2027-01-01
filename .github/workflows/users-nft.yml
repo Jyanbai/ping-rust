@@ -1,0 +1,179 @@
+name: User management nftables acceptance
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/users-nft.yml
+      - scripts/ci/users_nft_acceptance.py
+      - src/**
+      - Cargo.toml
+      - Cargo.lock
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/users-nft.yml
+      - scripts/ci/users_nft_acceptance.py
+      - src/**
+      - Cargo.toml
+      - Cargo.lock
+
+# 同一个 PR 连续推送时取消旧的运行，只测最新提交；push / 手动触发每次单独成组，互不取消。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu-24-04:
+    # 真实 shoes 和 systemd，nftables 1.0.x：计数、配额、停用、到期、IPv4/IPv6 IP 数、
+    # flush ruleset 后定时器恢复、开机恢复单元、卸载和重装。
+    name: Ubuntu 24.04 real shoes per-user nftables
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build ping-rust and install test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --release
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nftables iproute2 curl
+          sudo install -m 0755 target/release/ping-rust /usr/local/bin/ping-rust
+      - name: Exercise per-user nodes, traffic, quotas, expiry and IP limits
+        run: sudo python3 scripts/ci/users_nft_acceptance.py full
+      - name: Diagnostics
+        if: failure()
+        shell: bash
+        run: |
+          sudo nft list ruleset || true
+          sudo systemctl status shoes.service ping-rust-users.timer ping-rust-users.service ping-rust-users-restore.service --no-pager || true
+          sudo journalctl -u shoes.service -u ping-rust-users.service -u ping-rust-users-restore.service --no-pager -n 200 || true
+          sudo python3 -c 'import json; d=json.load(open("/etc/shoes/ping-rust-users.json")); [u.update(name="<redacted>") for u in d.get("users", {}).values()]; print(json.dumps(d, indent=2))' || true
+
+  old-nftables:
+    # Ubuntu 20.04 的 nftables 0.9.3 没有 `flags dynamic`：同一套流程要在旧版上通过。
+    name: Ubuntu 20.04 nftables 0.9.3 per-user rules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build static ping-rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --locked --release --target x86_64-unknown-linux-musl
+      - name: Start privileged Ubuntu 20.04 with systemd
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --detach --name ping-rust-users-old \
+            --privileged --cgroupns=host \
+            --tmpfs /run --tmpfs /run/lock \
+            --volume /sys/fs/cgroup:/sys/fs/cgroup:rw \
+            --volume "$PWD:/workspace:ro" \
+            ubuntu:20.04 bash -lc \
+              'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-sysv ca-certificates nftables iproute2 curl python3 procps && exec /sbin/init'
+          for _ in {1..240}; do
+            system_state="$(docker exec ping-rust-users-old systemctl is-system-running 2>/dev/null || true)"
+            if [[ "$system_state" == running || "$system_state" == degraded ]]; then
+              break
+            fi
+            status="$(docker inspect --format '{{.State.Status}}' ping-rust-users-old)"
+            [[ "$status" == running ]] || { docker logs ping-rust-users-old; exit 1; }
+            sleep 1
+          done
+          docker exec ping-rust-users-old nft --version
+      - name: Exercise per-user rules on nftables 0.9.3
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker cp target/x86_64-unknown-linux-musl/release/ping-rust \
+            ping-rust-users-old:/usr/local/bin/ping-rust
+          docker exec ping-rust-users-old python3 /workspace/scripts/ci/users_nft_acceptance.py full
+      - name: Diagnostics
+        if: failure()
+        shell: bash
+        run: |
+          docker exec ping-rust-users-old nft list ruleset || true
+          docker exec ping-rust-users-old journalctl -u shoes.service -u ping-rust-users.service -u ping-rust-users-restore.service --no-pager -n 200 || true
+
+  reboot-restore:
+    # 容器重启就是一次真实的开机：网络命名空间重建，nftables 规则全部消失，
+    # 恢复单元要在 shoes 启动前把规则写回。Debian 12 的 nftables 1.0.6 顺带覆盖。
+    name: Debian 12 rules restored after reboot before shoes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build static ping-rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --locked --release --target x86_64-unknown-linux-musl
+      - name: Start privileged Debian 12 with systemd
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --detach --name ping-rust-users-reboot \
+            --privileged --cgroupns=host \
+            --tmpfs /run --tmpfs /run/lock \
+            --volume /sys/fs/cgroup:/sys/fs/cgroup:rw \
+            --volume "$PWD:/workspace:ro" \
+            debian:12 bash -lc \
+              'if ! test -x /sbin/init; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-sysv ca-certificates nftables iproute2 curl python3 procps; fi; exec /sbin/init'
+          wait_running() {
+            for _ in {1..240}; do
+              system_state="$(docker exec ping-rust-users-reboot systemctl is-system-running 2>/dev/null || true)"
+              if [[ "$system_state" == running || "$system_state" == degraded ]]; then
+                return 0
+              fi
+              sleep 1
+            done
+            docker logs ping-rust-users-reboot
+            return 1
+          }
+          wait_running
+          docker exec ping-rust-users-reboot nft --version
+      - name: Prepare users before reboot
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker cp target/x86_64-unknown-linux-musl/release/ping-rust \
+            ping-rust-users-reboot:/usr/local/bin/ping-rust
+          docker exec ping-rust-users-reboot python3 /workspace/scripts/ci/users_nft_acceptance.py reboot-prepare
+      - name: Reboot and verify rules are restored before shoes
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker restart ping-rust-users-reboot
+          for _ in {1..240}; do
+            system_state="$(docker exec ping-rust-users-reboot systemctl is-system-running 2>/dev/null || true)"
+            if [[ "$system_state" == running || "$system_state" == degraded ]]; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec ping-rust-users-reboot python3 /workspace/scripts/ci/users_nft_acceptance.py reboot-verify
+      - name: Diagnostics
+        if: failure()
+        shell: bash
+        run: |
+          docker exec ping-rust-users-reboot nft list ruleset || true
+          docker exec ping-rust-users-reboot systemctl list-units --all 'ping-rust*' 'shoes*' --no-pager || true
+          docker exec ping-rust-users-reboot journalctl -b -u shoes.service -u ping-rust-users-restore.service --no-pager -n 200 || true

@@ -2,6 +2,9 @@
 
 ## 未发布
 
+- 多用户管理后端（菜单在后续版本接入，这一版先提供隐藏的 `prs users …` 子命令）：一个用户就是一个独立节点，复制原节点的协议、SNI、证书、加密方式和 path，重新生成凭据，端口在 20000–20999 自动选择，添加后提醒在安全组放行这段 TCP 和 UDP；原有节点显示为 default 用户，端口、凭据和链接不变，不能在用户管理里删除。流量按用户端口的上行加下行各算一次（1 GB = 1073741824 字节），配额用尽、禁用或到期立即断开，不影响其他用户；可选 IP 数上限（按 IP 计，不是设备数；IPv4 和 IPv6 /64 各最多 N 个，空闲 2 分钟释放）。到期和按月重置用北京时间，不改系统时区。shoes 没有按用户统计和限速的接口，全部用 nftables 按端口实现，需要本机有 nftables；`ping-rust-users.timer` 按间隔同步并在其他防火墙工具清空规则后写回，`ping-rust-users-restore.service` 开机时在 shoes 之前恢复规则，都只在第一次使用时安装，升级不会自动安装。单用户路由这一版只保存、还不生效。用户数据单独存在 `/etc/shoes/ping-rust-users.json`（0600），受管 state 格式不变，v0.2.1 仍能读取。降级到 v0.3.8 及更早版本后用户节点变成普通节点，流量统计、配额、到期、禁用和 IP 数限制全部失效，所以 `self-update` 在用过用户管理时拒绝降级，加 `--allow-downgrade` 才放行，并删除定时器和 nftables 规则。
+- 删除或修改与其他节点共用自签名证书的节点时，不再删除仍在使用的证书文件（用户节点和原节点共用证书）。
+
 - 链式代理可以导入带证书固定的 TLS 链接：VLESS、Trojan 的 `pcs` 和 AnyTLS 的 `hpkp`（ping-rust 给自签节点默认生成的链接就带它们）不再拒绝，改为只按叶证书 DER 的 SHA-256 校验服务器证书（shoes 的 `server_fingerprints`），自签证书也能连上；链接另写了 `insecure=1` 也不会改成不校验，指纹格式不对或参数重复仍拒绝导入。对 sing-box 服务端实测：正确指纹连通，错误指纹（含另写 `insecure=1`）和缺少指纹都失败。带证书固定的节点写进 `chain_proxy_extended`，v0.2.1 仍能读取；v0.3.8 及更早版本会悄悄丢掉指纹、改成不校验证书，所以 `self-update` 拒绝换到 v0.3.8 及更早版本，加 `--allow-downgrade` 才放行，降级前请先删除这些节点。已有节点不变。
 - 链式代理可以导入 WireGuard 出口：节点管理新增第 8 项“导入 WireGuard 配置文件”，读取 wg-quick `.conf`（#215 的第 3 步）。WireGuard 只能作为 Chain 的第一跳；只支持一个 `[Peer]`，`DNS`、`PostUp` 等只影响本机网卡或执行脚本的行会被忽略并在导入前列出，AmneziaWG 参数和 WARP 的 `Reserved` 会被拒绝。ping-rust 不内置 WARP 注册，README 说明如何用外部工具生成配置后导入。有 WireGuard 节点时同样回退不到 v0.3.8 及更早版本（`self-update` 拒绝，`--allow-downgrade` 放行）。
 - 自签 TLS 节点的分享链接和二维码：Hysteria2、VLESS-TLS-Vision、VLESS-WS-TLS、Trojan-TLS、AnyTLS（TLS 模式）默认只写证书固定参数（Hysteria2 `pinSHA256`，VLESS、Trojan `pcs`，AnyTLS `hpkp`，值为叶证书 DER 的 SHA-256），不再默认拒绝；`info`、菜单查看页和 `add` 同步显示。Mihomo v1.19.33 原样导入的 CI 实测见 #258。VMess-WS-TLS、TUIC 的链接和 NekoBox 导出仍默认拒绝；`--allow-insecure` 仍输出旧链接（#205）。已分发的旧链接仍跳过证书校验，需要重新导出。链式代理导入这些带证书固定的链接见上一条。
