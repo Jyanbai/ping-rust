@@ -10,13 +10,14 @@ use base64::{
     Engine,
 };
 use clap::ValueEnum;
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use rustls::{
     pki_types::{pem::PemObject, CertificateDer},
     server::ParsedCertificate,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use url::form_urlencoded::{byte_serialize, Serializer};
+use url::form_urlencoded::Serializer;
 use uuid::Uuid;
 
 use crate::{
@@ -1238,8 +1239,17 @@ fn authority_host(server: &str) -> String {
     }
 }
 
+/// 分享链接 userinfo 和名称里保留不转义的字符：字母数字和 `* - . _`，与原来的
+/// `form_urlencoded` 输出一致。区别只在空格：userinfo 和 fragment 不会把 `+` 解码成空格，
+/// 所以空格必须写成 `%20`，不能写成 `+`。
+const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'*')
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_');
+
 fn encode(value: &str) -> String {
-    byte_serialize(value.as_bytes()).collect()
+    utf8_percent_encode(value, URI_COMPONENT).to_string()
 }
 
 #[cfg(test)]
@@ -2310,6 +2320,73 @@ mod tests {
         let clash = render(&anonymous, ClientFormat::ClashMeta, "127.0.0.1").unwrap();
         assert!(!clash.contains("username:"));
         assert!(!clash.contains("password:"));
+    }
+
+    #[test]
+    fn share_uri_percent_encodes_spaces_in_user_set_passwords() {
+        let mut socks = ManagedProfile {
+            h2mux: Default::default(),
+            id: Uuid::nil(),
+            name: "socks-space".to_owned(),
+            port: 1080,
+            server_address: None,
+            credentials: Credentials::Socks5 {
+                listen: Some(crate::config::Socks5Listen::new("0.0.0.0")),
+                username: Some("my user".to_owned()),
+                password: Some("my pass+word".to_owned()),
+                udp_enabled: true,
+            },
+            certificate_path: None,
+            certificate_key_path: None,
+            self_signed_certificate: false,
+            naive_certificate_validity: None,
+        };
+        let uri = share_uri(&socks, "203.0.113.10").unwrap();
+        assert!(
+            uri.starts_with("socks5://my%20user:my%20pass%2Bword@203.0.113.10:1080#"),
+            "{uri}"
+        );
+        // 链式导入只做百分号解码；+ 必须原样读回成 +，空格必须读回成空格。
+        let node = crate::chain_proxy::parse_share_uri(&uri).unwrap();
+        assert!(matches!(
+            node.client.protocol,
+            crate::chain_proxy::ShoesClientProtocol::Socks {
+                username: Some(ref user),
+                password: Some(ref password)
+            } if user == "my user" && password == "my pass+word"
+        ));
+
+        // 不含空格的密码输出保持不变。
+        socks.credentials = Credentials::Socks5 {
+            listen: Some(crate::config::Socks5Listen::new("0.0.0.0")),
+            username: Some("alice".to_owned()),
+            password: Some("a-b_c.d*e~f".to_owned()),
+            udp_enabled: true,
+        };
+        let uri = share_uri(&socks, "203.0.113.10").unwrap();
+        assert!(
+            uri.starts_with("socks5://alice:a-b_c.d*e%7Ef@203.0.113.10:1080#"),
+            "{uri}"
+        );
+
+        let mut anytls = anytls_profile(AnyTlsSecurity::Tls);
+        anytls.certificate_path = Some(PUBLIC_CERT.into());
+        let Credentials::AnyTls { users, .. } = &mut anytls.credentials else {
+            unreachable!("test profile is AnyTLS");
+        };
+        users[0].password = "any tls pass".to_owned();
+        let uri = insecure_render(&anytls, ClientFormat::Nekobox, "203.0.113.10").unwrap();
+        assert!(
+            uri.starts_with("anytls://any%20tls%20pass@203.0.113.10:443/?"),
+            "{uri}"
+        );
+        let parsed = url::Url::parse(&uri).unwrap();
+        assert_eq!(
+            percent_encoding::percent_decode_str(parsed.username())
+                .decode_utf8()
+                .unwrap(),
+            "any tls pass"
+        );
     }
 
     #[test]
