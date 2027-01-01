@@ -72,7 +72,9 @@ GitHub 事件和定时调度可能延迟，运行重试期间应等待新一轮�
 下面这些变化不会触发任何必需 workflow，也不是审查结论评论，门禁要等定时检查（常常隔几小时）或手动触发才重新计算：
 
 - 改了 PR 的 base 分支（retarget）。原来由 `pull_request_target` 的 edited 事件重新核对。
-- main 前进了，但 PR 分支没有新提交。这种情况靠 Ruleset 的 Require branches to be up to date 拦住。
+- main 前进了，但 PR 分支没有新提交。门禁不检查 PR 分支是否包含最新 main，定时检查和手动触发也发现不了；
+  在 Ruleset 按下面“Rulesets 配置与首次上线”加上 `PR Merge Gate` 并开启 Require branches to be up to date 之前，
+  GitHub 也不会拦。所以合并前要自己核对分支是否落后于 main；落后时先把最新 main 合进 PR 分支，再重跑检查并复审。
 - 上一次核对本身读取失败，或者审查结论发布后状态没有更新。
 
 要马上重新核对时，在 main 上手动触发，`<编号>` 换成 PR 编号（留空检查所有打开的 main PR）：
@@ -86,10 +88,12 @@ gh api -X POST repos/Jyanbai/ping-rust/actions/workflows/pr-merge-gate.yml/dispa
 ### 状态
 
 - **success**：当前 head 所有必需检查和独立审查都实际成功。
-- **pending**：还没有任何失败，只是有必需检查仍在排队或运行，其余条件（独立审查结论等）都已满足。
-  这时不发 failure，免得每个检查跑完都叫醒订阅这个 PR 的会话。
-- **failure**：有必需检查失败、取消、超时、跳过或缺失，审查有 P0/P1，缺少当前 head 的审查结论，
-  或其他任何条件未满足。即使同时还有检查在跑，也发 failure。
+- **pending**：还没有任何失败，只是有必需检查仍在排队或运行。其余未满足项只允许是
+  “当前 head 还没有独立审查结论”：审查结论通常在检查跑完后才发布。这时不发 failure，
+  免得每个检查跑完都叫醒订阅这个 PR 的会话。状态描述会说明是只差检查，还是检查和审查结论都还没好。
+- **failure**：有必需检查失败、取消、超时、跳过或缺失；审查有 P0/P1；审查结论被编辑过、格式不对、
+  base 不一致，或带标记的评论不是所有者通过 Claude 发布的；或其他任何条件未满足。即使同时还有检查在跑，也发 failure。
+  检查都跑完了仍没有审查结论，也是 failure。
 
 pending 和 failure 都不能用于合并，通过标准没有变。
 
