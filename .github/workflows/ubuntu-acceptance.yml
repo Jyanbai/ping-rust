@@ -346,7 +346,7 @@ jobs:
               exit 52
             }
           }
-          expect -re {按回车返回主菜单}
+          expect -re {按回车继续}
           send "\r"
           expect -re {请选择 \[0-10\]}
           send "0\r"
@@ -405,7 +405,7 @@ jobs:
               exit 53
             }
           }
-          expect -re {按回车返回主菜单}
+          expect -re {按回车继续}
           send "\r"
           expect -re {请选择 \[0-10\]}
           send "3\r"
@@ -414,7 +414,7 @@ jobs:
           send "2\r"
           expect -re {协议 \(protocol\)[^\r\n]*= anytls}
           expect -re {未生成标准分享链接}
-          expect -re {按回车返回主菜单}
+          expect -re {按回车继续}
           send "\r"
           expect -re {请选择 \[0-10\]}
           send "0\r"
@@ -800,7 +800,7 @@ jobs:
             send "\r"
           }
           wait_for {配置添加成功。} add-success
-          wait_for {按回车返回主菜单} add-result-page
+          wait_for {按回车继续} add-result-page
           send "\r"
           wait_for {请选择 \[0-10\]} add-main-menu
           send "0\r"
@@ -834,7 +834,7 @@ jobs:
           wait_for {请选择} view-profile-prompt
           log_file -a -noappend $env(VIEW_LOG)
           send "$env(PROFILE_NUMBER)\r"
-          wait_for {按回车返回主菜单} view-result-page
+          wait_for {按回车继续} view-result-page
           log_file
           send "\r"
           wait_for {请选择 \[0-10\]} view-main-menu-after
@@ -905,7 +905,7 @@ jobs:
           expect {选择 SNI 方式}
           send "1\r"
           expect {配置添加成功。}
-          expect {按回车返回主菜单}
+          expect {按回车继续}
           send "\r"
           expect -re {请选择 \[0-10\]}
           send "0\r"
@@ -959,7 +959,7 @@ jobs:
           expect {TLS 证书模式}
           send "2\r"
           expect {配置添加成功。}
-          expect {按回车返回主菜单}
+          expect {按回车继续}
           send "\r"
           expect -re {请选择 \[0-10\]}
           send "0\r"
@@ -1000,7 +1000,7 @@ jobs:
           wait_for {请选择} naive-view-profile-prompt
           log_file -a -noappend $env(VIEW_LOG)
           send "$env(PROFILE_NUMBER)\r"
-          wait_for {按回车返回主菜单} naive-view-result-page
+          wait_for {按回车继续} naive-view-result-page
           log_file
           send "\r"
           wait_for {请选择 \[0-10\]} naive-view-main-menu-after
@@ -1194,7 +1194,7 @@ jobs:
           wait_for {输入新端口} port-prompt
           send "25450\r"
           wait_for {配置更改成功} change-success
-          wait_for {按回车返回主菜单} change-result-page
+          wait_for {按回车继续} change-result-page
           send "\r"
           wait_for {请选择 \[0-10\]} main-menu-return
           send "0\r"
@@ -1250,7 +1250,7 @@ jobs:
           wait_for {#VLESS-REALITY-25450} view-profile-label
           wait_for {二维码 \(QR\)} view-qr-heading
           wait_for {▀|▄|█} view-qr-blocks
-          wait_for {按回车返回主菜单} view-result-page
+          wait_for {按回车继续} view-result-page
           send "\r"
           wait_for {请选择 \[0-10\]} main-menu-after-view
           send "4\r"
@@ -1266,7 +1266,7 @@ jobs:
           wait_for {确认删除 SHADOWSOCKS-25449\.yaml} delete-confirm
           send "y\r"
           wait_for {配置删除成功。} delete-success
-          wait_for {按回车返回主菜单} delete-result-page
+          wait_for {按回车继续} delete-result-page
           send "\r"
           wait_for {请选择 \[0-10\]} main-menu-after-delete
           send "0\r"
@@ -1428,7 +1428,7 @@ jobs:
           wait_for {启用 H2MUX padding} padding
           send "\r"
           wait_for {配置更改成功} change-success
-          wait_for {按回车返回主菜单} change-result-page
+          wait_for {按回车继续} change-result-page
           send "\r"
           wait_for {请选择 \[0-10\]} main-menu-return
           send "0\r"
