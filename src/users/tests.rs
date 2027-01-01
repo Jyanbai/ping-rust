@@ -768,6 +768,6 @@ fn a_route_change_in_progress_counts_as_using_user_management() {
     assert!(!user.in_use());
     user.route_previous = Some(UserRoute::Direct);
     assert!(user.in_use());
-    let json = serde_json::to_value(&UserRecord::default_user()).unwrap();
+    let json = serde_json::to_value(UserRecord::default_user()).unwrap();
     assert!(json.get("route_previous").is_none() && json.get("route_repair_failures").is_none());
 }
