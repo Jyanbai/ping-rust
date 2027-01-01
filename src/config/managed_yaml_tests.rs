@@ -504,6 +504,244 @@ async fn chain_update_preserves_unique_rules_and_rejects_ambiguous_ones() {
     assert_eq!(hashes(path), before);
 }
 
+fn set_h2mux(value: &mut Value, options: &Value) {
+    match value {
+        Value::Object(fields) => {
+            for (key, field) in fields {
+                if key == "h2mux" {
+                    field.clone_from(options);
+                } else {
+                    set_h2mux(field, options);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                set_h2mux(item, options);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn stream_mode_rules(state: &ChainProxyState, options: &Value) -> Value {
+    let mut rules = crate::yaml::to_value(render_rules(state)).unwrap();
+    set_h2mux(&mut rules, options);
+    rules[0]["hand_added"] = json!({"nested": MARKER});
+    rules
+}
+
+fn current_stream_mode() -> Value {
+    json!({"max_streams": 8, "padding": true})
+}
+
+/// 写出最大 streams 模式的链式配置：节点同时放在 Chain、Pool 和多 Chain 轮询里，
+/// 磁盘上的 `h2mux` 换成 `options`，第一条规则带手写字段。
+async fn write_stream_mode_fixture(
+    directory: &Path,
+    options: &Value,
+) -> (ManagedState, Vec<Value>) {
+    use crate::chain_proxy::{ChainDefinition, ChainHop, ChainPool, RouteTarget, RoutingRule};
+
+    let (mut state, mut entries) = write_fixture(directory).await;
+    let mut nodes = [
+        "trojan://secret@example.com:443?security=tls&type=tcp&sni=example.com#trojan",
+        "vless://b85798ef-e9dc-46a4-9a87-8da4499d36d0@example.com:443?security=tls&type=ws&path=%2Fvless&sni=example.com#vless",
+    ]
+    .map(|uri| crate::chain_proxy::parse_share_uri(uri).unwrap());
+    for node in &mut nodes {
+        node.h2mux = H2MuxOptions {
+            enabled: true,
+            max_connections: 0,
+            min_streams: 0,
+            max_streams: 8,
+            padding: true,
+        };
+    }
+    let pool = ChainPool {
+        id: Uuid::new_v4(),
+        name: "mux pool".to_owned(),
+        members: nodes.iter().map(|node| node.id).collect(),
+    };
+    let multi_hop = ChainDefinition {
+        id: Uuid::new_v4(),
+        name: "multi hop".to_owned(),
+        hops: vec![ChainHop::Node(nodes[0].id), ChainHop::Pool(pool.id)],
+    };
+    let single_hop = ChainDefinition {
+        id: Uuid::new_v4(),
+        name: "single hop".to_owned(),
+        hops: vec![ChainHop::Node(nodes[1].id)],
+    };
+    state.chain_proxy = ChainProxyState {
+        enabled: true,
+        default_route: RouteTarget::Chain(multi_hop.id),
+        rules: vec![RoutingRule {
+            id: Uuid::new_v4(),
+            name: "round robin".to_owned(),
+            enabled: true,
+            masks: vec!["203.0.113.0/24".to_owned()],
+            target: RouteTarget::RoundRobin(vec![multi_hop.id, single_hop.id]),
+        }],
+        nodes: nodes.to_vec(),
+        pools: vec![pool],
+        chains: vec![multi_hop, single_hop],
+        ..Default::default()
+    };
+    state.chain_proxy.validate().unwrap();
+    let rules = stream_mode_rules(&state.chain_proxy, options);
+    for (entry, profile) in entries.iter_mut().zip(&state.profiles) {
+        entry["rules"] = rules.clone();
+        write_yaml(&profile_file(directory, profile), entry);
+    }
+    write_yaml(&directory.join("config.yaml"), &entries);
+    save_state_to(&directory.join("ping-rust-state.json"), &state).unwrap();
+    (state, entries)
+}
+
+/// v0.3.7 及更早版本写出的最大 streams 模式。
+fn legacy_stream_mode() -> Value {
+    json!({"max_connections": 0, "min_streams": 0, "max_streams": 8, "padding": true})
+}
+
+#[tokio::test]
+async fn legacy_h2mux_stream_mode_still_allows_edit_delete_and_add() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let (state, _) = write_stream_mode_fixture(path, &legacy_stream_mode()).await;
+    let edit = ProfileChange::Port(1081);
+    update_profile_at(path, state.profiles[1].id, edit, lock(path), false)
+        .await
+        .unwrap();
+    delete_profile_at(path, state.profiles[2].id, lock(path), false)
+        .await
+        .unwrap();
+    let before = read_entries(path);
+    assert_eq!(before.len(), 2);
+
+    let added = generate_inner_with_lock(socks5_request(path, 3080), false, Some(lock(path)), path)
+        .await
+        .unwrap();
+    drop(added);
+    let actual = read_entries(path);
+    let mut rules = stream_mode_rules(&state.chain_proxy, &current_stream_mode());
+    for (mut expected, entry) in before.into_iter().zip(&actual) {
+        expected["rules"] = rules.clone();
+        assert!(*entry == expected);
+    }
+    rules[0].as_object_mut().unwrap().remove("hand_added");
+    assert_eq!(actual.len(), 3);
+    assert!(actual[2]["rules"] == rules);
+    let saved = load_state_from(&path.join("ping-rust-state.json")).unwrap();
+    for (entry, profile) in actual.iter().zip(&saved.profiles) {
+        assert!(read_yaml::<Value>(&profile_file(path, profile)) == *entry);
+    }
+}
+
+#[tokio::test]
+async fn legacy_h2mux_stream_mode_still_allows_chain_changes() {
+    use crate::chain_proxy::{RouteTarget, RoutingRule};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let (state, mut entries) = write_stream_mode_fixture(path, &legacy_stream_mode()).await;
+    let rule = RoutingRule {
+        id: Uuid::new_v4(),
+        name: "blocked".to_owned(),
+        enabled: true,
+        masks: vec!["example.com".to_owned()],
+        target: RouteTarget::Block,
+    };
+    let result = update_chain_proxy_at(path, ChainProxyChange::AddRule(rule), lock(path), false)
+        .await
+        .unwrap();
+    assert!(result.configuration_changed);
+    let rules = stream_mode_rules(&result.state.chain_proxy, &current_stream_mode());
+    assert_eq!(rules.as_array().unwrap().len(), 4);
+    for (entry, profile) in entries.iter_mut().zip(&state.profiles) {
+        entry["rules"] = rules.clone();
+        assert!(read_yaml::<Value>(&profile_file(path, profile)) == *entry);
+    }
+    assert!(read_entries(path) == entries);
+}
+
+#[tokio::test]
+async fn restoring_legacy_h2mux_stream_mode_rewrites_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let (state, mut entries) = write_stream_mode_fixture(path, &legacy_stream_mode()).await;
+    assert!(prepare_managed_snapshot(path, QUIC_UDP_ROUTING_BLOCKER).unwrap());
+    let rules = stream_mode_rules(&state.chain_proxy, &current_stream_mode());
+    for (entry, profile) in entries.iter_mut().zip(&state.profiles) {
+        entry["rules"] = rules.clone();
+        assert!(read_yaml::<Value>(&profile_file(path, profile)) == *entry);
+    }
+    assert!(read_entries(path) == entries);
+    validate_managed_snapshot(
+        &path.join("config.yaml"),
+        &path.join("ping-rust-state.json"),
+        QUIC_UDP_ROUTING_BLOCKER,
+    )
+    .unwrap();
+    assert!(!prepare_managed_snapshot(path, QUIC_UDP_ROUTING_BLOCKER).unwrap());
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn shoes_migration_rewrites_legacy_h2mux_stream_mode() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let (state, mut entries) = write_stream_mode_fixture(path, &legacy_stream_mode()).await;
+    let binary = path.join("mock-shoes");
+    crate::test_executable::write_test_script(
+        &binary,
+        "test \"$1\" = --dry-run && grep -q 'max_streams:' \"$2\" && ! grep -q 'max_connections:' \"$2\" && ! grep -q 'min_streams:' \"$2\" && grep -q 'hand_added:' \"$2\"\n",
+    )
+    .unwrap();
+    migrate_managed_config_at(path, &binary)
+        .await
+        .unwrap()
+        .finish();
+    let rules = stream_mode_rules(&state.chain_proxy, &current_stream_mode());
+    for (entry, profile) in entries.iter_mut().zip(&state.profiles) {
+        entry["rules"] = rules.clone();
+        assert!(read_yaml::<Value>(&profile_file(path, profile)) == *entry);
+    }
+    assert!(read_entries(path) == entries);
+}
+
+#[tokio::test]
+async fn h2mux_stream_mode_with_connection_limits_is_still_refused() {
+    for (max_connections, min_streams) in [(4, 4), (4, 0), (0, 4)] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        let conflicting = json!({
+            "max_connections": max_connections,
+            "min_streams": min_streams,
+            "max_streams": 8,
+            "padding": true,
+        });
+        write_stream_mode_fixture(path, &conflicting).await;
+        let held = lock(path);
+        let before = hashes(path);
+        let add = generate_inner_with_lock(socks5_request(path, 3080), false, Some(held), path)
+            .await
+            .err()
+            .unwrap();
+        let chain =
+            update_chain_proxy_at(path, ChainProxyChange::SetEnabled(false), lock(path), false)
+                .await
+                .err()
+                .unwrap();
+        let restore = prepare_managed_snapshot(path, QUIC_UDP_ROUTING_BLOCKER).unwrap_err();
+        for error in [add, chain, restore] {
+            let error = format!("{error:#}");
+            assert!(error.contains("链式代理状态与 shoes 配置不一致"), "{error}");
+        }
+        assert_eq!(hashes(path), before);
+    }
+}
+
 #[tokio::test]
 async fn ensure_profiles_rebuilds_missing_copy_with_unmodeled_fields() {
     let directory = tempfile::tempdir().unwrap();
