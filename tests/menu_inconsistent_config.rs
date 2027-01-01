@@ -126,7 +126,7 @@ fn inconsistent_config_still_opens_main_menu_without_writing() {
         "缺少不一致原因\nstderr:\n{stderr}"
     );
     assert!(
-        stderr.contains("10) 工具 → 6) 恢复配置"),
+        stderr.contains("7) 管理协议服务 → 8) 恢复配置"),
         "缺少恢复入口提示\nstderr:\n{stderr}"
     );
     assert!(
@@ -198,7 +198,7 @@ exit $status"#,
         "首次清屏后主界面没有保留启动检查错误"
     );
     assert!(
-        main_screen.contains("10) 工具 → 6) 恢复配置"),
+        main_screen.contains("7) 管理协议服务 → 8) 恢复配置"),
         "首次清屏后主界面没有保留恢复配置指引"
     );
 }
