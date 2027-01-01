@@ -1655,6 +1655,80 @@ jobs:
           grep -q 'shoes/profiles/HYSTERIA2-' "$RUNNER_TEMP/backup-list.txt"
           sudo "$PING_RUST" restore "$backup"
           sudo test -s "/etc/shoes/profiles/VLESS-REALITY-${REALITY_PORT}.yaml"
+
+          # 恢复后 shoes 起不来（备份里的端口已被其他程序占用）时，restore 必须报告失败并恢复原配置和服务。
+          bind_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+          sudo "$PING_RUST" add reality \
+            --name restore-bind-conflict \
+            --port "$bind_port" \
+            --server-address 203.0.113.10 \
+            --plain >/dev/null
+          conflict_backup="$RUNNER_TEMP/shoes-backup-bind-conflict.tar.gz"
+          sudo "$PING_RUST" backup "$conflict_backup"
+          conflict_profile_id="$(sudo env PORT="$bind_port" python3 - <<'PY'
+          import json, os
+          with open('/etc/shoes/ping-rust-state.json', encoding='utf-8') as stream:
+              profiles = json.load(stream)['profiles']
+          print(next(profile['id'] for profile in profiles if profile['port'] == int(os.environ['PORT'])))
+          PY
+          )"
+          sudo "$PING_RUST" delete "$conflict_profile_id" --yes >/dev/null
+          config_before="$(sudo sha256sum /etc/shoes/config.yaml | awk '{print $1}')"
+          state_before="$(sudo sha256sum /etc/shoes/ping-rust-state.json | awk '{print $1}')"
+          profiles_before="$(sudo find /etc/shoes/profiles -maxdepth 1 -type f \
+            -print0 | sort -z | sudo xargs -0 -r sha256sum | sha256sum | awk '{print $1}')"
+          pre_restore_before="$(sudo find /etc -maxdepth 1 -name 'shoes.pre-restore-*' | sort)"
+          python3 - "$bind_port" <<'PY' &
+          import socket, sys, time
+          listener = socket.socket()
+          listener.bind(("0.0.0.0", int(sys.argv[1])))
+          listener.listen()
+          time.sleep(600)
+          PY
+          blocker_pid="$!"
+          for _ in $(seq 50); do
+            ss -H -lnt | awk -v re="(^|:)${bind_port}$" '$4 ~ re { found=1 } END { exit !found }' && break
+            sleep 0.1
+          done
+          ss -H -lnt | awk -v re="(^|:)${bind_port}$" '$4 ~ re { found=1 } END { exit !found }' \
+            || { echo 'port blocker did not start' >&2; exit 1; }
+          conflict_log="$RUNNER_TEMP/restore-bind-conflict.txt"
+          set +e
+          sudo "$PING_RUST" restore "$conflict_backup" >"$conflict_log" 2>&1
+          restore_status="$?"
+          set -e
+          kill "$blocker_pid"
+          wait "$blocker_pid" 2>/dev/null || true
+          cat "$conflict_log"
+          test "$restore_status" -ne 0 \
+            || { echo 'restore reported success although shoes could not start' >&2; exit 1; }
+          grep -q '恢复后的服务启动失败，原配置和服务已回滚' "$conflict_log" \
+            || { echo 'missing restore rollback marker' >&2; exit 1; }
+          ! grep -q '配置恢复成功' "$conflict_log" \
+            || { echo 'restore printed success after failed start' >&2; exit 1; }
+          test "$(sudo sha256sum /etc/shoes/config.yaml | awk '{print $1}')" = "$config_before" \
+            || { echo 'config hash mismatch after restore rollback' >&2; exit 1; }
+          test "$(sudo sha256sum /etc/shoes/ping-rust-state.json | awk '{print $1}')" = "$state_before" \
+            || { echo 'state hash mismatch after restore rollback' >&2; exit 1; }
+          test "$(sudo find /etc/shoes/profiles -maxdepth 1 -type f \
+            -print0 | sort -z | sudo xargs -0 -r sha256sum | sha256sum | awk '{print $1}')" = "$profiles_before" \
+            || { echo 'profile directory hash mismatch after restore rollback' >&2; exit 1; }
+          test "$(sudo find /etc -maxdepth 1 -name 'shoes.pre-restore-*' | sort)" = "$pre_restore_before" \
+            || { echo 'restore rollback left an extra pre-restore directory' >&2; exit 1; }
+          sudo systemctl is-active --quiet shoes.service \
+            || { echo 'service not active after restore rollback' >&2; exit 1; }
+          sudo ss -H -lnt | awk -v re="(^|:)${REALITY_PORT}$" '$4 ~ re { found=1 } END { exit !found }' \
+            || { echo 'original node not listening after restore rollback' >&2; exit 1; }
+          rm -f "$conflict_log" "$conflict_backup"
+
+          # uninstall --purge 要删除恢复时保留的旧配置，但不能动名称不符的目录和符号链接（在最后的清理步骤核对）。
+          test -n "$pre_restore_before" \
+            || { echo 'successful restore did not keep the previous configuration' >&2; exit 1; }
+          mkdir -p "$RUNNER_TEMP/pre-restore-link-target"
+          echo keep > "$RUNNER_TEMP/pre-restore-link-target/keep.txt"
+          sudo mkdir /etc/shoes.pre-restore-manual
+          sudo ln -s "$RUNNER_TEMP/pre-restore-link-target" /etc/shoes.pre-restore-1
+          touch "$RUNNER_TEMP/pre-restore-decoys"
           sudo --preserve-env=GITHUB_TOKEN "$PING_RUST" update --method release --allow-downgrade
           sudo "$PING_RUST" service restart
           sudo "$PING_RUST" service status
@@ -1690,9 +1764,19 @@ jobs:
         shell: bash
         run: |
           set +e
+          uninstall_log="$RUNNER_TEMP/uninstall.txt"
           if [ -n "${PING_RUST:-}" ] && [ -x "$PING_RUST" ]; then
-            sudo "$PING_RUST" uninstall --purge
+            sudo "$PING_RUST" uninstall --purge | tee "$uninstall_log"
           fi
+          pre_restore_left="$(sudo find /etc -maxdepth 1 -type d -regex '/etc/shoes\.pre-restore-[0-9]+' | sort)"
+          decoys_ok=1
+          if [ -e "$RUNNER_TEMP/pre-restore-decoys" ]; then
+            grep -q '已删除恢复备份时保留的旧配置：/etc/shoes.pre-restore-' "$uninstall_log" || decoys_ok=0
+            sudo test -d /etc/shoes.pre-restore-manual || decoys_ok=0
+            sudo test -L /etc/shoes.pre-restore-1 || decoys_ok=0
+            test "$(cat "$RUNNER_TEMP/pre-restore-link-target/keep.txt")" = keep || decoys_ok=0
+          fi
+          sudo rm -rf /etc/shoes.pre-restore-manual /etc/shoes.pre-restore-1
           sudo systemctl disable --now shoes.service 2>/dev/null || true
           sudo rm -f /etc/systemd/system/shoes.service /usr/local/bin/shoes
           sudo rm -f /dev/shm/ping-rust-activation-fault
@@ -1703,6 +1787,10 @@ jobs:
           set -e
           test ! -e /usr/local/bin/shoes
           test ! -e /etc/shoes
+          test -z "$pre_restore_left" \
+            || { echo "uninstall --purge left pre-restore directories: $pre_restore_left" >&2; exit 1; }
+          test "$decoys_ok" -eq 1 \
+            || { echo 'uninstall --purge touched unrelated pre-restore paths or did not report removals' >&2; exit 1; }
           test ! -e /etc/systemd/system/shoes.service
 
   # #159：XHTTP 有界压力回归（VLESS-XHTTP-REALITY，shoes v0.4.0，Xray v26.6.27）。

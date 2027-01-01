@@ -1,4 +1,5 @@
 use std::{
+    ffi::OsStr,
     fs::{self, File},
     io,
     net::{TcpListener, UdpSocket},
@@ -12,6 +13,9 @@ use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use tar::Archive;
 
 use crate::{config, installer, service, utils};
+
+/// 恢复备份时原配置目录改名为 `<配置目录>.pre-restore-<时间戳>`。
+const PRE_RESTORE_MARKER: &str = "pre-restore-";
 
 pub struct PortStatus {
     pub tcp_available: Option<Result<(), String>>,
@@ -127,7 +131,7 @@ pub async fn restore(archive_path: &Path) -> Result<Option<PathBuf>> {
     }
 
     let destination = Path::new(utils::CONFIG_DIR);
-    let rollback = destination.with_extension(format!("pre-restore-{}", timestamp()));
+    let rollback = pre_restore_path(destination, timestamp());
     let had_existing = destination.exists();
     let unit_exists = Path::new(utils::SERVICE_FILE).exists();
     let was_active = unit_exists && service::is_active()?;
@@ -155,9 +159,10 @@ pub async fn restore(archive_path: &Path) -> Result<Option<PathBuf>> {
         return Err(error.context("恢复配置未通过 shoes 校验，原配置已回滚"));
     }
     if was_active {
-        if let Err(error) = service::execute(crate::service::ServiceAction::Restart) {
+        // 重启命令返回成功不代表 shoes 起来了（例如端口被占用时进程会立刻退出），要确认服务保持运行。
+        if let Err(error) = service::restart_and_verify() {
             rollback_restore(destination, &rollback, had_existing)?;
-            if let Err(restart_error) = service::execute(crate::service::ServiceAction::Restart) {
+            if let Err(restart_error) = service::restart_and_verify() {
                 return Err(error.context(format!(
                     "恢复后的服务启动失败，文件已回滚，但原服务恢复也失败：{restart_error:#}"
                 )));
@@ -174,6 +179,78 @@ pub async fn restore(archive_path: &Path) -> Result<Option<PathBuf>> {
         }
     }
     Ok(had_existing.then_some(rollback))
+}
+
+fn pre_restore_path(destination: &Path, stamp: u64) -> PathBuf {
+    destination.with_extension(format!("{PRE_RESTORE_MARKER}{stamp}"))
+}
+
+/// 恢复备份时自动保留的旧配置目录（`/etc/shoes.pre-restore-<时间戳>`）。
+/// 只认名称完全符合这个格式的真实目录，符号链接和用户自己放的其他目录都不算。
+pub(crate) fn pre_restore_directories() -> Result<Vec<PathBuf>> {
+    pre_restore_directories_of(Path::new(utils::CONFIG_DIR))
+}
+
+fn pre_restore_directories_of(config_dir: &Path) -> Result<Vec<PathBuf>> {
+    let parent = config_dir.parent().context("配置目录没有父目录")?;
+    let name = config_dir
+        .file_name()
+        .and_then(OsStr::to_str)
+        .context("配置目录名称无效")?;
+    let prefix = format!("{name}.{PRE_RESTORE_MARKER}");
+    let entries = match fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error).with_context(|| format!("读取 {} 失败", parent.display())),
+    };
+    let mut directories = Vec::new();
+    for entry in entries {
+        let entry = entry.with_context(|| format!("读取 {} 失败", parent.display()))?;
+        let file_name = entry.file_name();
+        let Some(stamp) = file_name
+            .to_str()
+            .and_then(|name| name.strip_prefix(&prefix))
+        else {
+            continue;
+        };
+        if stamp.is_empty() || !stamp.bytes().all(|byte| byte.is_ascii_digit()) {
+            continue;
+        }
+        let path = entry.path();
+        if path
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.file_type().is_dir())
+        {
+            directories.push(path);
+        }
+    }
+    directories.sort();
+    Ok(directories)
+}
+
+/// `uninstall --purge`：删除配置目录和恢复前保留的旧配置，返回实际删除的旧配置目录。
+/// `pre_restore` 是之前列给用户看的目录；删除前重新核对，只删仍然符合格式的真实目录。
+/// 调用方持有配置锁。
+pub(crate) fn purge_config(pre_restore: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    purge_config_at(Path::new(utils::CONFIG_DIR), pre_restore)
+}
+
+fn purge_config_at(config_dir: &Path, pre_restore: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    if config_dir.exists() {
+        fs::remove_dir_all(config_dir)
+            .with_context(|| format!("删除 {} 失败", config_dir.display()))?;
+    }
+    let current = pre_restore_directories_of(config_dir)?;
+    let mut removed = Vec::new();
+    for directory in pre_restore {
+        if !current.contains(directory) {
+            continue;
+        }
+        fs::remove_dir_all(directory)
+            .with_context(|| format!("删除恢复前保留的旧配置 {} 失败", directory.display()))?;
+        removed.push(directory.clone());
+    }
+    Ok(removed)
 }
 
 fn extract_backup(archive_path: &Path, destination: &Path) -> Result<()> {
@@ -273,6 +350,83 @@ fn set_private_permissions(_path: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn restore_rollback_path_matches_pre_restore_listing() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("shoes");
+        let rollback = pre_restore_path(&config, 1_767_225_600);
+        assert_eq!(rollback, dir.path().join("shoes.pre-restore-1767225600"));
+        fs::create_dir(&rollback).unwrap();
+        assert_eq!(pre_restore_directories_of(&config).unwrap(), vec![rollback]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pre_restore_listing_keeps_only_real_timestamp_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("shoes");
+        fs::create_dir(&config).unwrap();
+        let first = dir.path().join("shoes.pre-restore-100");
+        let second = dir.path().join("shoes.pre-restore-200");
+        fs::create_dir(&second).unwrap();
+        fs::create_dir(&first).unwrap();
+        // 用户自己做的备份、文件和符号链接都不算。
+        fs::create_dir(dir.path().join("shoes.pre-restore-manual")).unwrap();
+        fs::create_dir(dir.path().join("shoes.pre-restore-")).unwrap();
+        fs::create_dir(dir.path().join("shoes.backup-100")).unwrap();
+        fs::create_dir(dir.path().join("other.pre-restore-100")).unwrap();
+        fs::write(dir.path().join("shoes.pre-restore-300"), b"file").unwrap();
+        let target = dir.path().join("kept");
+        fs::create_dir(&target).unwrap();
+        std::os::unix::fs::symlink(&target, dir.path().join("shoes.pre-restore-400")).unwrap();
+        assert_eq!(
+            pre_restore_directories_of(&config).unwrap(),
+            vec![first, second]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn purge_removes_listed_pre_restore_directories_without_following_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("shoes");
+        fs::create_dir(&config).unwrap();
+        fs::write(config.join("config.yaml"), b"[]").unwrap();
+        let rollback = dir.path().join("shoes.pre-restore-100");
+        fs::create_dir(&rollback).unwrap();
+        // 旧配置目录里的符号链接指向的内容不能被删。
+        let outside = dir.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("keep.txt"), b"keep").unwrap();
+        std::os::unix::fs::symlink(&outside, rollback.join("link")).unwrap();
+        let manual = dir.path().join("shoes.pre-restore-manual");
+        fs::create_dir(&manual).unwrap();
+        let linked = dir.path().join("shoes.pre-restore-200");
+        std::os::unix::fs::symlink(&outside, &linked).unwrap();
+
+        let listed = pre_restore_directories_of(&config).unwrap();
+        assert_eq!(listed, vec![rollback.clone()]);
+        // 即使调用方传入了符号链接或不符合格式的路径，也不会删除。
+        let requested = [listed.clone(), vec![linked.clone(), manual.clone()]].concat();
+        let removed = purge_config_at(&config, &requested).unwrap();
+        assert_eq!(removed, listed);
+        assert!(!config.exists());
+        assert!(!rollback.exists());
+        assert!(manual.is_dir());
+        assert!(linked.is_symlink());
+        assert_eq!(fs::read(outside.join("keep.txt")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn purge_only_removes_directories_that_were_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("shoes");
+        let unlisted = dir.path().join("shoes.pre-restore-100");
+        fs::create_dir(&unlisted).unwrap();
+        assert!(purge_config_at(&config, &[]).unwrap().is_empty());
+        assert!(unlisted.is_dir());
+    }
 
     #[test]
     fn rejects_archive_traversal_paths() {

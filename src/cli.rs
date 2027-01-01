@@ -186,6 +186,9 @@ pub enum Command {
         /// 即使版本相同也重新安装
         #[arg(long)]
         force: bool,
+        /// 有节点使用自动申请的证书时，明确允许换到没有证书续期功能的旧版本
+        #[arg(long)]
+        allow_downgrade: bool,
     },
     /// 卸载 shoes（默认保留配置）
     Uninstall {
@@ -749,9 +752,13 @@ pub async fn run(cli: Cli) -> Result<()> {
             println!("{} {}", "shoes 更新完成：".green(), report.version);
             Ok(())
         }
-        Command::SelfUpdate { version, force } => {
-            run_self_update(version.as_deref(), force).await.map(|_| ())
-        }
+        Command::SelfUpdate {
+            version,
+            force,
+            allow_downgrade,
+        } => run_self_update(version.as_deref(), force, allow_downgrade)
+            .await
+            .map(|_| ()),
         Command::Uninstall { purge } => {
             crate::utils::require_linux_root()?;
             let _lock =
@@ -760,16 +767,18 @@ pub async fn run(cli: Cli) -> Result<()> {
             let unit_removed = service::uninstall_unit()?;
             let binary_removed = installer::uninstall_binary()?;
             let aliases_removed = crate::utils::remove_command_aliases()?;
-            if purge {
-                let config_dir = std::path::Path::new(crate::utils::CONFIG_DIR);
-                if config_dir.exists() {
-                    std::fs::remove_dir_all(config_dir)?;
-                }
-            }
+            let pre_restore_removed = if purge {
+                operations::purge_config(&operations::pre_restore_directories()?)?
+            } else {
+                Vec::new()
+            };
             println!(
                 "卸载完成：二进制={}，systemd={}，快捷命令清理={}，配置清理={}，证书续期定时器清理={}",
                 binary_removed, unit_removed, aliases_removed, purge, renewal_removed
             );
+            for directory in pre_restore_removed {
+                println!("已删除恢复备份时保留的旧配置：{}", directory.display());
+            }
             Ok(())
         }
     }
@@ -1804,8 +1813,12 @@ async fn finish_add_install<Installed>(
     Ok(())
 }
 
-pub async fn run_self_update(version: Option<&str>, force: bool) -> Result<bool> {
-    let report = self_update::update(version, force).await?;
+pub async fn run_self_update(
+    version: Option<&str>,
+    force: bool,
+    allow_downgrade: bool,
+) -> Result<bool> {
+    let report = self_update::update(version, force, allow_downgrade).await?;
     let updated = should_exit_after_self_update(&report);
     match report {
         self_update::UpdateReport::Current { current, available } => {
@@ -2654,12 +2667,33 @@ mod tests {
             Cli::try_parse_from(["ping-rust", "self-update", "--version", "v0.1.2", "--force"])
                 .unwrap();
         match cli.command.unwrap() {
-            Command::SelfUpdate { version, force } => {
+            Command::SelfUpdate {
+                version,
+                force,
+                allow_downgrade,
+            } => {
                 assert_eq!(version.as_deref(), Some("v0.1.2"));
                 assert!(force);
+                assert!(!allow_downgrade);
             }
             command => panic!("unexpected command: {command:?}"),
         }
+        let cli = Cli::try_parse_from([
+            "ping-rust",
+            "self-update",
+            "--version",
+            "v0.3.7",
+            "--allow-downgrade",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::SelfUpdate {
+                force: false,
+                allow_downgrade: true,
+                ..
+            })
+        ));
     }
 
     #[test]
