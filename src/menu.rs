@@ -2628,8 +2628,8 @@ mod tests {
 
     #[test]
     fn menu_never_agrees_to_the_ca_terms_on_its_own() {
-        assert!(!MENU_ACME_OPTIONS.agree_tos);
-        assert!(MENU_ACME_OPTIONS.interactive);
+        const { assert!(!MENU_ACME_OPTIONS.agree_tos) };
+        const { assert!(MENU_ACME_OPTIONS.interactive) };
     }
 
     #[tokio::test]
