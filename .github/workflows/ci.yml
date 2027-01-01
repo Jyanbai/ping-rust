@@ -823,14 +823,14 @@ jobs:
           echo "$PEBBLE_SHA256  $RUNNER_TEMP/pebble.tar.gz" | sha256sum --check --strict
           echo "$CHALLTESTSRV_SHA256  $RUNNER_TEMP/pebble-challtestsrv.tar.gz" \
             | sha256sum --check --strict
-          mkdir -p "$RUNNER_TEMP/pebble"
+          mkdir -p "$RUNNER_TEMP/pebble-dist" "$RUNNER_TEMP/pebble-bin"
           for app in pebble pebble-challtestsrv; do
-            tar -xzf "$RUNNER_TEMP/$app.tar.gz" -C "$RUNNER_TEMP/pebble"
-            binary="$(find "$RUNNER_TEMP/pebble" -type f -name "$app" -path '*linux/amd64*' -print -quit)"
+            tar -xzf "$RUNNER_TEMP/$app.tar.gz" -C "$RUNNER_TEMP/pebble-dist"
+            binary="$(find "$RUNNER_TEMP/pebble-dist" -type f -name "$app" -path '*linux/amd64*' -print -quit)"
             test -n "$binary"
-            install -m 0755 "$binary" "$RUNNER_TEMP/$app"
+            install -m 0755 "$binary" "$RUNNER_TEMP/pebble-bin/$app"
           done
-          "$RUNNER_TEMP/pebble" -version
+          "$RUNNER_TEMP/pebble-bin/pebble" -version
       - name: Download v0.2.1 for state compatibility
         shell: bash
         run: |
@@ -856,8 +856,8 @@ jobs:
           set -euo pipefail
           sudo env \
             PING_RUST="$PWD/target/release/ping-rust" \
-            PEBBLE_BIN="$RUNNER_TEMP/pebble" \
-            CHALLTESTSRV_BIN="$RUNNER_TEMP/pebble-challtestsrv" \
+            PEBBLE_BIN="$RUNNER_TEMP/pebble-bin/pebble" \
+            CHALLTESTSRV_BIN="$RUNNER_TEMP/pebble-bin/pebble-challtestsrv" \
             OLD_PING_RUST="$OLD_PING_RUST" \
             ACME_WORK="$RUNNER_TEMP/acme" \
             python3 -B scripts/ci/acme_pebble_acceptance.py </dev/null
