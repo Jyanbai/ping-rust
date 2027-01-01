@@ -917,14 +917,14 @@ fn parse_trojan(input: &str) -> Result<ChainNode> {
     build_node(&url, protocol)
 }
 
-/// 链式出口还不能按 `pcs` 校验证书。忽略它会让导入显示成功，
-/// 之后每条经过这个出口的连接都因证书不受信而失败，所以直接拒绝。
-/// 链接同时要求不校验证书（insecure=1）时，按旧行为导入，不受影响。
+/// 链式出口还不能按 `pcs` 校验证书，所以带 `pcs` 的链接直接拒绝：
+/// 按普通证书校验会让导入显示成功、之后每条连接都失败；
+/// 链接另写了 insecure=1 时按不校验导入，又会悄悄丢掉链接要求的证书固定。
 fn refuse_certificate_pin(query: &BTreeMap<String, String>, protocol: &str) -> Result<()> {
-    let pinned = query
+    if query
         .get("pcs")
-        .is_some_and(|value| !value.trim().is_empty());
-    if pinned && !query_flag_map(query, &["insecure", "allowinsecure"]) {
+        .is_some_and(|value| !value.trim().is_empty())
+    {
         bail!(
             "{protocol} 链接带有证书固定（pcs），链式代理暂不支持按证书指纹校验；\
              请暂时在服务端用 prs url <节点> --allow-insecure 导出旧链接（不校验证书）再导入"
@@ -1826,16 +1826,18 @@ mod tests {
                 ShoesClientProtocol::Tls { verify: false, .. }
             ));
 
-            // 同时要求不校验证书时按旧行为导入；空的 pcs 不算证书固定。
-            for extra in ["&insecure=1", ""] {
-                let both = if extra.is_empty() {
-                    link.replace(&format!("pcs={pin}"), "pcs=")
-                        .replace(&format!("PCS={pin}"), "PCS=")
-                } else {
-                    link.replace('#', &format!("{extra}#"))
-                };
-                parse_share_uri(&both).unwrap();
+            // 另写了不校验证书也拒绝，不能悄悄丢掉证书固定。
+            for extra in ["&insecure=1", "&allowInsecure=1"] {
+                let both = link.replace('#', &format!("{extra}#"));
+                let error = parse_share_uri(&both).unwrap_err().to_string();
+                assert!(error.contains("证书固定（pcs）"), "{both}: {error}");
             }
+
+            // 空的 pcs 不算证书固定。
+            let empty = link
+                .replace(&format!("pcs={pin}"), "pcs=")
+                .replace(&format!("PCS={pin}"), "PCS=");
+            parse_share_uri(&empty).unwrap();
         }
     }
 
