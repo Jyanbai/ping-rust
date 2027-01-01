@@ -1,7 +1,6 @@
 //! 照 vless-all-in-one 原版的共用画法：每屏先清屏画五行横幅，内容两格缩进，
 //! `─` 细线分隔，编号绿色，提示行用 ▸ ✓ ✗ ! 四种记号。其他菜单改成原版画法时也用这里。
 //! 这里只管画；输入仍在 `input` 里（提示同样不带括号说明，输入 0 照旧返回）。
-#![cfg_attr(not(test), allow(dead_code))]
 use anyhow::Result;
 use colored::Colorize;
 
@@ -31,7 +30,8 @@ pub(crate) fn group_line() {
     println!("  {}", "─".repeat(WIDTH - 2).dimmed());
 }
 
-/// 横幅五行（不清屏），便于测试。
+/// 横幅五行的文字（不清屏、不着色），便于测试。
+#[cfg(test)]
 pub(crate) fn banner_lines() -> [String; 5] {
     [
         "═".repeat(WIDTH),

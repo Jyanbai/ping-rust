@@ -502,12 +502,13 @@ expect_or_fail {请选择 \[0-3\]: } "update prompt again"
 send_choice 0
 main_menu
 send_choice 8
-expect_or_fail {请选择 \[0-4\]: } "routing menu"
+expect_or_fail {分流管理[^\r\n]*\r?\n} "routing menu"
+expect_or_fail {  请选择: } "routing prompt"
 send_choice 4
 expect_or_fail {当前分流配置} "routing configuration"
 expect_or_fail {按回车继续\.\.\.} "routing result page"
 send_choice ""
-expect_or_fail {请选择 \[0-4\]: } "routing menu after result page"
+expect_or_fail {  请选择: } "routing menu after result page"
 send_choice 0
 main_menu
 send -- "\004"

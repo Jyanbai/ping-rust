@@ -1347,16 +1347,6 @@ async fn chain_proxy_menu() -> Result<()> {
     chain::menu().await
 }
 
-fn h2mux_status(options: &H2MuxOptions) -> String {
-    if !options.enabled {
-        return "off".to_owned();
-    }
-    format!(
-        "on (max_connections={}, min_streams={}, max_streams={}, padding={})",
-        options.max_connections, options.min_streams, options.max_streams, options.padding
-    )
-}
-
 fn prompt_h2mux_options(current: &H2MuxOptions) -> Result<Option<H2MuxOptions>> {
     let Some(action) = select_numbered(
         "H2MUX 客户端偏好",
