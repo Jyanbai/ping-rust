@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- 自签 TLS 节点的分享链接和二维码：Hysteria2、VLESS-TLS-Vision、VLESS-WS-TLS、Trojan-TLS、AnyTLS（TLS 模式）默认只写证书固定参数（Hysteria2 `pinSHA256`，VLESS、Trojan `pcs`，AnyTLS `hpkp`，值为叶证书 DER 的 SHA-256），不再默认拒绝；`info`、菜单查看页和 `add` 同步显示。Mihomo v1.19.33 原样导入的 CI 实测见 #258。VMess-WS-TLS、TUIC 的链接和 NekoBox 导出仍默认拒绝；`--allow-insecure` 仍输出旧链接（#205）。已分发的旧链接仍跳过证书校验，需要重新导出。链式代理暂不支持按证书固定参数校验证书，导入带 `pcs` 的 VLESS、Trojan TLS 链接或带 `hpkp` 的 AnyTLS 链接时直接拒绝（同时写了 `insecure=1` 也拒绝），提示改用 `--allow-insecure` 导出的旧链接，避免导入成功后连接全部失败或悄悄不校验证书。
 - 链式代理可以导入 TUIC v5（`tuic://`）和 AnyTLS（`anytls://`）分享链接作为出口（#263，#215 的第 2 步）。TUIC 是原生 QUIC，只能作为 Chain 的第一跳，需要 shoes v0.3.8 及以上稳定版，支持 `udp_relay_mode` 的 native 和 quic；AnyTLS 可以放在任意一跳，UDP 走 UDP-over-TCP，不支持 Reality。有这些节点时链式代理状态同样写进 `chain_proxy_extended`；v0.3.8 不认识这两种节点，回退到 v0.3.8 会读不出管理状态，降级前请先删除它们，`self-update` 换到 v0.3.8 及更早版本会被拒绝，加 `--allow-downgrade` 才放行。
 
 ## 0.3.8

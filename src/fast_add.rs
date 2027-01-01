@@ -520,10 +520,31 @@ mod tests {
             naive_certificate_validity: None,
         };
         profile.self_signed_certificate = true;
-        let rejected =
+        // #205：自签 AnyTLS 默认输出只带 pin 的链接；读不到证书时报错，不退回跳过校验。
+        let missing =
             share_uri_after_activation(&profile, "203.0.113.10", client::TlsExport::Verify)
                 .unwrap_err();
-        assert!(rejected.to_string().contains("无法固定自签证书"));
+        assert!(
+            missing.to_string().contains("缺少公有证书路径"),
+            "{missing:#}"
+        );
+        profile.certificate_path = Some(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/tls/self-signed.pem"
+            )
+            .into(),
+        );
+        let pinned = share_uri_after_activation(&profile, "203.0.113.10", client::TlsExport::Menu)
+            .unwrap()
+            .unwrap();
+        assert!(
+            pinned.ends_with(
+                "&hpkp=87dd23dd1434af333a9f0783742f9c6f0adfd61c173b9407d12b816b116f2aa1#ANYTLS-443"
+            ),
+            "{pinned}"
+        );
+        assert!(!pinned.contains("insecure"), "{pinned}");
         let insecure =
             share_uri_after_activation(&profile, "203.0.113.10", client::TlsExport::AllowInsecure)
                 .unwrap()

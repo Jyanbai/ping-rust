@@ -986,7 +986,12 @@ async fn run_add_inner(mut args: AddArgs) -> Result<()> {
     let anytls_mode = AnyTlsMode::default();
     let plain_tls = args.plain && client::uses_ordinary_tls(args.protocol, anytls_mode);
     if plain_tls {
-        tls.check(args.cert.is_none() && !args.acme)?;
+        // #205：能固定自签证书的协议默认输出只带 pin 的链接，不需要预先拒绝。
+        tls.check(
+            args.cert.is_none()
+                && !args.acme
+                && client::share_uri_pin_field(args.protocol).is_none(),
+        )?;
     }
     ensure_shoes_for_add_inner(args.yes, false, !plain_tls).await?;
     let request = fast_add::AddRequest {
@@ -1247,10 +1252,13 @@ fn write_profile_details_with_qr(
 fn profile_details_lines(profile: &config::ManagedProfile, share_uri: Option<&str>) -> Vec<String> {
     let insecure_setting = || {
         (!profile.self_signed_certificate || share_uri.is_some()).then(|| {
-            format!(
-                "跳过证书验证 (allowInsecure) = {}",
-                profile.self_signed_certificate
-            )
+            match share_uri.and_then(|uri| client::share_uri_pin(profile, uri)) {
+                Some(field) => format!("跳过证书验证 (allowInsecure) = false，证书固定 ({field})"),
+                None => format!(
+                    "跳过证书验证 (allowInsecure) = {}",
+                    profile.self_signed_certificate
+                ),
+            }
         })
     };
     let mut lines = vec![format!(
@@ -2533,15 +2541,8 @@ mod tests {
 
     #[tokio::test]
     async fn self_signed_add_plain_refuses_before_install_or_deploy() {
-        for protocol in [
-            "trojan-tls",
-            "vless-tls-vision",
-            "vless-ws-tls",
-            "vmess-ws-tls",
-            "hysteria2",
-            "tuic",
-            "anytls",
-        ] {
+        // #205：其余五种协议的 --plain 输出只带 pin 的链接，只有这两种仍在部署前拒绝。
+        for protocol in ["vmess-ws-tls", "tuic"] {
             let cli = Cli::try_parse_from([
                 "prs",
                 "add",
@@ -2563,14 +2564,15 @@ mod tests {
     fn self_signed_cli_outputs_keep_warnings_off_stdout() {
         let state: config::ManagedState =
             serde_json::from_str(include_str!("../tests/fixtures/yaml/compat/state.json")).unwrap();
-        let profile = client::select_profile(&state.profiles, Some("golden-hysteria2")).unwrap();
+        // #205：Hysteria2 默认改为只带 pin 的链接，这里改用仍然拒绝的 TUIC 核对旧行为。
+        let profile = client::select_profile(&state.profiles, Some("golden-tuic")).unwrap();
         assert!(!profile_details_text(profile, None).contains("allowInsecure"));
         let server = "203.0.113.10";
         let expected = serde_json::from_str::<serde_json::Value>(include_str!(
             "../tests/fixtures/yaml/golden/clients.json"
         ))
         .unwrap();
-        let legacy = expected["golden-hysteria2.nekobox"].as_str().unwrap();
+        let legacy = expected["golden-tuic.nekobox"].as_str().unwrap();
         let warning =
             "警告：已允许跳过自签证书校验，客户端不会校验服务器身份，连接可能遭受中间人攻击。\n";
         for (command, qr) in [("url", false), ("qr", true)] {
@@ -3494,6 +3496,20 @@ mod tests {
         ] {
             assert!(hysteria2_output.contains(expected));
         }
+        let mut pinned = hysteria2.clone();
+        pinned.certificate_path = Some(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/tls/self-signed.pem"
+            )
+            .into(),
+        );
+        let pinned_uri = client::share_uri(&pinned, "203.0.113.8").unwrap();
+        let pinned_output = profile_details_text(&pinned, Some(&pinned_uri));
+        assert!(
+            pinned_output.contains("跳过证书验证 (allowInsecure) = false，证书固定 (pinSHA256)")
+        );
+        assert!(!pinned_output.contains("allowInsecure) = true"));
 
         let tuic = config::ManagedProfile {
             h2mux: Default::default(),
