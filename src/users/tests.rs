@@ -704,7 +704,7 @@ fn units_restore_rules_before_shoes_and_after_firewall_services() {
     assert!(restore.contains("ExecStart=/usr/local/bin/ping-rust users restore"));
     assert!(restore.contains("WantedBy=multi-user.target"));
     let sync = timer::sync_service_contents(binary).unwrap();
-    assert!(sync.contains("ExecStart=/usr/local/bin/ping-rust users sync"));
+    assert!(sync.contains("ExecStart=/usr/local/bin/ping-rust users sync --timer\n"));
     let timer_unit = timer::sync_timer_contents(7);
     assert!(timer_unit.contains("OnUnitActiveSec=7min"));
     assert!(timer::sync_service_contents(std::path::Path::new("relative")).is_err());
@@ -770,4 +770,19 @@ fn a_route_change_in_progress_counts_as_using_user_management() {
     assert!(user.in_use());
     let json = serde_json::to_value(UserRecord::default_user()).unwrap();
     assert!(json.get("route_previous").is_none() && json.get("route_repair_failures").is_none());
+}
+
+#[test]
+fn only_the_timer_passes_the_hidden_sync_flag() {
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(subcommand)]
+        command: Command,
+    }
+    let manual = Cli::try_parse_from(["prs", "sync"]).unwrap();
+    assert!(matches!(manual.command, Command::Sync { timer: false }));
+    let timer = Cli::try_parse_from(["prs", "sync", "--timer"]).unwrap();
+    assert!(matches!(timer.command, Command::Sync { timer: true }));
 }
