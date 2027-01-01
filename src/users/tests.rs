@@ -359,7 +359,7 @@ fn downgrade_only_counts_users_that_rely_on_user_management() {
 #[test]
 fn ports_are_picked_from_20000_to_20999_skipping_nodes_and_busy_ports() {
     let first = profile_at(20000);
-    let port = pick_port(&[first.clone()], |port| port == 20001).unwrap();
+    let port = pick_port(std::slice::from_ref(&first), |port| port == 20001).unwrap();
     assert_eq!(port, 20002);
     let port = pick_port(&[], |_| false).unwrap();
     assert_eq!(port, 20000);

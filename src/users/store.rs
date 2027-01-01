@@ -133,7 +133,11 @@ pub(crate) enum UserRoute {
     #[default]
     Global,
     Direct,
-    /// 链式代理里的一条链路（ChainDefinition）。
+    /// 一个链式代理节点。
+    Node {
+        id: Uuid,
+    },
+    /// 链式代理里的一条 Chain（可以多跳）。
     Chain {
         id: Uuid,
     },

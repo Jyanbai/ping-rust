@@ -236,8 +236,6 @@ def deploy_base(port, name):
         PRS, "add", "socks5",
         "--port", str(port),
         "--name", name,
-        "--username", f"{name}user",
-        "--password", f"{name}-Passw0rd-1",
         "--server-address", HOST4,
         "--yes", "--plain",
     )
