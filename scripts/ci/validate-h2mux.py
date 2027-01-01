@@ -143,7 +143,8 @@ def run_case(shoes, directory, kind, options, cert, key, origin_port):
     if kind == "trojan":
         stream_mode = copy.deepcopy(client)
         stream_mux = stream_mode[0]["rules"][0]["client_chains"]["protocol"]["protocol"]["h2mux"]
-        stream_mux.update({"max_connections": 0, "min_streams": 0, "max_streams": 8})
+        stream_mux.clear()
+        stream_mux.update({"max_streams": 8, "padding": options[2]})
         stream_path = directory / "trojan-stream-mode.yaml"
         stream_path.write_text(json.dumps(stream_mode))
         subprocess.run([shoes, "--dry-run", str(stream_path)], check=True)

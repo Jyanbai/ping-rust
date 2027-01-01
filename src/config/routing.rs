@@ -157,7 +157,9 @@ pub(super) fn render_legacy_rules(state: &ChainProxyState) -> Vec<ServerRule> {
 mod tests {
     use super::*;
     use crate::chain_proxy::{parse_share_uri, ChainDefinition, ChainHop, ChainPool, RoutingRule};
+    use crate::h2mux::H2MuxOptions;
     use crate::shoes_e2e::{shoes_binary, SHOES_E2E_BIN};
+    use serde_json::json;
     use std::{fs, path::Path, process::Command};
 
     fn fixture() -> ChainProxyState {
@@ -234,10 +236,78 @@ mod tests {
         );
         assert!(rule_yaml.find("blocked.test").unwrap() < rule_yaml.find("*.example.com").unwrap());
 
-        let Some(binary) = shoes_binary(
+        assert_dry_run_accepts(
             "config::routing::tests::pinned_schema_accepts_full_v2_rule_shape",
-            &[SHOES_E2E_BIN],
-        ) else {
+            rules,
+        );
+    }
+
+    #[test]
+    fn pinned_schema_accepts_both_h2mux_modes_in_chain_and_pool() {
+        let mut streams = parse_share_uri(
+            "trojan://secret@example.com:443?security=tls&type=tcp&sni=example.com#streams",
+        )
+        .unwrap();
+        streams.h2mux = H2MuxOptions {
+            enabled: true,
+            max_connections: 0,
+            min_streams: 0,
+            max_streams: 8,
+            padding: true,
+        };
+        let mut connections = parse_share_uri("vless://b85798ef-e9dc-46a4-9a87-8da4499d36d0@example.com:443?security=tls&type=ws&path=%2Fvless&sni=example.com#connections").unwrap();
+        connections.h2mux.enabled = true;
+        let pool = ChainPool {
+            id: Uuid::new_v4(),
+            name: "mux pool".to_owned(),
+            members: vec![streams.id, connections.id],
+        };
+        let chain = ChainDefinition {
+            id: Uuid::new_v4(),
+            name: "mux chain".to_owned(),
+            hops: vec![
+                ChainHop::Node(streams.id),
+                ChainHop::Node(connections.id),
+                ChainHop::Pool(pool.id),
+            ],
+        };
+        let state = ChainProxyState {
+            enabled: true,
+            default_route: RouteTarget::Chain(chain.id),
+            nodes: vec![streams, connections],
+            pools: vec![pool],
+            chains: vec![chain.clone()],
+            ..Default::default()
+        };
+        state.validate().unwrap();
+
+        let value = chain_value(&state, chain.id);
+        let hops = &value["chain"];
+        for node in [&hops[0], &hops[2]["pool"][0]] {
+            assert_eq!(
+                node["protocol"]["protocol"]["h2mux"],
+                json!({"max_streams": 8, "padding": true})
+            );
+        }
+        for node in [&hops[1], &hops[2]["pool"][1]] {
+            assert_eq!(
+                node["protocol"]["protocol"]["protocol"]["h2mux"],
+                json!({
+                    "max_connections": 4,
+                    "min_streams": 4,
+                    "max_streams": 0,
+                    "padding": false,
+                })
+            );
+        }
+        assert_dry_run_accepts(
+            "config::routing::tests::pinned_schema_accepts_both_h2mux_modes_in_chain_and_pool",
+            render_rules(&state),
+        );
+    }
+
+    fn assert_dry_run_accepts(test: &str, rules: Vec<ServerRule>) {
+        let Some(binary) = shoes_binary(test, &[SHOES_E2E_BIN]) else {
             return;
         };
         assert!(

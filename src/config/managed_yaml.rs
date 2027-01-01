@@ -8,14 +8,14 @@ use serde_json::Value;
 
 use super::{
     commit::{is_managed_profile_file_name, read_managed_file},
-    ensure_servers_match_state, finish_state_load, parse_state,
+    ensure_servers_match_state, finish_state_load, normalize_h2mux, parse_state,
     routing::render_mask,
     schema::RuleMask,
     socks5,
     transaction::{ManagedRollback, ProfileDirectorySnapshot},
     ManagedProfile, ManagedState, ServerConfig, ServerRule,
 };
-use crate::yaml;
+use crate::{h2mux::normalize_client_chains, yaml};
 
 const LOSSY_WRITE: &str = "该操作暂不支持保留手工添加的字段，请先备份 /etc/shoes 并移除字段后重试";
 
@@ -150,6 +150,9 @@ impl ManagedYaml {
             };
             let before = rules.clone();
             normalize_rule_aliases(rules);
+            // 新写法对所有支持 H2MUX 的 shoes 版本都有效，恢复旧备份时也转换。
+            normalize_h2mux_values(rules);
+            normalize_h2mux(&mut server.rules);
             if upgrade_masks {
                 normalize_wildcard_masks(rules);
                 let mut modeled = yaml::to_value(&server.rules)?;
@@ -181,6 +184,8 @@ impl ManagedYaml {
             normalize_rule_aliases(&mut normalized);
             normalize_wildcard_masks(&mut normalized);
             normalize_wildcard_masks(&mut previous);
+            normalize_h2mux_values(&mut normalized);
+            normalize_h2mux_values(&mut previous);
             let previous = previous.as_array().expect("规则序列");
             let ordinal = index + 1;
             let old = normalized
@@ -309,6 +314,17 @@ fn normalize_rule_aliases(rules: &mut Value) {
                 }
             }
         }
+    }
+}
+
+fn normalize_h2mux_values(rules: &mut Value) {
+    for client in rules
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .filter_map(|rule| rule.get_mut("client_chains"))
+    {
+        normalize_client_chains(client);
     }
 }
 

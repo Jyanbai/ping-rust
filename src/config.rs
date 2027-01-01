@@ -8,7 +8,7 @@ use std::{
     str::FromStr,
 };
 
-use crate::h2mux::H2MuxOptions;
+use crate::h2mux::{normalize_client_chains, H2MuxOptions};
 pub use crate::vless_encryption::{VlessEncAuth, VlessEncMode};
 use anyhow::{bail, Context, Result};
 use base64::{
@@ -865,8 +865,25 @@ fn apply_chain_proxy_rules(servers: &mut [ServerConfig], state: &ManagedState) {
     }
 }
 
+/// 把旧版 ping-rust 写出的 H2MUX 最大 streams 模式统一成当前写法。
+fn normalize_h2mux(rules: &mut [ServerRule]) {
+    for rule in rules {
+        if let ServerRule::Inline(ChainRule {
+            client_chains: Some(client),
+            ..
+        }) = rule
+        {
+            normalize_client_chains(client);
+        }
+    }
+}
+
 fn ensure_chain_proxy_matches_state(servers: &[ServerConfig], state: &ManagedState) -> Result<()> {
     state.chain_proxy.validate().context("链式代理状态无效")?;
+    let mut servers = servers.to_vec();
+    for server in &mut servers {
+        normalize_h2mux(&mut server.rules);
+    }
     if state.chain_proxy.legacy_layout {
         let expected = state
             .chain_proxy
