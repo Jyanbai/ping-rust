@@ -80,7 +80,8 @@ jobs:
           else
             pin="$(sed -n 's/^const SHOES_SCHEMA_REVISION: &str = "\([0-9a-f]*\)";$/\1/p' src/installer.rs)"
             test "$pin" = 9ca63e8082c74b902dd521f8b4307ede962ceac1
-            cargo install --git https://github.com/cfal/shoes --rev "$pin" --locked --root "$RUNNER_TEMP/shoes-pin"
+            # v0.4.0 起仓库里有多个带二进制的包（shoes、shoes-embedding、shoes-fuzz），必须指定包名，与 src/installer.rs 一致。
+            cargo install --git https://github.com/cfal/shoes --rev "$pin" --locked --root "$RUNNER_TEMP/shoes-pin" shoes
             sudo install -m 0755 "$RUNNER_TEMP/shoes-pin/bin/shoes" /usr/local/bin/shoes
           fi
           curl -fL --retry 3 https://github.com/SagerNet/sing-box/releases/download/v1.14.2/sing-box-1.14.2-linux-amd64.tar.gz -o "$RUNNER_TEMP/sing-box.tar.gz"
