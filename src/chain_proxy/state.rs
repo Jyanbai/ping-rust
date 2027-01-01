@@ -226,7 +226,7 @@ impl ChainProxyState {
                 .or_else(|| self.nodes.first().map(|node| node.id));
             if let Some(node_id) = node_id {
                 self.require_node(node_id)?;
-                let id = Uuid::new_v4();
+                let id = legacy_chain_id(node_id);
                 self.chains.push(ChainDefinition {
                     id,
                     name: "Legacy Default".to_owned(),
@@ -616,6 +616,12 @@ fn target_contains(target: &RouteTarget, id: Uuid) -> bool {
         RouteTarget::RoundRobin(ids) => ids.contains(&id),
         _ => false,
     }
+}
+
+/// 旧版 `active_node` 状态迁移出的 Legacy Default 链路只在内存里，写回前每次读取都会重新生成；
+/// ID 由节点 ID 推出，保证菜单先读 state、再在提交时重新读取时引用的是同一条链路。
+fn legacy_chain_id(node: Uuid) -> Uuid {
+    Uuid::from_u128(node.as_u128() ^ 0x6c65_6761_6379_2d64_6566_6175_6c74_2d31)
 }
 
 /// 只有 `Select`、`SetEnabled` 和只含这两种的 `Batch` 保留旧版兼容布局。
@@ -1255,5 +1261,31 @@ mod tests {
         assert_eq!(state.rules[0].id, preset.id);
         assert_eq!(state.rules[0].target, RouteTarget::Direct);
         assert_eq!(state.rules.len(), 6);
+    }
+
+    #[test]
+    fn legacy_migration_keeps_the_same_chain_id_on_every_read() {
+        let node = parse_share_uri("socks5://127.0.0.1:10005#legacy").unwrap();
+        let legacy = ChainProxyState {
+            nodes: vec![node.clone()],
+            active_node: Some(node.id),
+            ..ChainProxyState::default()
+        };
+        let mut first = legacy.clone();
+        first.migrate_legacy().unwrap();
+        let mut second = legacy;
+        second.migrate_legacy().unwrap();
+        assert_eq!(first.chains[0].id, second.chains[0].id);
+        assert_ne!(first.chains[0].id, node.id);
+        // 菜单在第一次读取的 state 上算出的修改，提交时应用到重新读取的 state 上仍然有效。
+        let id = first.chains[0].id;
+        second
+            .apply(ChainProxyChange::Batch(vec![
+                ChainProxyChange::SetDefault(RouteTarget::Direct),
+                ChainProxyChange::DeleteChain(id),
+                ChainProxyChange::Delete(node.id),
+            ]))
+            .unwrap();
+        assert!(second.chains.is_empty() && second.nodes.is_empty());
     }
 }
