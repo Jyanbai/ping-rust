@@ -420,10 +420,20 @@ def full():
     run("systemctl", "restart", "ping-rust-users-restore.service")
     expect(tables() >= {"ping_rust_traffic", "ping_rust_control"}, "开机恢复单元写回规则")
 
-    log("按月重置：到重置日清零")
+    log("按月重置：启用时不清零，到重置日清零")
     fetch_ok(alice_proxy, description="alice")
     users("settings", "--monthly-reset", "on", "--reset-day", "1")
-    expect(user_named("alice")["used_bytes"] == 0, "启用月重置后本月重置一次")
+    expect(user_named("alice")["used_bytes"] > 0, "重置日已过时启用，本月的流量还在")
+    # 模拟到了下个重置日：把上次重置改成很早以前。先停掉定时器，免得同时改写用户数据。
+    run("systemctl", "stop", "ping-rust-users.timer", "ping-rust-users.service")
+    with open("/etc/shoes/ping-rust-users.json") as source:
+        data = json.load(source)
+    data["settings"]["monthly_reset_last"] = "2000-01"
+    with open("/etc/shoes/ping-rust-users.json", "w") as target:
+        json.dump(data, target)
+    run("systemctl", "start", "ping-rust-users.timer")
+    users("sync")
+    expect(user_named("alice")["used_bytes"] == 0, "到重置日清零一次")
     fetch_ok(alice_proxy, description="alice")
     users("sync")
     expect(user_named("alice")["used_bytes"] > 0, "同一个月不再重置")

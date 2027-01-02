@@ -372,6 +372,53 @@ fn monthly_reset_runs_once_per_month_on_or_after_the_reset_day() {
     );
 }
 
+/// 月中打开按月重置（或把重置日改到今天之前）不能当场清零，从下个重置日开始。
+#[test]
+fn turning_on_monthly_reset_waits_for_the_next_reset_day() {
+    let change = |enabled, day| SettingsChange {
+        monthly_reset_enabled: enabled,
+        monthly_reset_day: day,
+        ..Default::default()
+    };
+    let mut alice = user("alice");
+    alice.upload_bytes = 100;
+    let (mut file, ids) = file_with(vec![alice]);
+    let used = |file: &UsersFile| file.users[&ids[0]].used_bytes();
+    let today = date(2027, Month::December, 20);
+
+    apply_settings(&mut file.settings, &change(Some(true), None), today);
+    let next = date(2028, Month::January, 1);
+    assert_eq!(next_monthly_reset(&file.settings, today), next);
+    evaluate(&mut file, today);
+    assert_eq!(used(&file), 100, "1 日已经过去，启用时不清零");
+    evaluate(&mut file, next);
+    assert_eq!(used(&file), 0, "下个重置日照常清零");
+
+    // 重置日还没到：本月照常重置。
+    file.settings = store::Settings::default();
+    file.users.get_mut(&ids[0]).unwrap().upload_bytes = 100;
+    apply_settings(&mut file.settings, &change(Some(true), Some(25)), today);
+    let next = date(2027, Month::December, 25);
+    assert_eq!(next_monthly_reset(&file.settings, today), next);
+    // 改到今天或更早：也从下个月开始。
+    apply_settings(&mut file.settings, &change(None, Some(20)), today);
+    let next = date(2028, Month::January, 20);
+    assert_eq!(next_monthly_reset(&file.settings, today), next);
+    evaluate(&mut file, today);
+    assert_eq!(used(&file), 100);
+
+    // 关机错过了重置日：只改别的设置时不能跳过，下次同步就清零。
+    file.settings.monthly_reset_last = Some("2027-11".to_owned());
+    let other = SettingsChange {
+        alert_percent: Some(90),
+        ..change(Some(true), Some(20))
+    };
+    apply_settings(&mut file.settings, &other, today);
+    assert_eq!(next_monthly_reset(&file.settings, today), today);
+    evaluate(&mut file, today);
+    assert_eq!(used(&file), 0);
+}
+
 #[test]
 fn monthly_reset_skips_a_user_already_reset_this_month() {
     let mut alice = user("alice");

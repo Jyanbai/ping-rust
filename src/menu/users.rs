@@ -844,6 +844,7 @@ fn select_route(proxies: &ChainProxyState) -> Result<UserRoute> {
 }
 
 async fn set_route(proxies: &ChainProxyState, selected: &Selected) -> Result<()> {
+    ensure_nftables()?;
     let user = pick_user("修改用户路由", "选择用户", selected, |user| {
         let current = chain::user_route_text(proxies, &user.route);
         format!("(当前: {current})").dimmed().to_string()
@@ -1076,8 +1077,14 @@ fn parse_setting(value: &str, current: u8, validate: impl Fn(u8) -> Result<()>) 
     Ok(number)
 }
 
+/// 中途启用时从下个重置日开始，写明是哪天，免得以为马上清零。
+fn note_next_reset(date: Date) {
+    ui::note(&format!("下次重置: {}", users::format_date(date)));
+}
+
 fn change_setting(choice: usize, overview: &Overview) -> Result<()> {
     let settings = &overview.settings;
+    let today = users::beijing_now().date();
     if choice == 2 && !(overview.timer_installed && settings.auto_sync) {
         ui::info("自动同步没有启用");
         return Ok(());
@@ -1139,23 +1146,27 @@ fn change_setting(choice: usize, overview: &Overview) -> Result<()> {
             let day = input::value(&format!("  重置日 [{current}]: "), |value| {
                 parse_setting(value, current, users::validate_reset_day)
             })?;
-            users::change_settings(SettingsChange {
+            let settings = users::change_settings(SettingsChange {
                 monthly_reset_day: Some(day),
                 ..Default::default()
             })?;
             ui::ok(format!("月重置日已设置为每月 {day} 日"));
+            if settings.monthly_reset_enabled {
+                note_next_reset(users::next_monthly_reset(&settings, today));
+            }
         }
         _ => {
             let enabled = !settings.monthly_reset_enabled;
-            users::change_settings(SettingsChange {
+            let settings = users::change_settings(SettingsChange {
                 monthly_reset_enabled: Some(enabled),
                 ..Default::default()
             })?;
-            ui::ok(if enabled {
-                "已启用每月自动重置流量"
+            if enabled {
+                ui::ok("已启用每月自动重置流量");
+                note_next_reset(users::next_monthly_reset(&settings, today));
             } else {
-                "已禁用每月自动重置流量"
-            });
+                ui::ok("已禁用每月自动重置流量");
+            }
         }
     }
     Ok(())

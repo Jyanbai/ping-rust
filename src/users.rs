@@ -24,7 +24,7 @@ use std::{
 use anyhow::{bail, Context, Result};
 use clap::{Subcommand, ValueEnum};
 use serde::Serialize;
-use time::Date;
+use time::{Date, Month};
 use uuid::Uuid;
 
 use crate::{
@@ -661,8 +661,10 @@ fn remove_pending(id: Uuid) -> Result<()> {
 /// 设置单用户路由并立刻写进 shoes 配置；优先于全局分流规则。
 /// 先在用户数据里保存新路由并记下原路由，再改配置，改完清掉原路由；改配置失败时改回原路由。
 /// 中途中断时配置里还是原路由，一致性检查照样放行，`users sync`（含定时同步）会按用户数据重写。
+/// 路由本身不靠 nftables，但会留下用户数据，之后的定时同步和每次改节点都要用它更新规则，所以也先要求装好。
 pub(crate) async fn set_route(id: Uuid, route: UserRoute) -> Result<()> {
     utils::require_linux_root()?;
+    nft::require()?;
     let previous = {
         let _lock = lock()?;
         let mut file = store::load(&users_path())?.unwrap_or_default();
@@ -873,21 +875,11 @@ pub(crate) struct SettingsChange {
     pub monthly_reset_enabled: Option<bool>,
 }
 
-pub(crate) fn change_settings(change: SettingsChange) -> Result<store::Settings> {
-    if let Some(minutes) = change.interval_minutes {
-        store::validate_interval(minutes)?;
-    }
-    if let Some(percent) = change.alert_percent {
-        store::validate_alert_percent(percent)?;
-    }
-    if let Some(day) = change.monthly_reset_day {
-        store::validate_reset_day(day)?;
-    }
-    utils::require_linux_root()?;
-    let _lock = lock()?;
-    let mut session = Session::open(true)?.expect("create=true always opens a session");
-    let settings = &mut session.file.settings;
-    let timer_changed = change.auto_sync.is_some() || change.interval_minutes.is_some();
+/// 把改动写进设置。启用按月重置或改重置日时，今天已经到了或过了重置日就从下个月开始：
+/// 打开开关不能当场清零大家的流量，要马上清零用“重置用户流量”。
+/// 只改别的设置时，不跳过因为关机等原因还没执行的重置。
+pub(crate) fn apply_settings(settings: &mut store::Settings, change: &SettingsChange, today: Date) {
+    let before = (settings.monthly_reset_enabled, settings.monthly_reset_day);
     if let Some(value) = change.auto_sync {
         settings.auto_sync = value;
     }
@@ -903,6 +895,45 @@ pub(crate) fn change_settings(change: SettingsChange) -> Result<store::Settings>
     if let Some(value) = change.monthly_reset_enabled {
         settings.monthly_reset_enabled = value;
     }
+    if before != (settings.monthly_reset_enabled, settings.monthly_reset_day)
+        && settings.monthly_reset_enabled
+        && today.day() >= settings.monthly_reset_day
+    {
+        settings.monthly_reset_last = Some(store::format_month(today));
+    }
+}
+
+/// 下一次按月重置的日期；错过了还没执行的算今天。
+pub(crate) fn next_monthly_reset(settings: &store::Settings, today: Date) -> Date {
+    let done = settings.monthly_reset_last.as_deref() == Some(store::format_month(today).as_str());
+    let (year, month) = match (done, today.month()) {
+        (false, month) => (today.year(), month),
+        (true, Month::December) => (today.year() + 1, Month::January),
+        (true, month) => (today.year(), month.next()),
+    };
+    Date::from_calendar_date(year, month, settings.monthly_reset_day)
+        .map_or(today, |date| date.max(today))
+}
+
+pub(crate) fn change_settings(change: SettingsChange) -> Result<store::Settings> {
+    if let Some(minutes) = change.interval_minutes {
+        store::validate_interval(minutes)?;
+    }
+    if let Some(percent) = change.alert_percent {
+        store::validate_alert_percent(percent)?;
+    }
+    if let Some(day) = change.monthly_reset_day {
+        store::validate_reset_day(day)?;
+    }
+    utils::require_linux_root()?;
+    let _lock = lock()?;
+    let mut session = Session::open(true)?.expect("create=true always opens a session");
+    let timer_changed = change.auto_sync.is_some() || change.interval_minutes.is_some();
+    apply_settings(
+        &mut session.file.settings,
+        &change,
+        store::beijing_now().date(),
+    );
     let file = session.commit(true)?;
     if timer_changed {
         timer::ensure_installed(file.settings.sync_interval_minutes, file.settings.auto_sync)?;
@@ -1352,7 +1383,7 @@ pub enum Command {
         /// 每月重置日（1-28）
         #[arg(long)]
         reset_day: Option<u8>,
-        /// 启用或停用每月重置
+        /// 启用或停用每月重置；启用时今天已到或过了重置日，就从下个月开始
         #[arg(long, value_enum)]
         monthly_reset: Option<Switch>,
     },

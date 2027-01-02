@@ -594,6 +594,16 @@ fn check_users_menu(directory: &Path, ports: [u64; 2]) {
     // nft 在 /usr/sbin，systemctl 在 /usr/bin：去掉 sbin 就是没装 nftables 的样子。
     assert!(Path::new("/usr/sbin/nft").exists(), "请先安装 nftables");
     run(&["no-nft"], Some("/usr/bin:/bin"));
+    // 命令行改路由也一样，不留下之后每次同步都失败的用户数据。
+    let refused = Command::new(env!("CARGO_BIN_EXE_ping-rust"))
+        .args(["users", "route"])
+        .arg(state["profiles"][0]["id"].as_str().unwrap())
+        .arg("direct")
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .expect("运行 users route");
+    assert!(!refused.status.success(), "没有装 nftables 时改了路由");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("nftables"));
     assert!(!users_path.exists(), "没有装 nftables 时写了用户数据");
     let ports = ports.map(|port| port.to_string());
     run(&["walk", &ports[0], &ports[1]], None);
