@@ -550,6 +550,8 @@ pub(crate) async fn add_user(request: AddUserRequest) -> Result<AddedUser> {
     if let Some(limit) = request.ip_limit {
         store::validate_ip_limit(limit)?;
     }
+    // 添加用户会启动 shoes：卸载后重装的机器上先补回定时器和规则。会取配置锁，所以放在加锁之前。
+    crate::cli::restore_timers(false);
     let lock = lock()?;
     let mut session = Session::open(true)?.expect("create=true always opens a session");
     let root = match session.file.users.get(&request.parent) {

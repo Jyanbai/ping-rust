@@ -490,23 +490,34 @@ def full():
     expect(os.path.exists("/etc/systemd/system/ping-rust-users.timer"), "重装后重建定时器")
     expect(tables() >= {"ping_rust_traffic", "ping_rust_control"}, "重装后重建规则")
 
-    log("卸载后直接添加节点，先恢复定时器和规则再启动 shoes")
-    run(PRS, "uninstall")
-    expect(not os.path.exists("/etc/systemd/system/ping-rust-users.timer"), "再次卸载时删除定时器")
-    shutil.copy2("/tmp/shoes-reinstall", SHOES)
-    added = run(
-        "/tmp/ping-rust-reinstall", "add", "socks5",
+    add_node = [
+        "add", "socks5",
         "--port", "1085",
         "--name", "after-uninstall",
         "--server-address", HOST4,
         "--yes", "--plain",
-    )
-    expect("定时器" not in added.stdout, "恢复定时器的提示不混进 --plain 的输出")
-    expect("Created symlink" not in added.stderr, "不打印 systemd 的英文提示")
-    expect(tables() >= {"ping_rust_traffic", "ping_rust_control"}, "添加节点时重建规则")
-    timer = monotonic("ActiveEnterTimestampMonotonic", "ping-rust-users.timer")
-    shoes = monotonic("ExecMainStartTimestampMonotonic", "shoes.service")
-    expect(0 < timer <= shoes, f"定时器（{timer}）在 shoes（{shoes}）启动之前恢复")
+    ]
+    add_user = ["users", "add", "--node", "base", "--name", "zoe"]
+    for first, arguments in (("节点", add_node), ("用户", add_user)):
+        log(f"卸载后直接添加{first}，先恢复定时器和规则再启动 shoes")
+        run(PRS, "uninstall")
+        expect(not os.path.exists("/etc/systemd/system/ping-rust-users.timer"), "再次卸载时删除定时器")
+        shutil.copy2("/tmp/shoes-reinstall", SHOES)
+        added = run("/tmp/ping-rust-reinstall", *arguments)
+        expect("定时器" not in added.stdout, "恢复定时器的提示不混进标准输出")
+        expect("Created symlink" not in added.stderr, "不打印 systemd 的英文提示")
+        expect(tables() >= {"ping_rust_traffic", "ping_rust_control"}, f"添加{first}时重建规则")
+        timer = monotonic("ActiveEnterTimestampMonotonic", "ping-rust-users.timer")
+        shoes = monotonic("ExecMainStartTimestampMonotonic", "shoes.service")
+        expect(0 < timer <= shoes, f"定时器（{timer}）在 shoes（{shoes}）启动之前恢复")
+
+    log("卸载后用 install 重装，手动启动的服务也开机自启")
+    run(PRS, "uninstall")
+    installed = run("/tmp/ping-rust-reinstall", "install")
+    expect("设为开机自启" in installed.stdout, "说明已设为开机自启")
+    run("/tmp/ping-rust-reinstall", "service", "start")
+    for query in ("is-active", "is-enabled"):
+        expect(run("systemctl", query, "shoes.service", check=False).returncode == 0, f"shoes {query}")
     log("全部通过")
 
 

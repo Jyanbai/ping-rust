@@ -474,12 +474,22 @@ pub async fn run(cli: Cli) -> Result<()> {
         }
         Command::Install { method } => {
             let report = installer::install(method, false).await?;
+            // 卸载时保留了配置、之后重装：开机自启照旧打开。只手动启动服务的话，后面没有别的步骤会打开它。
+            let reinstalled = !Path::new(crate::utils::SERVICE_FILE).exists()
+                && Path::new(crate::utils::CONFIG_FILE).is_file();
             service::install_unit(false)?;
+            if reinstalled {
+                service::set_autostart(true)?;
+            }
             restore_timers(true);
             println!("{} {}", "shoes 安装成功：".green(), report.version);
             println!("来源：{}", report.source);
             println!("路径：{}", report.destination.display());
-            println!("systemd unit 已写入；生成配置后再启动服务。");
+            if reinstalled {
+                println!("systemd unit 已写入并设为开机自启；已有节点配置，可以直接启动服务：sudo prs service start");
+            } else {
+                println!("systemd unit 已写入；生成配置后再启动服务。");
+            }
             Ok(())
         }
         Command::Generate(args) => {
