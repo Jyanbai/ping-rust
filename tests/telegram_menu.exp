@@ -1,0 +1,173 @@
+#!/usr/bin/expect -f
+# 4) 用户管理 → t) TG 通知配置：每一项都真的操作一遍，逐屏核对文字，并把真实画面（带颜色码）打进 CI 日志。
+# 由 menu_input_e2e 调用，用法：telegram_menu.exp <ping-rust> <Bot Token> <假 Telegram 的目录>
+#   环境变量 PING_RUST_TELEGRAM_API 指向假 Telegram（tests/support/fake_telegram.rs）；目录里的 inbox 每行是一条收到的私聊。
+#   要求 /etc/shoes 里有一个带用户名密码的 SOCKS5 节点（协议列表里排第 2），没有用过用户管理，机器上有 nftables 和 systemd。
+# 走完时通知、每日报告和用户查询机器人都启用，SOCKS5 的 default 绑定到聊天 1001。
+source [file join [file dirname [info script]] screens.tcl]
+lassign $argv binary token directory
+set color 1
+set users {已安装协议:.*?  请选择: }
+set protocols {选择协议.*?  请选择 \[0-2\]: }
+set telegram {TG 通知: .*?  请选择: }
+set bot {用户机器人: .*?  请选择: }
+
+# 屏幕上任何时候都不能出现 Bot Token；每一屏都查。
+rename wait_for plain_wait_for
+proc wait_for {pattern stage} {
+    global token
+    set screen [plain_wait_for $pattern $stage]
+    if {[string first $token $screen] >= 0} { fail "$stage 显示了 Bot Token" }
+    return $screen
+}
+# 隐藏输入：等终端关掉回显再发。
+proc secret {value pattern label texts} {
+    after 500
+    return [open_page $value $pattern $label $texts]
+}
+proc receive {text} {
+    global directory
+    set file [open [file join $directory inbox] a]
+    puts $file $text
+    close $file
+}
+# 生成绑定码并让聊天 1001 发来 /bind，再立即处理。
+proc bind_default {stage} {
+    global protocols pause bot
+    choose 2
+    wait_for $protocols "$stage: protocols"
+    open_page 2 {选择用户 \[0-1\]: } "8) → 2) 为用户生成绑定码：$stage" { "选择绑定用户 - SOCKS5" "1) default (未绑定)" "0) 返回" }
+    set screen [open_page 1 $pause "8) → 2) 绑定码：$stage" {
+        "✓ 已为用户 default 生成一次性绑定码" "绑定命令: /bind " "有效期 24 小时；重新生成会使旧绑定码失效"
+    }]
+    if {![regexp {/bind ([0-9A-F]{12})} $screen -> code]} { fail "没有取到绑定码\n$screen" }
+    choose ""
+    wait_for $bot "$stage: bot page"
+    receive "/bind $code"
+    return $screen
+}
+
+spawn env COLUMNS=160 LINES=60 $binary
+wait_for $main "main menu"
+open_page 4 $users "4) 用户管理" { "t) TG 通知配置" "0) 返回" }
+open_page t $telegram "t) TG 通知配置（没有设置过）" {
+    "TG 通知配置" "TG 通知: ○ 未启用" "流量检测: ○ 未启用" "每日报告: ○ 关闭" "用户查询机器人: ○ 关闭"
+    "Bot Token: 未配置" "Chat ID: 未配置" "服务器名: 未设置"
+    "1) 设置 Bot Token" "2) 设置 Chat ID" "3) 测试发送" "7) 设置服务器名 (回车留空)" "4) 启用通知"
+    "5) 设置检测间隔" "6) 每日报告设置" "8) 用户查询机器人" "0) 返回"
+}
+result 3 "3) 测试发送（没有设置）" { "✗ 请先配置 Bot Token 和 Chat ID" } $telegram
+result 4 "4) 启用通知（没有设置）" { "✗ 请先配置 Bot Token 和 Chat ID" } $telegram
+
+open_page 1 {Bot Token: } "1) 设置 Bot Token" { "从 @BotFather 获取 Bot Token" }
+secret abc {✗\S* Bot Token 格式不对.*?Bot Token: } "1) → 格式不对时重新输入" {}
+secret $token $pause "1) → 已保存" { "✓ Bot Token 已保存" }
+open_page "" $telegram "TG 通知配置（设置了 Token）" { "Bot Token: 已配置" }
+open_page 2 {  Chat ID: } "2) 设置 Chat ID" { "从 @userinfobot 获取 Chat ID" }
+choose abc
+wait_for {✗\S* Chat ID 应该是数字 \(群组以 - 开头\) 或 @频道名.*?  Chat ID: } "invalid chat id"
+result 404 "2) → 已保存" { "✓ Chat ID 已保存" } $telegram
+result 3 "3) 测试发送（Chat ID 不对）" {
+    "▸ 发送测试消息..." "✗ 发不到这个 Chat ID" "chat not found" "先在 Telegram 里给这个 Bot 发一条消息"
+} $telegram
+# 空着回车不改，直接回到这一页。
+choose 2
+wait_for {  Chat ID: } "chat id again"
+open_page "" $telegram "TG 通知配置（Chat ID 没有改）" { "Chat ID: 404" }
+choose 2
+wait_for {  Chat ID: } "chat id once more"
+result 1000 "2) → 改好" { "✓ Chat ID 已保存" } $telegram
+result 3 "3) 测试发送" { "▸ 发送测试消息..." "✓ 测试消息发送成功" } $telegram
+
+open_page 7 {服务器名: } "7) 设置服务器名" { "可选，用于 TG 流量统计/告警模板显示机器备注；直接回车留空" }
+result "E2E Server" "7) → 已保存" { "✓ 服务器名已保存" } $telegram
+choose 7
+wait_for {服务器名: } "server name again"
+result "" "7) → 留空" { "✓ 服务器名已清空" } $telegram
+choose 7
+wait_for {服务器名: } "server name once more"
+result "E2E Server" "7) → 再设置" { "✓ 服务器名已保存" } $telegram
+
+# 第一次用到定时同步：启用通知时一起装上。
+result 4 "4) 启用通知" {
+    "✓ TG 通知已启用" "▸ TG 通知需要定时任务来检测流量..." "✓ 已添加流量统计定时任务 (每5分钟)"
+} $telegram
+open_page 5 {检测间隔 \(1-60\) \[5\]: } "5) 设置检测间隔" { "设置流量检测间隔 (分钟)" }
+choose 0
+wait_for {✗\S* 无效的间隔 \(请输入 1-60\).*?检测间隔 \(1-60\) \[5\]: } "invalid interval"
+result 2 "5) → 间隔已改" { "✓ 检测间隔已设置为 2 分钟" } $telegram
+
+open_page 6 {是否启用每日报告\? \[Y/n\]: } "6) 每日报告设置" { "每日报告设置" "当前状态: 未启用" }
+open_page "" {发送时间 \[09:00\]: } "6) → 设置发送时间" { "设置发送时间 (北京时间，格式: HH:MM 或 HH，例如: 9:30 或 9)" }
+choose 25
+wait_for {✗\S* 无效的时间 \(小时: 0-23, 分钟: 0-59\).*?发送时间 \[09:00\]: } "invalid report time"
+choose abc
+wait_for {✗\S* 无效的时间格式.*?发送时间 \[09:00\]: } "invalid report time format"
+result 9:30 "6) → 已启用" { "✓ 每日报告已启用，将在每天 09:30 发送" } $telegram
+set daily {请选择 \[0\]: }
+open_page 6 $daily "6) 每日报告设置（已启用）" {
+    "当前状态: 已启用 (每天 09:30)" "1) 修改发送时间" "2) 关闭每日报告" "0) 返回"
+}
+open_page 1 {发送时间 \[09:30\]: } "6) → 1) 修改发送时间" { "设置发送时间 (北京时间，格式: HH:MM 或 HH)" }
+result 23:59 "6) → 1) 已修改" { "✓ 发送时间已更新为 23:59" } $telegram
+choose 6
+wait_for $daily "daily report again"
+result 2 "6) → 2) 关闭每日报告" { "✓ 每日报告已关闭" } $telegram
+choose 6
+wait_for {是否启用每日报告\? \[Y/n\]: } "daily report question"
+choose y
+wait_for {发送时间 \[23:59\]: } "saved report time"
+result "" "6) → 用上次的时间启用" { "✓ 每日报告已启用，将在每天 23:59 发送" } $telegram
+choose 6
+wait_for $daily "daily report once more"
+open_page "" $telegram "TG 通知配置（都设置好）" {
+    "TG 通知: ● 已启用" "流量检测: ● 每2分钟" "每日报告: ● 每天 23:59" "用户查询机器人: ○ 关闭"
+    "Bot Token: 已配置" "Chat ID: 1000" "服务器名: E2E Server" "4) 禁用通知"
+}
+result 4 "4) 禁用通知" { "✓ TG 通知已禁用" } $telegram
+result 4 "4) 再启用通知" { "✓ TG 通知已启用" } $telegram
+
+open_page 8 $bot "8) 用户查询机器人（没有启用）" {
+    "TG 用户查询机器人" "用户机器人: ○ 未启用" "轮询任务: ○ 未运行" "已绑定用户: 0" "Bot Token: 复用管理员配置"
+    "提示: 启用后使用 getUpdates 轮询，并移除该 Bot 的现有 webhook"
+    "1) 启用用户机器人" "2) 为用户生成绑定码" "3) 查看绑定关系" "4) 解除用户绑定" "5) 立即处理机器人消息" "6) 查看机器人命令" "0) 返回"
+}
+result 3 "8) → 3) 查看绑定关系（没有绑定）" { "Telegram 用户绑定" "暂无绑定" } $bot
+result 4 "8) → 4) 解除用户绑定（没有绑定）" { "! 暂无已绑定用户" } $bot
+result 5 "8) → 5) 立即处理机器人消息（没有启用）" { "✗ 请先启用用户机器人" } $bot
+result 6 "8) → 6) 查看机器人命令" { "可用命令：" "/bind 绑定码" "/traffic" "/status" "/unbind" "/help" "24 小时内有效" } $bot
+require [bind_default "没有启用"] { "! 用户机器人还没有启用，启用之后绑定码才有用" } "bind code before enabling"
+result 1 "8) → 1) 启用用户机器人" { "▸ 验证 Telegram Bot Token..." "✓ 用户机器人已启用: @ping_rust_e2e_bot" } $bot
+result 5 "8) → 5) 立即处理机器人消息" { "✓ 机器人消息处理完成" } $bot
+result 3 "8) → 3) 查看绑定关系" { "1) SOCKS5 / default / 1001" "@e2e_user，绑定时间: 20" } $bot
+choose 2
+wait_for $protocols "protocols for a bound user"
+open_page 2 {选择用户 \[0-1\]: } "8) → 2) 为用户生成绑定码（已绑定）" { "1) default (已绑定: 1001)" }
+choose 0
+wait_for $bot "bot page after returning"
+open_page 4 {选择用户 \[0-1\]: } "8) → 4) 解除用户绑定" { "解除 Telegram 用户绑定" "1) SOCKS5 / default (1001)" "0) 返回" }
+result 1 "8) → 4) 已解除" { "✓ 已解除用户 default 的 Telegram 绑定" } $bot
+bind_default "再绑定"
+result 5 "8) → 5) 再处理一次" { "✓ 机器人消息处理完成" } $bot
+# 停用再启用，绑定关系还在。
+result 1 "8) → 1) 禁用用户机器人" { "✓ 用户机器人已禁用；现有绑定关系已保留" } $bot
+result 1 "8) → 1) 再启用" { "✓ 用户机器人已启用: @ping_rust_e2e_bot" } $bot
+choose 0
+wait_for $telegram "telegram page"
+open_page 8 $bot "8) 用户查询机器人（已启用）" {
+    "用户机器人: ● 已启用" "轮询任务: ● 每分钟轮询" "已绑定用户: 1" "1) 禁用用户机器人"
+}
+# 换 Bot Token 时机器人跟着切换；这里还是同一个。
+open_page 0 $telegram "TG 通知配置（机器人已启用）" { "用户查询机器人: ● 已启用" }
+choose 1
+wait_for {Bot Token: } "token again"
+secret $token $pause "1) → 机器人跟着切换" {
+    "✓ Bot Token 已保存" "▸ 用户查询机器人也用这个 Bot，正在切换..." "✓ 用户机器人已切换: @ping_rust_e2e_bot"
+}
+choose ""
+wait_for $telegram "telegram page after the token"
+choose 0
+wait_for $users "users page at the end"
+choose 0
+wait_for $main "main menu at the end"
+finish

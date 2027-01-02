@@ -490,6 +490,10 @@ def full():
     fetch_ok(bob_proxy, description="删除 alice 后 bob 不受影响")
 
     log("卸载保留配置，重装后恢复定时器和规则")
+    # 启用了用户查询机器人时它的定时器也要补回来；没有写 Bot Token，所以不会联网。
+    bot_timer = "/etc/systemd/system/ping-rust-telegram.timer"
+    with open("/etc/shoes/ping-rust-telegram.json", "w") as file:
+        json.dump({"version": 1, "user_bot": True}, file)
     shutil.copy2(PRS, "/tmp/ping-rust-reinstall")
     shutil.copy2(SHOES, "/tmp/shoes-reinstall")
     run(PRS, "uninstall")
@@ -498,6 +502,7 @@ def full():
     expect(os.path.exists("/etc/shoes/ping-rust-users.json"), "卸载保留用户数据")
     run("/tmp/ping-rust-reinstall", "install-self", "--install-dir", "/usr/local/bin", "--quiet", "--no-bootstrap")
     expect(os.path.exists("/etc/systemd/system/ping-rust-users.timer"), "重装后重建定时器")
+    expect(os.path.exists(bot_timer), "重装后重建机器人的定时器")
     expect(tables() >= {"ping_rust_traffic", "ping_rust_control"}, "重装后重建规则")
 
     add_node = [
@@ -512,11 +517,13 @@ def full():
         log(f"卸载后直接添加{first}，先恢复定时器和规则再启动 shoes")
         run(PRS, "uninstall")
         expect(not os.path.exists("/etc/systemd/system/ping-rust-users.timer"), "再次卸载时删除定时器")
+        expect(not os.path.exists(bot_timer), "卸载时删除机器人的定时器")
         shutil.copy2("/tmp/shoes-reinstall", SHOES)
         added = run("/tmp/ping-rust-reinstall", *arguments)
         expect("定时器" not in added.stdout, "恢复定时器的提示不混进标准输出")
         expect("Created symlink" not in added.stderr, "不打印 systemd 的英文提示")
         expect(tables() >= {"ping_rust_traffic", "ping_rust_control"}, f"添加{first}时重建规则")
+        expect(os.path.exists(bot_timer), f"添加{first}时重建机器人的定时器")
         timer = monotonic("ActiveEnterTimestampMonotonic", "ping-rust-users.timer")
         shoes = monotonic("ExecMainStartTimestampMonotonic", "shoes.service")
         expect(0 < timer <= shoes, f"定时器（{timer}）在 shoes（{shoes}）启动之前恢复")

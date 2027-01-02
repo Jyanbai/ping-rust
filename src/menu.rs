@@ -28,6 +28,9 @@ pub(crate) mod ui;
 mod users;
 mod view;
 
+/// TG 通知里的协议名和顺序跟菜单用同一套。
+pub(crate) use view::groups as protocol_groups;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChangeAction {
     VlessEncMode,

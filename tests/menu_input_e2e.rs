@@ -6,6 +6,7 @@
 //! 取消和加固回归逐字节比较聚合配置、state 和节点文件；加固回归要求 shoes 停止。
 //! CSV 重试回归需要外网和 systemd，会添加 Reality 节点并启动 shoes。
 //! 用户管理实操需要 nftables 和 systemd：添加、修改再删除两个测试用户，结束后清掉用户数据、定时器和规则。
+//! TG 通知实操连本机的假 Telegram，要用 `--features ci-fault-injection` 构建。
 //! 最后的六页实操需要外网和 systemd：更新 shoes、启停服务、备份恢复、开关 BBR，最后真的卸载 shoes
 //! （/etc/shoes 保留并逐字节不变，恢复备份会多出一个 /etc/shoes.pre-restore-*）。
 #![cfg(target_os = "linux")]
@@ -19,6 +20,11 @@ use std::{
 };
 
 use serde_json::Value;
+
+#[path = "support/fake_telegram.rs"]
+mod fake_telegram;
+
+use fake_telegram::FakeTelegram;
 
 fn snapshot(directory: &Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
     let mut files = BTreeMap::new();
@@ -260,7 +266,7 @@ fn check_main_screens(directory: &Path, original: &BTreeMap<std::path::PathBuf, 
     };
     let full = run("主界面（有节点）");
     assert!(full.contains("12) 完全卸载"), "{full}");
-    assert!(full.contains("4) 用户管理 (多用户/流量)"), "{full}");
+    assert!(full.contains("4) 用户管理 (多用户/流量/通知)"), "{full}");
     let backup = directory.with_file_name("shoes.main-screens-backup");
     assert!(!backup.exists(), "{} 已存在", backup.display());
     fs::rename(directory, &backup).expect("挪开测试配置目录");
@@ -629,6 +635,195 @@ fn check_users_menu(directory: &Path, ports: [u64; 2]) {
     assert!(systemctl(&["stop", "shoes.service"]));
 }
 
+/// 用户管理 → t) TG 通知配置：先走一遍菜单，再核对同步后真的发出告警、停用和每日报告，
+/// 定时器会回答用户的私聊，丢了能补回来。SOCKS5 的 default 绑定到聊天 1001。
+fn check_telegram(directory: &Path) {
+    assert!(
+        cfg!(feature = "ci-fault-injection"),
+        "TG 通知的回归要用 --features ci-fault-injection 构建，才能连到假 Telegram"
+    );
+    let telegram = FakeTelegram::start();
+    let systemd = Path::new("/etc/systemd/system");
+    // systemd 启动的同步和收消息也连到假 Telegram。
+    let drop_ins = ["ping-rust-users.service.d", "ping-rust-telegram.service.d"];
+    for drop_in in drop_ins.map(|name| systemd.join(name)) {
+        fs::create_dir_all(&drop_in).unwrap();
+        let text = format!(
+            "[Service]\nEnvironment=PING_RUST_TELEGRAM_API={}\n",
+            telegram.address
+        );
+        fs::write(drop_in.join("e2e.conf"), text).unwrap();
+    }
+
+    let output = Command::new("expect")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/telegram_menu.exp"))
+        .arg(env!("CARGO_BIN_EXE_ping-rust"))
+        .arg(fake_telegram::TOKEN)
+        .arg(telegram.directory())
+        .env("PING_RUST_TELEGRAM_API", &telegram.address)
+        .env_remove("NO_COLOR")
+        .output()
+        .expect("运行 telegram_menu.exp");
+    println!("{}", String::from_utf8_lossy(&output.stdout));
+    assert!(
+        output.status.success(),
+        "telegram_menu.exp 失败：{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let settings_path = directory.join("ping-rust-telegram.json");
+    let mode = std::os::unix::fs::PermissionsExt::mode(
+        &fs::metadata(&settings_path).expect("TG 设置").permissions(),
+    );
+    assert_eq!(mode & 0o777, 0o600, "TG 设置文件的权限");
+    let sent = telegram.take_sent();
+    let texts = |chat: &str, sent: &[Value]| -> Vec<String> {
+        sent.iter()
+            .filter(|message| message["chat_id"] == chat)
+            .map(|message| message["text"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        texts("1000", &sent),
+        ["🔔 测试消息 - ping-rust 流量监控已配置成功!"],
+        "菜单里只发了一条测试消息"
+    );
+    let bound = "绑定成功：default（SOCKS5）。\n发送 /traffic 查询个人流量。";
+    assert_eq!(texts("1001", &sent), [bound, bound]);
+
+    // 之后的同步由测试自己运行，定时器停掉，免得同时改写用户数据。
+    assert!(systemctl(&[
+        "stop",
+        "ping-rust-users.timer",
+        "ping-rust-users.service"
+    ]));
+    let edit = |path: &Path, change: &dyn Fn(&mut Value)| {
+        let mut value: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        change(&mut value);
+        fs::write(path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    };
+    let prs = |arguments: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_ping-rust"))
+            .args(arguments)
+            .env("PING_RUST_TELEGRAM_API", &telegram.address)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{arguments:?} 失败：{text}");
+        assert!(!text.contains(fake_telegram::TOKEN));
+        text
+    };
+    let settings: Value = serde_json::from_slice(&fs::read(&settings_path).unwrap()).unwrap();
+    let id = settings["users"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, user)| user["binding"]["chat_id"] == 1001)
+        .expect("绑定的用户")
+        .0
+        .clone();
+    let users_path = directory.join("ping-rust-users.json");
+    let use_gigabytes = |gigabytes: u64| {
+        edit(&users_path, &|users| {
+            users["users"][&id]["upload_bytes"] = Value::from(gigabytes << 30);
+        });
+        // 第二次同步不重复发。
+        prs(&["users", "sync"]);
+        let sent = telegram.take_sent();
+        prs(&["users", "sync"]);
+        assert!(telegram.take_sent().is_empty(), "同一件事通知了两次");
+        sent
+    };
+    prs(&["users", "quota", &id, "10"]);
+    let sent = use_gigabytes(9);
+    let admin = texts("1000", &sent).join("\n");
+    assert!(
+        admin.starts_with("⚠️ <b>流量告警</b>\n\n🔗 服务器: <code>E2E Server</code>")
+            && admin.ends_with(
+                "协议: SOCKS5\n用户: default\n已用: 9.00 GB\n配额: 10.00 GB\n使用率: 90%"
+            ),
+        "{admin}"
+    );
+    assert_eq!(
+        texts("1001", &sent),
+        ["⚠️ 流量提醒\n用户：default\n协议：SOCKS5\n已使用：9.00 GB\n总配额：10.00 GB\n使用率：90%"]
+    );
+    let sent = use_gigabytes(10);
+    assert!(texts("1000", &sent)
+        .join("\n")
+        .ends_with("用户已被自动禁用"));
+    assert!(texts("1001", &sent).join("\n").ends_with("账号已自动禁用"));
+
+    edit(&settings_path, &|settings| {
+        settings["report_time"] = Value::from("00:00");
+        settings["last_report"] = Value::from("2000-01-01");
+    });
+    prs(&["users", "sync"]);
+    let report = texts("1000", &telegram.take_sent()).join("\n");
+    for text in [
+        "📊 <b>每日流量报告</b>",
+        "❌ <b>default</b> (SOCKS5)\n   10.00 GB / 10.00 GB (100%)",
+        "<b>已安装协议:</b>\n• VLESS-REALITY\n• SOCKS5",
+    ] {
+        assert!(report.contains(text), "每日报告缺少 {text}\n{report}");
+    }
+    prs(&["users", "sync"]);
+    assert!(telegram.take_sent().is_empty(), "每日报告发了两次");
+
+    // 定时器丢了（例如卸载后重装）会补回来，由 systemd 运行时照样回答。
+    assert!(systemctl(&[
+        "--quiet",
+        "disable",
+        "--now",
+        "ping-rust-telegram.timer"
+    ]));
+    for unit in ["ping-rust-telegram.timer", "ping-rust-telegram.service"] {
+        fs::remove_file(systemd.join(unit)).expect("删除机器人 unit");
+    }
+    assert!(systemctl(&["daemon-reload"]));
+    assert!(prs(&["bootstrap"]).contains("已重建收消息的定时器"));
+    assert!(systemctl(&[
+        "is-active",
+        "--quiet",
+        "ping-rust-telegram.timer"
+    ]));
+    telegram.receive("/traffic");
+    // 定时器刚启动时自己也会运行一次，可能在收到这条消息之前就取过了：再运行一次。
+    let answer = (0..5)
+        .map(|_| {
+            assert!(systemctl(&["start", "ping-rust-telegram.service"]));
+            texts("1001", &telegram.take_sent()).join("\n")
+        })
+        .find(|answer| !answer.is_empty())
+        .expect("机器人没有回答 /traffic");
+    assert!(
+        answer.starts_with("流量查询\n服务器：E2E Server\n用户：default\n协议：SOCKS5")
+            && answer.contains("账号状态：流量用尽"),
+        "{answer}"
+    );
+
+    // 还原成没用过的样子。
+    assert!(systemctl(&[
+        "--quiet",
+        "disable",
+        "--now",
+        "ping-rust-telegram.timer"
+    ]));
+    for unit in ["ping-rust-telegram.timer", "ping-rust-telegram.service"] {
+        fs::remove_file(systemd.join(unit)).expect("删除机器人 unit");
+    }
+    for drop_in in drop_ins.map(|name| systemd.join(name)) {
+        fs::remove_dir_all(drop_in).expect("删除测试用的 drop-in");
+    }
+    fs::remove_file(settings_path).expect("删除 TG 设置");
+    remove_user_management(&users_path);
+}
+
 /// 恢复备份时会按用户数据重新同步并改写它，六页实操要核对配置逐字节不变，所以先清掉。
 fn remove_user_management(users_path: &Path) {
     let units = [
@@ -824,5 +1019,6 @@ fn menu_input_returns_retries_defaults_to_no_and_handles_eof() {
         directory,
         [profiles[0]["port"].as_u64().unwrap(), u64::from(port)],
     );
+    check_telegram(directory);
     check_system_actions(directory);
 }
