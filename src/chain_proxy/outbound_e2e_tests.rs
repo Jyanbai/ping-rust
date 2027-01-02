@@ -10,6 +10,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::atomic::{AtomicU16, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -50,18 +51,25 @@ fn binaries(test: &str) -> (PathBuf, PathBuf) {
     (shoes, sing_box)
 }
 
+/// 依次给出没人用的端口，给过的不再给。都在系统临时端口范围（默认 32768 起）以下：先占用再放开的
+/// 临时端口，可能在被测程序监听之前又被系统分给别的连接或监听。
+fn free_port(is_free: impl Fn(u16) -> bool) -> u16 {
+    static NEXT: AtomicU16 = AtomicU16::new(20_000);
+    loop {
+        let port = NEXT.fetch_add(1, Ordering::Relaxed);
+        assert!(port < 32_000, "没有可用的测试端口");
+        if is_free(port) {
+            return port;
+        }
+    }
+}
+
 fn free_tcp_port() -> u16 {
-    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .and_then(|listener| listener.local_addr())
-        .unwrap()
-        .port()
+    free_port(|port| TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok())
 }
 
 fn free_udp_port() -> u16 {
-    UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
-        .and_then(|socket| socket.local_addr())
-        .unwrap()
-        .port()
+    free_port(|port| UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).is_ok())
 }
 
 fn wait_for_tcp(port: u16, child: &mut Child, what: &str) {
