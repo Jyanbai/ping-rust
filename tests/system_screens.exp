@@ -9,7 +9,7 @@
 #     运行，要求 shoes 服务已安装并停止；备份写在当前目录。内核没有 BBR 时传 no-bbr。
 set timeout 60
 log_user 0
-match_max 200000
+match_max -d 200000
 lassign $argv binary mode option update
 set color [expr {$option eq "color"}]
 set main {服务端管理.*?  请选择: }
