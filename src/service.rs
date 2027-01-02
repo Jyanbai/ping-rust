@@ -17,7 +17,8 @@ use crate::{installer, performance, utils};
 
 pub const SERVICE_NAME: &str = "shoes.service";
 const RESET_FAILED_COMMAND: &[&str] = &["reset-failed", SERVICE_NAME];
-const ENABLE_NOW_COMMAND: &[&str] = &["enable", "--now", SERVICE_NAME];
+/// `--quiet`：不让 systemd 的“Created symlink …”出现在菜单画面里，失败原因照常显示。
+const ENABLE_NOW_COMMAND: &[&str] = &["--quiet", "enable", "--now", SERVICE_NAME];
 const START_COMMAND: &[&str] = &["start", SERVICE_NAME];
 const RESTART_COMMAND: &[&str] = &["restart", SERVICE_NAME];
 /// 之前的 pin：ping-rust 换 pin 后，仍装着这些源码版本的节点继续使用热重载。
@@ -750,7 +751,7 @@ pub fn restore_snapshot(snapshot: ServiceSnapshot) -> Result<()> {
     let path = Path::new(utils::SERVICE_FILE);
     if path.exists() {
         let _ = Command::new("systemctl")
-            .args(["disable", "--now", SERVICE_NAME])
+            .args(["--quiet", "disable", "--now", SERVICE_NAME])
             .status();
     }
     if let Some(contents) = snapshot.unit_contents {
@@ -762,10 +763,10 @@ pub fn restore_snapshot(snapshot: ServiceSnapshot) -> Result<()> {
 
     if path.exists() {
         if snapshot.was_enabled {
-            systemctl(&["enable", SERVICE_NAME])?;
+            systemctl(&["--quiet", "enable", SERVICE_NAME])?;
         } else {
             let _ = Command::new("systemctl")
-                .args(["disable", SERVICE_NAME])
+                .args(["--quiet", "disable", SERVICE_NAME])
                 .status();
         }
         if snapshot.was_active {

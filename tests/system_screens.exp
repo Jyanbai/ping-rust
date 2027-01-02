@@ -46,7 +46,7 @@ proc require {screen texts stage} {
     foreach text $texts {
         if {[string first $text $screen] < 0} { fail "$stage 缺少“$text”\n$screen" }
     }
-    foreach text {{（输入 0 返回）} 二进制=true} {
+    foreach text {{（输入 0 返回）} 二进制=true {Created symlink}} {
         if {[string first $text $screen] >= 0} { fail "$stage 仍有“$text”" }
     }
 }
