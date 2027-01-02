@@ -112,7 +112,7 @@ def menu_add_sudoku(flow, protocol, port):
         if index == 0:
             child.sendline("203.0.113.10")
             child.expect("配置添加成功。")
-        child.expect("按回车返回主菜单...")
+        child.expect("按回车继续...")
         assert_connection_result(child.before, port, sudoku=True)
         if protocol == "vless-enc":
             assert "Encryption：" in child.before and "模式：native / x25519 / Vision=false" in child.before
@@ -158,7 +158,7 @@ def menu_edit(profile_index, h2mux=False, port=None, sudoku=False):
             child.sendline(str(port))
         child.expect("配置更改成功")
         transcript.append(child.before)
-        child.expect("按回车返回主菜单...")
+        child.expect("按回车继续...")
         # The generate-only H2MUX fixture has no saved server address.
         assert_connection_result(child.before, port, sudoku=sudoku, share=not h2mux)
         child.sendline("")
@@ -185,7 +185,7 @@ def menu_add_socks(port):
         child.sendline(str(port))
         child.expect("配置添加成功。")
         notice(child.before)
-        child.expect("按回车返回主菜单...")
+        child.expect("按回车继续...")
         assert_connection_result(child.before, port)
         child.sendline("")
         child.expect(r"请选择 \[0-10\]")
@@ -211,7 +211,7 @@ def menu_delete(profile_index):
         child.sendline("y")
         child.expect("配置删除成功。")
         notice(child.before)
-        child.expect("按回车返回主菜单...")
+        child.expect("按回车继续...")
         child.sendline("")
         child.expect(r"请选择 \[0-10\]")
         child.sendline("0")

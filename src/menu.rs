@@ -1,7 +1,6 @@
 use std::{
     io::{self, IsTerminal, Write},
     path::PathBuf,
-    time::Duration,
 };
 
 use anyhow::{bail, Context, Result};
@@ -9,7 +8,6 @@ use colored::Colorize;
 use input::MenuEof;
 
 use crate::{
-    chain_proxy::{self, ChainNode, ChainProxyChange},
     cli,
     client::{self, ClientFormat, TlsExport},
     config::{
@@ -25,6 +23,7 @@ use crate::{
 
 mod chain;
 pub(crate) mod input;
+pub(crate) mod ui;
 
 const MAIN_MENU_ITEMS: &[(usize, &str)] = &[
     (1, "添加配置"),
@@ -34,7 +33,7 @@ const MAIN_MENU_ITEMS: &[(usize, &str)] = &[
     (5, "运行管理"),
     (6, "更新"),
     (7, "卸载"),
-    (8, "链式代理"),
+    (8, "分流管理"),
     (9, "工具"),
     (10, "帮助与关于"),
     (0, "退出"),
@@ -269,7 +268,7 @@ fn read_numbered_selection(count: usize) -> Result<Option<usize>> {
         if let Some(selected) = parse_numbered_choice(&value, count) {
             return Ok(selected);
         }
-        println!("无效序号！");
+        println!("{}", input::INVALID_CHOICE);
     }
 }
 
@@ -287,7 +286,7 @@ pub(crate) fn select_keyed(prompt: &str, items: &[(usize, &str)]) -> Result<usiz
         if let Some(key) = parse_keyed_choice(&value, items) {
             return Ok(key);
         }
-        println!("无效序号！");
+        println!("{}", input::INVALID_CHOICE);
     }
 }
 
@@ -474,7 +473,9 @@ pub async fn run() -> Result<()> {
                         "  prs sni check [域名...]  检测 SNI（省略域名使用默认名单和现有节点）"
                     );
                     println!("  prs sni scan  扫描 SNI");
-                    println!("链式代理：prs → 8) 链式代理（节点、Pool、Chain、路由和测试）");
+                    println!(
+                        "分流管理：prs → 8) 分流管理（链式代理节点、负载均衡组、分流规则和测试）"
+                    );
                     println!("高级帮助：ping-rust --help");
                     Ok(MenuControl::Continue)
                 }
@@ -548,7 +549,7 @@ async fn prompt_probed_sni(label: &str, mode: crate::sni::Mode) -> Result<String
             Err(error) if is_step_exit(&error) => return Err(error),
             Err(error) => {
                 eprintln!("错误：{error:#}\n请检查域名及网络，或改选其他 SNI 方式。");
-                input::pause_before_redraw("选择 SNI 方式菜单")?;
+                input::pause_before_redraw()?;
             }
         }
     }
@@ -606,7 +607,7 @@ async fn recommend_sni(mode: crate::sni::Mode) -> Result<Option<String>> {
         sni::print_reports(&reports);
         if !reports.iter().any(|report| report.passed) {
             eprintln!("错误：没有候选通过检测，请检查网络或选择其他来源");
-            input::pause_before_redraw("候选来源菜单")?;
+            input::pause_before_redraw()?;
             return Ok(None);
         }
         println!("输入通过条目的编号选择 SNI，输入 0 返回上一步。");
@@ -618,7 +619,7 @@ async fn recommend_sni(mode: crate::sni::Mode) -> Result<Option<String>> {
                     Err(error) => println!("{error}"),
                 },
                 Some(None) => return Ok(None),
-                None => println!("无效序号！"),
+                None => println!("{}", input::INVALID_CHOICE),
             }
         }
     })
@@ -927,7 +928,7 @@ async fn change_profile_menu(profile: &config::ManagedProfile) -> Result<()> {
         }
         ChangeAction::ServerAddress => {
             let value = input::checked_text(
-                "VPS 公网域名或 IP（默认：自动检测）",
+                "VPS 公网域名或 IP (直接回车自动检测)",
                 None,
                 true,
                 |value| client::normalize_server_address(value).map(|_| ()),
@@ -941,7 +942,7 @@ async fn change_profile_menu(profile: &config::ManagedProfile) -> Result<()> {
         }
         ChangeAction::RegenerateCredentials => ProfileChange::RegenerateCredentials,
         ChangeAction::Password => {
-            let password = input::password("新密码（默认：随机生成）", true)?;
+            let password = input::password("新密码 (直接回车自动生成)", true)?;
             if matches!(profile.protocol(), Protocol::NaiveProxy) {
                 ProfileChange::NaivePassword(if password.is_empty() {
                     config::generated_password()
@@ -1042,7 +1043,7 @@ async fn change_profile_menu(profile: &config::ManagedProfile) -> Result<()> {
             ProfileChange::ShadowsocksCipher(ciphers[selected])
         }
         ChangeAction::ShadowTlsPassword => {
-            let password = input::password("ShadowTLS 密码（默认：随机生成）", true)?;
+            let password = input::password("ShadowTLS 密码 (直接回车自动生成)", true)?;
             ProfileChange::ShadowTlsPassword(if password.is_empty() {
                 config::generated_password()
             } else {
@@ -1141,7 +1142,7 @@ async fn change_profile_menu(profile: &config::ManagedProfile) -> Result<()> {
             let Some(index) = select_numbered("选择 AnyTLS 用户", &user_labels)? else {
                 return Ok(());
             };
-            let password = input::password("新密码（默认：随机生成）", true)?;
+            let password = input::password("新密码 (直接回车自动生成)", true)?;
             let password = if password.is_empty() {
                 config::generated_password()
             } else {
@@ -1285,7 +1286,7 @@ async fn operations_menu_once() -> Result<MenuControl> {
         1 => advanced_add_config_menu().await,
         2 => {
             let command = input::validated_text(
-                "输入 SNI 域名，空格分隔（默认：默认名单和现有节点）",
+                "输入 SNI 域名，空格分隔 (直接回车使用默认名单和现有节点)",
                 None,
                 true,
                 sni_check_command,
@@ -1346,157 +1347,6 @@ async fn chain_proxy_menu() -> Result<()> {
     chain::menu().await
 }
 
-async fn add_chain_node() -> Result<()> {
-    let (parsed, notices) = input::validated_text(
-        "粘贴分享链接",
-        None,
-        false,
-        chain_proxy::parse_share_uri_with_notices,
-    )?;
-    save_imported_chain_node(parsed, &notices, false).await
-}
-
-/// 节点管理第 8 项：读取 wg-quick `.conf`，列出忽略的内容，确认后添加。
-async fn import_wireguard_chain_node() -> Result<()> {
-    let (parsed, notices) = input::validated_text(
-        "WireGuard 配置文件路径（wg-quick .conf，例如 /root/wg0.conf）",
-        None,
-        false,
-        |path| chain_proxy::read_wireguard_conf(std::path::Path::new(path.trim())),
-    )?;
-    save_imported_chain_node(parsed, &notices, true).await
-}
-
-async fn save_imported_chain_node(
-    parsed: ChainNode,
-    notices: &[String],
-    confirm_notices: bool,
-) -> Result<()> {
-    println!(
-        "识别结果：{} | {} | {}",
-        parsed.name,
-        parsed.protocol_name(),
-        parsed.address()
-    );
-    for notice in notices {
-        println!("{} {notice}", "注意：".yellow());
-    }
-    if parsed.first_hop_only() {
-        println!(
-            "{} 只能作为 Chain 的第一跳，不能放在其他节点之后。",
-            parsed.protocol_name()
-        );
-    }
-    if confirm_notices && !notices.is_empty() && !input::confirm("确认按上面的说明导入？", true)?
-    {
-        return Ok(());
-    }
-    let name = input::checked_text(
-        "节点名称",
-        Some(&parsed.name),
-        false,
-        chain_proxy::validate_node_name,
-    )?;
-    let node = parsed.with_name(name)?;
-    deployment::update_chain_proxy(ChainProxyChange::Add(node.clone())).await?;
-    println!("{} {}", "节点已添加：".green(), node.name);
-    Ok(())
-}
-
-fn select_chain_node(nodes: &[ChainNode], prompt: &str) -> Result<Option<usize>> {
-    let labels = nodes
-        .iter()
-        .map(|node| {
-            format!(
-                "{} | {} | {}",
-                node.name,
-                node.protocol_name(),
-                node.address()
-            )
-        })
-        .collect::<Vec<_>>();
-    select_numbered(prompt, &labels)
-}
-
-async fn select_chain_exit() -> Result<()> {
-    let state = config::load_state()?;
-    if state.chain_proxy.nodes.is_empty() {
-        println!("没有可选择的链式代理节点。");
-        return Ok(());
-    }
-    let Some(index) = select_chain_node(&state.chain_proxy.nodes, "选择出口节点")? else {
-        return Ok(());
-    };
-    let node = &state.chain_proxy.nodes[index];
-    if state.chain_proxy.enabled
-        && !node.supports_udp_over_tcp()
-        && !input::confirm(
-            "所选出口不支持 UDP-over-TCP，UDP 请求将失败；仍要切换？",
-            false,
-        )?
-    {
-        return Ok(());
-    }
-    deployment::update_chain_proxy(ChainProxyChange::Select(node.id)).await?;
-    println!("{} {}", "当前出口已切换为：".green(), node.name);
-    Ok(())
-}
-
-async fn test_chain_node() -> Result<()> {
-    let state = config::load_state()?;
-    if state.chain_proxy.nodes.is_empty() {
-        println!("没有可测试的链式代理节点。");
-        return Ok(());
-    }
-    let Some(index) = select_chain_node(&state.chain_proxy.nodes, "选择测试节点")? else {
-        return Ok(());
-    };
-    let node = state.chain_proxy.nodes[index].clone();
-    println!("正在通过该节点执行协议握手和 HTTP 出口测试...");
-    let elapsed = chain_proxy::test_proxy_handshake(&node, Duration::from_secs(10)).await?;
-    println!(
-        "{} {}（完整代理 {} ms）",
-        "节点可用：".green(),
-        node.name,
-        elapsed.as_millis()
-    );
-    Ok(())
-}
-
-fn print_chain_nodes(nodes: &[ChainNode], active: Option<uuid::Uuid>) {
-    if nodes.is_empty() {
-        println!("没有链式代理节点。");
-        return;
-    }
-    println!("\n链式代理节点:\n");
-    for (index, node) in nodes.iter().enumerate() {
-        let marker = if active == Some(node.id) {
-            "●"
-        } else {
-            "○"
-        };
-        println!(
-            "{}) {} {} | {} | {}",
-            index + 1,
-            marker,
-            node.name,
-            node.protocol_name(),
-            node.address()
-        );
-        println!("    H2MUX: {}", h2mux_status(&node.h2mux));
-    }
-}
-
-fn h2mux_status(options: &H2MuxOptions) -> String {
-    if !options.enabled {
-        return "off".to_owned();
-    }
-    format!(
-        "on (max_connections={}, min_streams={}, max_streams={}, padding={})",
-        options.max_connections, options.min_streams, options.max_streams, options.padding
-    )
-}
-
 fn prompt_h2mux_options(current: &H2MuxOptions) -> Result<Option<H2MuxOptions>> {
     let Some(action) = select_numbered(
         "H2MUX 客户端偏好",
@@ -1523,32 +1373,11 @@ fn prompt_h2mux_options(current: &H2MuxOptions) -> Result<Option<H2MuxOptions>> 
         }
         options.padding = input::confirm("启用 H2MUX padding？", current.padding)?;
         if let Err(error) = options.validate() {
-            println!("错误！{error:#}");
+            println!("  ✗ {error:#}");
             continue;
         }
         return Ok(Some(options));
     }
-}
-
-async fn delete_chain_node() -> Result<()> {
-    let state = config::load_state()?;
-    if state.chain_proxy.nodes.is_empty() {
-        println!("没有可删除的链式代理节点。");
-        return Ok(());
-    }
-    let Some(index) = select_chain_node(&state.chain_proxy.nodes, "选择删除节点")? else {
-        return Ok(());
-    };
-    let node = &state.chain_proxy.nodes[index];
-    if !input::confirm(format!("确认删除链式节点 {}？", node.name), false)? {
-        return Ok(());
-    }
-    deployment::update_chain_proxy(ChainProxyChange::Delete(node.id)).await?;
-    println!("{} {}", "节点已删除：".green(), node.name);
-    if state.chain_proxy.active_node == Some(node.id) && state.chain_proxy.enabled {
-        println!("被删除节点原为当前出口，链式代理已自动关闭并恢复直连。");
-    }
-    Ok(())
 }
 
 fn export_menu() -> Result<()> {
@@ -1621,7 +1450,7 @@ async fn fast_add_config_menu_once() -> Result<MenuControl> {
                 match parse_shadowsocks_mode(&read_menu_choice(2)?) {
                     Some(Some(mode)) => break mode,
                     Some(None) => return Ok(MenuControl::Continue),
-                    None => println!("无效序号！"),
+                    None => println!("{}", input::INVALID_CHOICE),
                 }
             }
         } else {
@@ -1734,7 +1563,7 @@ async fn fast_add_config_menu_once() -> Result<MenuControl> {
             let Some(cipher) = select_shadowsocks_cipher(shadowsocks_mode)? else {
                 continue 'options;
             };
-            let entered_password = input::password("请设置密码（默认：随机生成）", true)?;
+            let entered_password = input::password("请设置密码 (直接回车自动生成)", true)?;
             if entered_password == "0" {
                 return Ok(MenuControl::Continue);
             }
@@ -1866,7 +1695,7 @@ fn select_shadowsocks_cipher(mode: config::ShadowsocksMode) -> Result<Option<Sha
             Some(None) => return Ok(None),
             None => {}
         }
-        println!("无效序号！");
+        println!("{}", input::INVALID_CHOICE);
     }
 }
 
@@ -1903,7 +1732,7 @@ fn select_new_snell_cipher() -> Result<Option<SnellCipher>> {
                 return Ok(Some(cipher));
             }
             Some(None) => return Ok(None),
-            None => println!("无效序号！"),
+            None => println!("{}", input::INVALID_CHOICE),
         }
     }
 }
@@ -1980,7 +1809,7 @@ fn read_sudoku_padding(
             input::read_number(reader, writer, "最大 padding（0–100）", current.padding_max)?;
         match selected.validate() {
             Ok(()) => return Ok(Some(selected)),
-            Err(error) => writeln!(writer, "错误！{error}")?,
+            Err(error) => writeln!(writer, "  ✗ {error}")?,
         }
     }
 }
@@ -2168,13 +1997,13 @@ fn prompt_optional_password(
     validate: impl Fn(&str) -> Result<()>,
 ) -> Result<Option<String>> {
     loop {
-        let value = input::password(format!("{label}（默认：随机生成）"), true)?;
+        let value = input::password(format!("{label} (直接回车自动生成)"), true)?;
         if value.is_empty() {
             return Ok(None);
         }
         match validate(&value) {
             Ok(()) => return Ok(Some(value)),
-            Err(error) => eprintln!("错误！{error:#}"),
+            Err(error) => eprintln!("  ✗ {error:#}"),
         }
     }
 }
@@ -2191,7 +2020,7 @@ fn prompt_named_credentials(
     validate: impl Fn(&str, &str) -> Result<()>,
 ) -> Result<(Option<String>, Option<String>)> {
     let name = input::checked_text(
-        format!("{protocol} 用户名（默认：随机生成）"),
+        format!("{protocol} 用户名 (直接回车自动生成)"),
         None,
         true,
         |value| validate("用户名", value),
@@ -2260,7 +2089,7 @@ async fn advanced_add_protocol(protocol: Protocol) -> Result<()> {
             if let Some(Err(error)) =
                 (mode == 0).then(|| fast_add::ensure_port_available((false, true), port, None))
             {
-                eprintln!("错误！{error:#}");
+                eprintln!("  ✗ {error:#}");
                 port = prompt_listen_port(listen_host, (true, true))?;
             }
             let ciphers = if options.shadowsocks_mode == config::ShadowsocksMode::ShadowTlsV3 {
@@ -2845,7 +2674,7 @@ mod tests {
         let output = String::from_utf8(output).unwrap();
         assert!(!output.contains("失效"));
         assert!(!output.contains("[y/N]"));
-        assert!(output.contains("错误！XHTTP path"));
+        assert!(output.contains("✗ XHTTP path"));
         assert!(input::is_back(
             &read_xhttp_path_change(&mut io::Cursor::new("0\n"), &mut Vec::new(), "/current")
                 .err()
@@ -2863,10 +2692,7 @@ mod tests {
             })
             .unwrap();
             assert_eq!(confirmed, expected, "输入 {answer:?}");
-            assert_eq!(
-                String::from_utf8(output).unwrap(),
-                "现在部署？ [Y/n]（输入 0 返回）："
-            );
+            assert_eq!(String::from_utf8(output).unwrap(), "  现在部署？ [Y/n]: ");
         }
         let eof = bootstrap_confirmed(true, || {
             input::read_confirm(&mut &b""[..], &mut Vec::new(), "现在部署？", true)
@@ -3083,7 +2909,7 @@ mod tests {
         }
         let text = String::from_utf8(output).unwrap();
         assert!(!text.contains("TCP splice"));
-        assert!(text.contains("[y/N]（输入 0 返回）"));
+        assert!(text.contains("[y/N]: "));
         assert!(input::is_back(
             &read_sudoku_prompt(&mut "0\n".as_bytes(), &mut Vec::new()).unwrap_err()
         ));
@@ -3289,7 +3115,7 @@ mod tests {
                 (5, "运行管理"),
                 (6, "更新"),
                 (7, "卸载"),
-                (8, "链式代理"),
+                (8, "分流管理"),
                 (9, "工具"),
                 (10, "帮助与关于"),
                 (0, "退出"),

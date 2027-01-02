@@ -30,8 +30,8 @@ expect_or_fail {更新中心:} "update center"
 expect_or_fail {请选择 \[0-3\]: } "update center prompt"
 send -- "1\r"
 set timeout 600
-set prompt [expect_or_fail {已更新到新版本，按回车进入新版本菜单|按回车返回主菜单} "self-update confirmation"]
-if {$prompt eq "按回车返回主菜单"} {
+set prompt [expect_or_fail {已更新到新版本，按回车进入新版本菜单|按回车继续} "self-update confirmation"]
+if {$prompt eq "按回车继续"} {
     error "self-update returned to the old menu"
 }
 set timeout 30
