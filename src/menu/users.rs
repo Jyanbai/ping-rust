@@ -3,7 +3,7 @@
 //! 按端口用 nftables 实现（见 `crate::users`）；“限制 IP 数”是 ping-rust 独有的，用同样的画法
 //! 接在“设置到期日期”后面；原版路由里的 WARP 换成多跳链路。
 //! 这里只管画和问，实际操作都在 `crate::users`。
-use std::{collections::BTreeMap, fmt::Display};
+use std::collections::BTreeMap;
 
 use anyhow::{bail, Context, Result};
 use colored::{ColoredString, Colorize};
@@ -282,24 +282,41 @@ fn ensure_nftables() -> Result<()> {
 
 // ---- 1) 查看用户列表 ----
 
-/// 按显示宽度补空格（中文占两格，颜色码不占），至少留一格。
-fn cell(text: impl Display, width: usize) -> String {
-    let text = text.to_string();
-    let padding = width
-        .saturating_sub(console::measure_text_width(&text))
-        .max(1);
-    format!("{text}{}", " ".repeat(padding))
+/// 排好列的各行，第一行是表头。每列至少 `least` 格；放不下“default:端口”这类长名字时整列加宽，
+/// 后面的列仍然对齐。宽度按显示算（中文占两格，颜色码不占），最后一列不补空格。
+fn table<const N: usize>(rows: &[[String; N]], least: [usize; N]) -> Vec<String> {
+    let mut widths = least;
+    for row in rows {
+        for (width, text) in widths.iter_mut().zip(row) {
+            *width = (*width).max(console::measure_text_width(text) + 1);
+        }
+    }
+    let line = |row: &[String; N]| {
+        let mut line = String::from("  ");
+        for (text, width) in row.iter().zip(widths) {
+            line.push_str(text);
+            line.push_str(&" ".repeat(width - console::measure_text_width(text)));
+        }
+        line.trim_end().to_owned()
+    };
+    rows.iter().map(line).collect()
 }
 
-fn row(cells: [String; 7]) -> String {
-    const WIDTHS: [usize; 6] = [11, 10, 10, 8, 6, 9];
-    let mut line = String::from("  ");
-    for (text, width) in cells.iter().zip(WIDTHS) {
-        line.push_str(&cell(text, width));
+/// 表头加粗，下面画一条线。
+fn print_table<const N: usize>(rows: &[[String; N]], least: [usize; N]) {
+    for (index, line) in table(rows, least).iter().enumerate() {
+        if index == 0 {
+            println!("{}", line.bold());
+            ui::line();
+        } else {
+            println!("{line}");
+        }
     }
-    line.push_str(&cells[6]);
-    line
 }
+
+/// 用户列表和实时流量统计各列的最小宽度。
+const LIST_WIDTHS: [usize; 7] = [11, 10, 10, 8, 6, 9, 0];
+const REALTIME_WIDTHS: [usize; 5] = [17, 13, 11, 11, 0];
 
 fn quota_text(bytes: u64, unlimited: &str) -> String {
     if bytes == 0 {
@@ -390,23 +407,20 @@ fn show_list(selected: &Selected, overview: &Overview) {
     ui::heading(&format!("{} 用户列表", selected.name));
     ui::double_line();
     let header = ["用户名", "已用", "配额", "使用率", "状态", "到期", "在线IP"];
-    println!("{}", row(header.map(str::to_owned)).bold());
-    ui::line();
-    for user in &selected.users {
+    let mut rows = vec![header.map(str::to_owned)];
+    rows.extend(selected.users.iter().map(|user| {
         let view = &user.view;
-        println!(
-            "{}",
-            row([
-                user.label.clone(),
-                users::format_bytes(view.used_bytes),
-                quota_text(view.quota_bytes, "无限"),
-                usage_text(view, overview.settings.alert_percent),
-                status_icon(view).to_string(),
-                expiry_text(view),
-                online_text(view),
-            ])
-        );
-    }
+        [
+            user.label.clone(),
+            users::format_bytes(view.used_bytes),
+            quota_text(view.quota_bytes, "无限"),
+            usage_text(view, overview.settings.alert_percent),
+            status_icon(view).to_string(),
+            expiry_text(view),
+            online_text(view),
+        ]
+    }));
+    print_table(&rows, LIST_WIDTHS);
     ui::line();
     if !overview.counting {
         ui::note(NOT_COUNTING);
@@ -734,10 +748,13 @@ fn enable(user: &User) -> Result<()> {
 
 // ---- e) 设置到期日期 ----
 
+/// 括号里再套括号是原版的写法。
 fn expiry_detail(user: &UserView) -> String {
     match (&user.expire_date, user.days_left) {
-        (Some(date), Some(days)) if days < 0 => format!("(已过期 {date})").red().to_string(),
-        (Some(date), Some(days)) => format!("({date}，剩余 {days} 天)").dimmed().to_string(),
+        (Some(date), Some(days)) if days < 0 => {
+            format!("({})", format!("已过期 ({date})").red())
+        }
+        (Some(date), Some(days)) => format!("({date} (剩余 {days} 天))").dimmed().to_string(),
         _ => "(永久)".dimmed().to_string(),
     }
 }
@@ -927,33 +944,20 @@ fn show_realtime(state: &ManagedState) -> Result<()> {
         ui::warn(NOT_COUNTING);
     }
     println!();
-    let line = |cells: [String; 5]| {
-        let [protocol, user, up, down, total] = cells;
-        format!(
-            "  {}{}{}{}{total}",
-            cell(protocol, 17),
-            cell(user, 13),
-            cell(up, 11),
-            cell(down, 11)
-        )
-    };
     let header = ["协议", "用户", "上行", "下行", "总计"];
-    println!("{}", line(header.map(str::to_owned)).bold());
-    ui::line();
+    let mut rows = vec![header.map(str::to_owned)];
     for selected in &protocols {
-        for user in &selected.users {
-            println!(
-                "{}",
-                line([
-                    selected.name.to_owned(),
-                    user.label.clone(),
-                    users::format_bytes(user.view.upload_bytes),
-                    users::format_bytes(user.view.download_bytes),
-                    users::format_bytes(user.view.used_bytes),
-                ])
-            );
-        }
+        rows.extend(selected.users.iter().map(|user| {
+            [
+                selected.name.to_owned(),
+                user.label.clone(),
+                users::format_bytes(user.view.upload_bytes),
+                users::format_bytes(user.view.download_bytes),
+                users::format_bytes(user.view.used_bytes),
+            ]
+        }));
     }
+    print_table(&rows, REALTIME_WIDTHS);
     ui::line();
     println!();
     ui::note("提示: 数字是上次重置以来的累计，包括还没同步的流量。");
@@ -1286,6 +1290,8 @@ mod tests {
         assert_eq!(usage(&alice, 80), Some((80, Level::Warning)));
         assert_eq!(usage(&alice, 90), Some((80, Level::Normal)));
         assert_eq!(plain(&expiry_text(&alice)), "2天");
+        alice.expire_date = Some("2027-02-01".into());
+        assert_eq!(plain(&expiry_detail(&alice)), "(2027-02-01 (剩余 2 天))");
         // IPv4 两个、IPv6 一个：写较多的一个。
         assert_eq!(online_text(&alice), "2/2");
 
@@ -1302,31 +1308,34 @@ mod tests {
         assert_eq!(expiry_text(&default), "永久");
         assert_eq!(online_text(&default), "0");
 
-        let header =
-            row(["用户名", "已用", "配额", "使用率", "状态", "到期", "在线IP"].map(str::to_owned));
-        let line = row([
-            "default".into(),
-            "0 B".into(),
-            "无限".into(),
-            "-".into(),
-            "●".into(),
-            "永久".into(),
-            "0".into(),
-        ]);
+        let header = ["用户名", "已用", "配额", "使用率", "状态", "到期", "在线IP"];
+        let line = |name: &str| [name, "0 B", "无限", "-", "●", "永久", "7"].map(str::to_owned);
         let column = |text: &str, needle: &str| {
             console::measure_text_width(&text[..text.find(needle).unwrap()])
         };
-        for (title, value) in [
-            ("已用", "0 B"),
-            ("配额", "无限"),
-            ("使用率", "-"),
-            ("状态", "●"),
-            ("到期", "永久"),
+        // 短名字按原版的列宽；有放不下的长名字时，表头和每一行一起加宽。
+        for (names, used) in [
+            (["default", "alice"], 13),
+            (["default:24431", "alice"], 16),
+            (["bob", "a_very_long_user_name"], 24),
         ] {
-            assert_eq!(column(&header, title), column(&line, value), "{title}");
+            let rows = [header.map(str::to_owned), line(names[0]), line(names[1])];
+            let lines = table(&rows, LIST_WIDTHS);
+            assert_eq!(column(&lines[0], "已用"), used, "{names:?}");
+            for text in &lines[1..] {
+                for (title, value) in [
+                    ("已用", "0 B"),
+                    ("配额", "无限"),
+                    ("使用率", " - "),
+                    ("状态", "●"),
+                    ("到期", "永久"),
+                    ("在线IP", "7"),
+                ] {
+                    let value = column(text, value) + usize::from(value == " - ");
+                    assert_eq!(column(&lines[0], title), value, "{names:?} {title}");
+                }
+            }
         }
-        // 名字比列宽长时后面仍有空格。
-        assert!(cell("a-very-long-user-name", 11).ends_with(' '));
     }
 
     #[test]

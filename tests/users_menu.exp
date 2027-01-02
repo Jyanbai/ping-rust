@@ -151,12 +151,12 @@ enter 6 1 $pick "6) 启用/禁用用户" { "启用/禁用用户 - VLESS-REALITY"
 complete 3 "6) → 禁用" { "✓ 用户 alice 已禁用" }
 
 # 手动禁用的用户改了到期日期，问要不要一起启用。
-enter e 1 $pick "e) 设置到期日期" { "设置到期日期 - VLESS-REALITY" "(永久)" "3) alice (20" "，剩余 30 天)" }
+enter e 1 $pick "e) 设置到期日期" { "设置到期日期 - VLESS-REALITY" "(永久)" "3) alice (20" " (剩余 30 天))" }
 open_page 3 {新到期: } "e) → 输入新到期" { "输入天数(如30) 或日期(" "输入 0 取消到期限制" }
 open_page 7 {用户当前已禁用，是否启用\? \[y/N\]: } "e) → 已禁用的用户" { "✓ 用户 alice 到期日期已设为 20" }
 complete y "e) → 一起启用" { "✓ 用户 alice 已启用" }
 # 过去的日期立即停用；到期的用户不能直接启用，取消到期后自动恢复。
-enter e 1 $pick "e) 设置到期日期（再次）" { "，剩余 7 天)" }
+enter e 1 $pick "e) 设置到期日期（再次）" { " (剩余 7 天))" }
 choose 3
 wait_for {新到期: } "past expiry"
 complete 2020-01-01 "e) → 已经过去的日期" { "✓ 用户 alice 到期日期已设为 2020-01-01" "! 这个日期已经过去，用户已停用" }
@@ -165,7 +165,7 @@ wait_for $protocols "protocol page for the expired list"
 complete 1 "1) 查看用户列表（有用户到期）" { "已过期" }
 enter 6 1 $pick "6) 启用/禁用用户（已到期）" { "3) alice ○ 已到期" }
 complete 3 "6) → 到期的用户不能直接启用" { "! 用户 alice 已到期，仍然停用；请用 e) 设置到期日期 延长" }
-enter e 1 $pick "e) 设置到期日期（已过期）" { "3) alice (已过期 2020-01-01)" }
+enter e 1 $pick "e) 设置到期日期（已过期）" { "3) alice (已过期 (2020-01-01))" }
 choose 3
 wait_for {新到期: } "expiry removal"
 complete 0 "e) → 取消到期" { "✓ 用户 alice 已设为永不过期" }
