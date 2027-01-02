@@ -1,8 +1,10 @@
 //! 主菜单 4) 用户管理：照原版 `manage_users` 的画面、文字和步骤，选操作 → 选协议 → 选用户。
 //! 和原版不同的地方：一个用户就是一个有自己端口的节点，流量、配额、停用、到期和 IP 数限制
 //! 按端口用 nftables 实现（见 `crate::users`）；“限制 IP 数”是 ping-rust 独有的，用同样的画法
-//! 接在“设置到期日期”后面；原版路由里的 WARP 换成多跳链路。
+//! 接在“设置到期日期”后面；原版路由里的 WARP 换成多跳链路。t) TG 通知配置 在 `telegram` 子模块。
 //! 这里只管画和问，实际操作都在 `crate::users`。
+mod telegram;
+
 use std::collections::BTreeMap;
 
 use anyhow::{bail, Context, Result};
@@ -39,6 +41,7 @@ enum Action {
     Realtime,
     Sync,
     Settings,
+    Telegram,
     Back,
 }
 
@@ -61,7 +64,10 @@ const ITEMS: &[&[(&str, &str, Action)]] = &[
         ("8", "同步流量数据", Action::Sync),
         ("9", "流量统计设置", Action::Settings),
     ],
-    &[("0", "返回", Action::Back)],
+    &[
+        ("t", "TG 通知配置", Action::Telegram),
+        ("0", "返回", Action::Back),
+    ],
 ];
 
 const SETTINGS_ITEMS: &[(usize, &str)] = &[
@@ -100,6 +106,7 @@ pub(super) async fn menu() -> Result<()> {
         match input::choice(ui::CHOOSE, parse_action)? {
             Action::Back => return Ok(()),
             Action::Settings => settings_menu().await?,
+            Action::Telegram => telegram::menu(&state).await?,
             action => run_step(perform(action, &state)).await?,
         }
     }
@@ -126,7 +133,7 @@ async fn perform(action: Action, state: &ManagedState) -> Result<()> {
         Action::IpLimit => set_ip_limit(&selected),
         Action::Route => set_route(&state.chain_proxy, &selected).await,
         Action::Links => show_links(state, &selected),
-        Action::Realtime | Action::Sync | Action::Settings | Action::Back => {
+        Action::Realtime | Action::Sync | Action::Settings | Action::Telegram | Action::Back => {
             unreachable!("已在前面处理")
         }
     }
@@ -189,11 +196,7 @@ fn group_users(profiles: &[ManagedProfile], users: Vec<UserView>) -> Vec<Selecte
             let users = users
                 .into_iter()
                 .map(|view| User {
-                    label: if several && view.default {
-                        format!("{}:{}", view.name, view.port)
-                    } else {
-                        view.name.clone()
-                    },
+                    label: users::user_label(&view.name, several && view.default, view.port),
                     view,
                 })
                 .collect();
@@ -977,6 +980,9 @@ async fn sync_now(state: &ManagedState) -> Result<()> {
     if let Err(error) = users::repair_routes(false).await {
         ui::warn(format!("{error:#}"));
     }
+    if let Err(error) = users::telegram::notify().await {
+        ui::warn(format!("TG 通知没有全部发出：{error:#}；下次同步再发"));
+    }
     println!();
     let (protocols, overview) = load(state)?;
     ui::title("用户流量统计:");
@@ -1082,6 +1088,23 @@ fn note_next_reset(date: Date) {
     ui::note(&format!("下次重置: {}", users::format_date(date)));
 }
 
+/// 问新的检测间隔并保存；TG 通知配置里也用它。
+fn ask_interval(overview: &Overview) -> Result<()> {
+    let current = overview.settings.sync_interval_minutes;
+    let minutes = input::value(&format!("  检测间隔 (1-60) [{current}]: "), |value| {
+        parse_setting(value, current, users::validate_interval)
+    })?;
+    users::change_settings(SettingsChange {
+        interval_minutes: Some(minutes),
+        ..Default::default()
+    })?;
+    ui::ok(format!("检测间隔已设置为 {minutes} 分钟"));
+    if !overview.settings.auto_sync {
+        ui::note("下次启用自动同步时生效");
+    }
+    Ok(())
+}
+
 fn change_setting(choice: usize, overview: &Overview) -> Result<()> {
     let settings = &overview.settings;
     let today = users::beijing_now().date();
@@ -1107,28 +1130,17 @@ fn change_setting(choice: usize, overview: &Overview) -> Result<()> {
                 ..Default::default()
             })?;
             ui::ok("已移除流量统计定时任务");
-            ui::warn("停用期间不处理到期和每月重置，重启会丢掉还没同步的流量");
+            ui::warn("停用期间不处理到期和每月重置，不发 TG 通知，重启会丢掉还没同步的流量");
         }
         3 => {
             println!();
             ui::note("设置流量检测间隔 (分钟)");
             ui::note("建议: 1-5分钟 (实时性高), 10-30分钟 (节省资源)");
-            let current = settings.sync_interval_minutes;
-            let minutes = input::value(&format!("  检测间隔 (1-60) [{current}]: "), |value| {
-                parse_setting(value, current, users::validate_interval)
-            })?;
-            users::change_settings(SettingsChange {
-                interval_minutes: Some(minutes),
-                ..Default::default()
-            })?;
-            ui::ok(format!("检测间隔已设置为 {minutes} 分钟"));
-            if !settings.auto_sync {
-                ui::note("下次启用自动同步时生效");
-            }
+            ask_interval(overview)?;
         }
         4 => {
             println!();
-            ui::note("用户流量达到配额的 X% 时，在用户列表和同步结果里标黄");
+            ui::note("当用户流量达到配额的 X% 时发送告警 (TG 通知)，并在用户列表里标黄");
             let current = settings.alert_percent;
             let percent = input::value(&format!("  告警阈值 (1-99) [{current}]: "), |value| {
                 parse_setting(value, current, users::validate_alert_percent)
@@ -1247,13 +1259,15 @@ mod tests {
                 "7) 实时流量统计",
                 "8) 同步流量数据",
                 "9) 流量统计设置",
+                "t) TG 通知配置",
                 "0) 返回",
             ]
         );
         assert_eq!(parse_action("E"), Some(Action::Expire));
         assert_eq!(parse_action("i"), Some(Action::IpLimit));
+        assert_eq!(parse_action("T"), Some(Action::Telegram));
         assert_eq!(parse_action("0"), Some(Action::Back));
-        for invalid in ["", "10", "t", "ee", "-1"] {
+        for invalid in ["", "10", "x", "ee", "-1"] {
             assert_eq!(parse_action(invalid), None, "{invalid}");
         }
     }

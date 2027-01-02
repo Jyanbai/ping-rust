@@ -47,13 +47,13 @@ pub(super) fn protocol_name(profile: &ManagedProfile) -> &'static str {
 
 /// 列表上的一行：一个协议和它的全部节点（state 里的下标，按原来的顺序）。
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Group {
-    pub(super) name: &'static str,
-    pub(super) members: Vec<usize>,
+pub(crate) struct Group {
+    pub(crate) name: &'static str,
+    pub(crate) members: Vec<usize>,
 }
 
 /// 按协议分组，组的顺序是该协议第一次出现的顺序。
-pub(super) fn groups(profiles: &[ManagedProfile]) -> Vec<Group> {
+pub(crate) fn groups(profiles: &[ManagedProfile]) -> Vec<Group> {
     let mut groups: Vec<Group> = Vec::new();
     for (index, profile) in profiles.iter().enumerate() {
         let name = protocol_name(profile);

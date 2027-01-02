@@ -4,6 +4,7 @@
 //!   统计流量、处理到期和按月重置，nftables 表被其他防火墙工具清掉时重新写回。
 //! - `ping-rust-users-restore.service`：开机时在 shoes 之前写回 nftables 规则，
 //!   排在 nftables.service 等防火墙服务之后，免得被它们的 `flush ruleset` 清掉。
+//! - `ping-rust-telegram.timer` / `ping-rust-telegram.service`：启用用户查询机器人时每分钟收一次消息。
 
 use std::{
     fs,
@@ -18,6 +19,8 @@ use crate::utils;
 pub(crate) const SYNC_SERVICE: &str = "ping-rust-users.service";
 pub(crate) const SYNC_TIMER: &str = "ping-rust-users.timer";
 pub(crate) const RESTORE_SERVICE: &str = "ping-rust-users-restore.service";
+pub(crate) const BOT_SERVICE: &str = "ping-rust-telegram.service";
+pub(crate) const BOT_TIMER: &str = "ping-rust-telegram.timer";
 const SYSTEMD_DIR: &str = "/etc/systemd/system";
 
 fn unit_path(name: &str) -> PathBuf {
@@ -87,6 +90,35 @@ WantedBy=multi-user.target
     ))
 }
 
+pub(crate) fn bot_service_contents(binary: &Path) -> Result<String> {
+    let binary = validate_binary(binary)?;
+    Ok(format!(
+        r#"[Unit]
+Description=Answer Telegram bot queries from users managed by ping-rust
+Documentation=https://github.com/Jyanbai/ping-rust
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart={binary} users bot-poll
+TimeoutStartSec=5min
+"#
+    ))
+}
+
+const BOT_TIMER_CONTENTS: &str = r#"[Unit]
+Description=Check Telegram bot messages for ping-rust every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+"#;
+
 fn systemctl(args: &[&str]) -> Result<()> {
     let status = Command::new("systemctl")
         .args(args)
@@ -151,14 +183,40 @@ pub(crate) fn ensure_installed_for(
     }
 }
 
-/// 卸载或降级时删除；用户数据文件不动。
-pub(crate) fn remove() -> Result<bool> {
-    let units = [SYNC_TIMER, SYNC_SERVICE, RESTORE_SERVICE];
+pub(crate) fn bot_installed() -> bool {
+    unit_path(BOT_TIMER).is_file()
+}
+
+/// 启用用户查询机器人时安装。
+pub(crate) fn ensure_bot_installed() -> Result<()> {
+    let binary = std::env::current_exe().context("无法确定 ping-rust 的路径")?;
+    ensure_bot_installed_for(&binary)
+}
+
+pub(crate) fn ensure_bot_installed_for(binary: &Path) -> Result<()> {
+    utils::require_linux_root()?;
+    if !utils::command_exists("systemctl") {
+        bail!("用户查询机器人需要 systemd 定时收消息，但本机没有 systemctl");
+    }
+    let binary = binary
+        .canonicalize()
+        .unwrap_or_else(|_| binary.to_path_buf());
+    let mut changed = write_if_changed(&unit_path(BOT_SERVICE), &bot_service_contents(&binary)?)?;
+    changed |= write_if_changed(&unit_path(BOT_TIMER), BOT_TIMER_CONTENTS)?;
+    if changed {
+        systemctl(&["daemon-reload"])?;
+    }
+    systemctl(&["--quiet", "enable", BOT_TIMER])?;
+    systemctl(&["restart", BOT_TIMER])
+}
+
+/// 停用并删除这些单元，返回是否删了东西；`enabled` 是其中启用过的。
+fn remove_units(units: &[&str], enabled: &[&str]) -> Result<bool> {
     if units.iter().all(|unit| !unit_path(unit).exists()) {
         return Ok(false);
     }
     utils::require_linux_root()?;
-    for unit in [SYNC_TIMER, RESTORE_SERVICE] {
+    for unit in enabled {
         if unit_path(unit).exists() {
             systemctl(&["--quiet", "disable", "--now", unit])?;
         }
@@ -173,9 +231,31 @@ pub(crate) fn remove() -> Result<bool> {
     Ok(true)
 }
 
-pub(crate) fn timer_active() -> bool {
+pub(crate) fn remove_bot() -> Result<bool> {
+    remove_units(&[BOT_TIMER, BOT_SERVICE], &[BOT_TIMER])
+}
+
+/// 卸载或降级时删除；用户数据和 TG 设置不动。
+pub(crate) fn remove() -> Result<bool> {
+    let bot = remove_bot()?;
+    let sync = remove_units(
+        &[SYNC_TIMER, SYNC_SERVICE, RESTORE_SERVICE],
+        &[SYNC_TIMER, RESTORE_SERVICE],
+    )?;
+    Ok(bot || sync)
+}
+
+fn is_active(unit: &str) -> bool {
     Command::new("systemctl")
-        .args(["is-active", "--quiet", SYNC_TIMER])
+        .args(["is-active", "--quiet", unit])
         .status()
         .is_ok_and(|status| status.success())
+}
+
+pub(crate) fn timer_active() -> bool {
+    is_active(SYNC_TIMER)
+}
+
+pub(crate) fn bot_active() -> bool {
+    is_active(BOT_TIMER)
 }

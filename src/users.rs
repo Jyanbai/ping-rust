@@ -10,6 +10,7 @@
 
 mod nft;
 mod store;
+pub(crate) mod telegram;
 mod timer;
 
 #[cfg(test)]
@@ -61,6 +62,15 @@ pub(crate) fn node_names() -> BTreeMap<Uuid, String> {
         .filter(|(_, user)| !user.is_default())
         .map(|(id, user)| (id, user.name))
         .collect()
+}
+
+/// 用户在菜单和通知里的名字；同一协议有几个原有节点时它们都叫 default，后面加端口区分。
+pub(crate) fn user_label(name: &str, with_port: bool, port: u16) -> String {
+    if with_port {
+        format!("{name}:{port}")
+    } else {
+        name.to_owned()
+    }
 }
 
 pub(crate) fn nftables_installed() -> bool {
@@ -988,6 +998,13 @@ pub(crate) fn resync_after_restore() {
             "警告：配置已恢复，但重建用户流量规则失败：{error:#}；可运行 sudo prs users sync 重试"
         );
     }
+    // 定时器跟着恢复出来的 TG 设置走：启用了机器人就补上，没启用就删掉。
+    if let Err(error) = std::env::current_exe()
+        .context("无法确定 ping-rust 的路径")
+        .and_then(|binary| telegram::restore_bot_timer(&binary))
+    {
+        eprintln!("警告：配置已恢复，但更新用户查询机器人的定时器失败：{error:#}；可在 TG 通知配置里重新启用");
+    }
 }
 
 fn rebuild_after_restore() -> Result<()> {
@@ -997,8 +1014,8 @@ fn rebuild_after_restore() -> Result<()> {
     // 备份里的指纹描述的是备份时的规则，和内核里现在的规则无关：两张表都按恢复的数据重建。
     session.file.traffic_fingerprint = None;
     session.file.control_fingerprint = None;
-    // 恢复到新机器时还没有定时器和开机恢复单元：用过用户管理就安装。
-    let install_units = session.file.users.values().any(UserRecord::in_use);
+    // 恢复到新机器时还没有定时器和开机恢复单元：用过用户管理或 TG 通知就安装。
+    let install_units = session.file.users.values().any(UserRecord::in_use) || telegram::in_use();
     session.commit(install_units)?;
     Ok(())
 }
@@ -1016,18 +1033,30 @@ pub(crate) fn refresh_after_node_change_with_lock_held() {
     }
 }
 
-/// 卸载（保留配置）后重新安装 ping-rust：用过用户管理就重建定时器和规则，指向新安装的二进制。
+/// 卸载（保留配置）后重新安装 ping-rust：用过用户管理就重建定时器和规则，指向新安装的二进制；
+/// 启用了用户查询机器人也补回它的定时器。
 /// 不读输入；没有 root、不是 Linux 或没有 systemd 时什么都不做。会取配置锁。
 /// 成功时只在 `announce` 为真时提示一行。
 pub(crate) fn restore_after_install(binary: &Path, announce: bool) {
-    if utils::require_linux_root().is_err()
-        || !utils::command_exists("systemctl")
-        || timer::installed()
-    {
+    if utils::require_linux_root().is_err() || !utils::command_exists("systemctl") {
+        return;
+    }
+    restore_sync(binary, announce);
+    match telegram::restore_bot_timer(binary) {
+        Ok(true) if announce => println!("检测到用户查询机器人，已重建收消息的定时器"),
+        Ok(_) => {}
+        Err(error) => eprintln!("警告：重建用户查询机器人的定时器失败：{error:#}"),
+    }
+}
+
+fn restore_sync(binary: &Path, announce: bool) {
+    if timer::installed() {
         return;
     }
     let settings = match store::load(&users_path()) {
-        Ok(Some(file)) if file.users.values().any(UserRecord::in_use) => file.settings,
+        Ok(Some(file)) if file.users.values().any(UserRecord::in_use) || telegram::in_use() => {
+            file.settings
+        }
         Ok(_) => return,
         Err(error) => {
             eprintln!("警告：读取用户数据失败，没有重建用户流量同步定时器：{error:#}");
@@ -1396,6 +1425,9 @@ pub enum Command {
     /// 开机时在 shoes 启动前写回规则（由 systemd 调用）
     #[command(hide = true)]
     Restore,
+    /// 收一次用户查询机器人的消息（由 systemd 定时器调用）
+    #[command(hide = true)]
+    BotPoll,
     /// 用系统包管理器安装 nftables
     InstallNftables,
 }
@@ -1671,6 +1703,16 @@ pub async fn run(command: Command) -> Result<()> {
                 if let Err(error) = repair_routes(automatic).await {
                     eprintln!("警告：{error:#}；运行 sudo prs users list 查看，修好后运行 sudo prs users sync 或重新设置路由");
                 }
+                if let Err(error) = telegram::notify().await {
+                    eprintln!("警告：TG 通知没有全部发出：{error:#}；下次同步再发");
+                }
+            }
+            Ok(())
+        }
+        Command::BotPoll => {
+            let answered = telegram::poll().await.context("处理机器人消息失败")?;
+            if answered > 0 {
+                println!("回复了 {answered} 条机器人消息");
             }
             Ok(())
         }

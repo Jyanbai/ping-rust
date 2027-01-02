@@ -60,7 +60,7 @@ pub(crate) struct Settings {
     /// 同步间隔，1–60 分钟。
     #[serde(default = "default_interval")]
     pub sync_interval_minutes: u8,
-    /// 流量告警阈值，1–99%（TG 通知在后续版本使用）。
+    /// 流量告警阈值，1–99%：到了就在列表里标黄，启用 TG 通知后发送告警。
     #[serde(default = "default_alert")]
     pub alert_percent: u8,
     #[serde(default)]

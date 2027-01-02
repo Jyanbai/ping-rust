@@ -11,7 +11,7 @@ fn date(year: i32, month: Month, day: u8) -> Date {
     Date::from_calendar_date(year, month, day).unwrap()
 }
 
-fn profile_at(port: u16) -> ManagedProfile {
+pub(super) fn profile_at(port: u16) -> ManagedProfile {
     ManagedProfile {
         id: Uuid::new_v4(),
         name: format!("reality-{port}"),
@@ -32,7 +32,7 @@ fn profile_at(port: u16) -> ManagedProfile {
     }
 }
 
-fn user(name: &str) -> UserRecord {
+pub(super) fn user(name: &str) -> UserRecord {
     UserRecord {
         name: name.to_owned(),
         parent: Some(Uuid::new_v4()),
@@ -791,6 +791,9 @@ fn units_restore_rules_before_shoes_and_after_firewall_services() {
     assert!(sync.contains("ExecStart=/usr/local/bin/ping-rust users sync --timer\n"));
     let timer_unit = timer::sync_timer_contents(7);
     assert!(timer_unit.contains("OnUnitActiveSec=7min"));
+    let bot = timer::bot_service_contents(binary).unwrap();
+    assert!(bot.contains("ExecStart=/usr/local/bin/ping-rust users bot-poll\n"));
+    assert!(timer::bot_service_contents(std::path::Path::new("relative")).is_err());
     assert!(timer::sync_service_contents(std::path::Path::new("relative")).is_err());
     assert!(timer::sync_service_contents(std::path::Path::new("/opt/ping rust")).is_err());
 }
@@ -869,4 +872,6 @@ fn only_the_timer_passes_the_hidden_sync_flag() {
     assert!(matches!(manual.command, Command::Sync { timer: false }));
     let timer = Cli::try_parse_from(["prs", "sync", "--timer"]).unwrap();
     assert!(matches!(timer.command, Command::Sync { timer: true }));
+    let bot = Cli::try_parse_from(["prs", "bot-poll"]).unwrap();
+    assert!(matches!(bot.command, Command::BotPoll));
 }
