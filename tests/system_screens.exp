@@ -222,11 +222,21 @@ proc act {bbr} {
     choose 9
     if {$bbr eq "bbr"} {
         wait_for {确认开启 BBR 优化\? \[Y/n\]: } "BBR confirmation"
-        result "" "9) BBR 网络优化：开启" {
+        set screen [result "" "9) BBR 网络优化：开启" {
             "▸ 加载 BBR 模块..." "▸ 应用配置..." "✓ 配置已生效" "优化结果" "拥塞控制: bbr" "队列调度: fq" "✓ BBR 优化已成功启用!"
-        } $main
+        } $main]
+        if {[string first "盖掉 BBR" $screen] >= 0} { fail "没有冲突的设置却提醒会被盖掉：$screen" }
         open_page 9 {  请选择: } "9) BBR 网络优化：已启用" { "✓ BBR 已启用" "1) 重新优化 (更新参数)" "2) 卸载 BBR 优化" }
-        result 1 "9) → 1) 重新优化" { "✓ BBR 优化已成功启用!" } $main
+        # 排在后面的文件改了同一个设置：这次照样生效，但要提醒重启后会被盖掉。
+        set conflict /etc/sysctl.d/99-zz-menu-e2e.conf
+        set file [open $conflict w]
+        puts $file "net.ipv4.tcp_congestion_control = cubic"
+        close $file
+        result 1 "9) → 1) 重新优化（另一个文件会盖掉 BBR）" {
+            "✓ BBR 优化已成功启用!"
+            "! /etc/sysctl.d/99-zz-menu-e2e.conf 里的 net.ipv4.tcp_congestion_control=cubic 会在重启后盖掉 BBR 设置，请删掉那一行"
+        } $main
+        file delete $conflict
         choose 9
         wait_for {2\) 卸载 BBR 优化.*?  请选择: } "BBR page before removing"
         result 2 "9) → 2) 卸载 BBR 优化" { "▸ 卸载 BBR 优化配置..." "✓ BBR 优化配置已移除，系统恢复默认设置" } $main

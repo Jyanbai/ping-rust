@@ -137,10 +137,12 @@ async fn update_core(version: Option<&str>, installed: bool) -> Result<()> {
         _ => InstallMethod::Cargo,
     };
     // 下载 Release 时会拦住降级和来源不明的安装；原因写进说明，确认就是明确允许。
-    let needs_override = matches!(method, InstallMethod::Release)
-        && installed
-        && !installer::downgrade_allowed(version, Some(pin), false);
-    for line in core_notice(method, version, installed, needs_override) {
+    let release = matches!(method, InstallMethod::Release);
+    let needs_override =
+        release && installed && !installer::downgrade_allowed(version, Some(pin), false);
+    let loses_hot_reload =
+        release && installed && service::hot_reload_supported(&installer::load_provenance());
+    for line in core_notice(method, version, installed, needs_override, loses_hot_reload) {
         ui::text(line);
     }
     println!();
@@ -170,6 +172,7 @@ fn core_notice(
     version: Option<&str>,
     installed: bool,
     needs_override: bool,
+    loses_hot_reload: bool,
 ) -> [String; 4] {
     let pin = installer::SHOES_RELEASE_TAG;
     let (action, scope) = if installed {
@@ -178,7 +181,7 @@ fn core_notice(
         ("安装", "shoes 二进制，不会启动服务")
     };
     let source = matches!(method, InstallMethod::Cargo);
-    let risk = if source {
+    let mut risk = if source {
         "需要 Rust、C 编译器和 Git，编译较慢，内存低于 1 GiB 不建议；失败会自动恢复旧版本"
             .to_owned()
     } else if needs_override && version.is_some() {
@@ -193,6 +196,11 @@ fn core_notice(
     } else {
         "安装失败不会改动现有配置".to_owned()
     };
+    if loses_hot_reload {
+        risk.push_str(
+            "；现在的源码编译版改节点不断线，换成稳定版后每次改节点都会重启服务、断开现有连接",
+        );
+    }
     [
         "⚠️ 危险操作检测！".to_owned(),
         format!(
@@ -315,14 +323,14 @@ fn check_startable(state: &Result<ManagedState>) -> Result<()> {
     Ok(())
 }
 
-/// 卸载时保留了配置、之后只重装 shoes 的机器上没有 unit 和定时器：一并装上再启动。
+/// 卸载时保留了配置、之后重装的机器上没有定时器，可能也没有 unit：先补定时器和用户规则，再启动。
 fn start_services(installed: fn() -> Result<()>) -> Result<()> {
+    cli::restore_timers(false);
     if Path::new(utils::SERVICE_FILE).exists() {
-        return installed();
+        installed()
+    } else {
+        service::activate_and_verify()
     }
-    service::activate_and_verify()?;
-    cli::restore_acme_timer_for_current_binary();
-    Ok(())
 }
 
 /// 还没装过服务时没有可以停止或设置自启的东西。
@@ -418,8 +426,13 @@ pub(super) fn bbr_menu() -> Result<()> {
     ui::heading("当前状态");
     draw_bbr_status(&status, Color::Yellow);
     ui::line();
-    if status.enabled() {
-        ui::ok("BBR 已启用");
+    let enabled = status.enabled();
+    if enabled || Path::new(operations::BBR_CONFIG).exists() {
+        if enabled {
+            ui::ok("BBR 已启用");
+        } else {
+            ui::warn("BBR 的配置文件还在，但没有完全生效");
+        }
         println!();
         match choose(BBR_ITEMS, &[])? {
             0 => return Ok(()),
@@ -444,6 +457,9 @@ pub(super) fn bbr_menu() -> Result<()> {
         ui::ok("BBR 优化已成功启用!");
     } else {
         ui::warn("BBR 可能未完全生效，请检查系统日志");
+    }
+    for setting in operations::bbr_overrides() {
+        ui::warn(format!("{setting} 会在重启后盖掉 BBR 设置，请删掉那一行"));
     }
     Ok(())
 }
@@ -751,7 +767,7 @@ mod tests {
     #[test]
     fn core_notice_says_what_changes_and_why_it_needs_consent() {
         let pin = installer::SHOES_RELEASE_TAG;
-        let update = core_notice(InstallMethod::Release, Some("0.3.8"), true, false);
+        let update = core_notice(InstallMethod::Release, Some("0.3.8"), true, false, false);
         assert_eq!(update[0], "⚠️ 危险操作检测！");
         assert_eq!(
             update[1],
@@ -766,26 +782,32 @@ mod tests {
             "风险评估：更新失败会自动恢复旧版本，建议先备份配置"
         );
 
-        let install = core_notice(InstallMethod::Release, None, false, false);
+        let install = core_notice(InstallMethod::Release, None, false, false, false);
         assert_eq!(
             install[1],
             format!("操作类型：安装 shoes 内核（稳定版 {pin}）")
         );
         assert_eq!(install[2], "影响范围：shoes 二进制，不会启动服务");
 
-        let downgrade = core_notice(InstallMethod::Release, Some("99.0.0"), true, true);
+        let downgrade = core_notice(InstallMethod::Release, Some("99.0.0"), true, true, false);
         assert!(
             downgrade[3].contains(&format!("{pin} 低于当前的 v99.0.0，继续就是降级")),
             "{downgrade:?}"
         );
-        let unknown = core_notice(InstallMethod::Release, None, true, true);
+        let unknown = core_notice(InstallMethod::Release, None, true, true, false);
         assert!(
             unknown[3].contains("无法确认当前 shoes 的安装来源"),
             "{unknown:?}"
         );
-        let source = core_notice(InstallMethod::Cargo, Some("0.3.8"), true, false);
+        let source = core_notice(InstallMethod::Cargo, Some("0.3.8"), true, false, false);
         assert!(source[1].contains("源码编译"), "{source:?}");
         assert!(source[3].contains("Rust"), "{source:?}");
+        // 现在装的是支持热重载的源码编译版：换成稳定版前写明以后改节点会断线。
+        let replaced = core_notice(InstallMethod::Release, Some("0.3.8"), true, false, true);
+        assert!(
+            replaced[3].starts_with(&update[3]) && replaced[3].contains("每次改节点都会重启服务"),
+            "{replaced:?}"
+        );
     }
 
     #[test]

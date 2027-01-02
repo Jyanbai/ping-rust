@@ -455,6 +455,108 @@ fn check_system_screens(directory: &Path, original: &BTreeMap<std::path::PathBuf
     );
 }
 
+fn systemctl(arguments: &[&str]) -> bool {
+    Command::new("systemctl")
+        .args(arguments)
+        .status()
+        .expect("运行 systemctl")
+        .success()
+}
+
+/// 关掉开机自启后，添加、删除节点会重启服务，但不能又把自启打开。要求服务已安装并停止，结束时还原。
+fn check_autostart_stays_off(directory: &Path) {
+    let before = snapshot(directory);
+    // 输出里有测试节点的凭据，失败时只报告哪一步。
+    let prs = |arguments: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_ping-rust"))
+            .args(arguments)
+            .stdin(Stdio::null())
+            .output()
+            .expect("运行 ping-rust");
+        assert!(output.status.success(), "ping-rust {} 失败", arguments[0]);
+        assert!(
+            systemctl(&["is-active", "--quiet", "shoes.service"]),
+            "ping-rust {} 之后 shoes 没有运行",
+            arguments[0]
+        );
+        assert!(
+            !systemctl(&["is-enabled", "--quiet", "shoes.service"]),
+            "ping-rust {} 又打开了开机自启",
+            arguments[0]
+        );
+    };
+    assert!(systemctl(&["start", "shoes.service"]));
+    assert!(systemctl(&["--quiet", "disable", "shoes.service"]));
+    let name = "autostart-e2e";
+    prs(&[
+        "add",
+        "socks5",
+        "--name",
+        name,
+        "--port",
+        "24439",
+        "--server-address",
+        "203.0.113.10",
+        "--yes",
+        "--plain",
+    ]);
+    let state: Value = serde_json::from_slice(
+        &fs::read(directory.join("ping-rust-state.json")).expect("读取 state"),
+    )
+    .unwrap();
+    let id = state["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|profile| profile["name"] == name)
+        .expect("刚添加的节点")["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    prs(&["delete", &id, "--yes"]);
+    assert!(systemctl(&["stop", "shoes.service"]));
+    assert!(systemctl(&["--quiet", "enable", "shoes.service"]));
+    for (path, bytes) in &before {
+        fs::write(path, bytes).expect("还原测试配置");
+    }
+    assert!(snapshot(directory) == before, "测试节点的文件没有删干净");
+}
+
+/// `sysctl` 只应用了一半就报错（容器里没有队列调度这一项时就是这样）：内核设置和文件都要恢复原样。
+fn check_bbr_failure_is_rolled_back() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tools = tempfile::tempdir().expect("创建临时目录");
+    let fake = tools.path().join("sysctl");
+    fs::write(
+        &fake,
+        "#!/bin/sh\necho bbr > /proc/sys/net/ipv4/tcp_congestion_control\necho 'cannot stat default_qdisc' >&2\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ping-rust"))
+        .arg("enable-bbr")
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                tools.path().display(),
+                std::env::var("PATH").unwrap()
+            ),
+        )
+        .stdin(Stdio::null())
+        .output()
+        .expect("运行 enable-bbr");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "sysctl 失败时不能报告成功");
+    assert!(
+        stderr.contains("BBR 没有生效，已恢复原来的设置")
+            && stderr.contains("cannot stat default_qdisc"),
+        "{stderr}"
+    );
+    assert!(!Path::new("/etc/sysctl.d/99-ping-rust-bbr.conf").exists());
+}
+
 /// 真的操作一遍：更新 shoes、启停服务、开关自启、备份恢复、跟踪日志、开关 BBR、卸载。
 /// 会删掉 shoes 和 unit，所以放在整个回归的最后；节点配置保留并逐字节不变。
 fn check_system_actions(directory: &Path) {
@@ -471,6 +573,15 @@ fn check_system_actions(directory: &Path) {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|status| status.success());
+    check_autostart_stays_off(directory);
+    if bbr {
+        check_bbr_failure_is_rolled_back();
+        assert_eq!(
+            network(),
+            original_network,
+            "开启 BBR 失败后没有恢复内核设置"
+        );
+    }
     // 备份写在当前目录，里面是测试节点的凭据，随临时目录一起删除。
     let work = tempfile::tempdir().expect("创建备份目录");
     run_system_screens(

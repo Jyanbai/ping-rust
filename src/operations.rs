@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     ffi::OsStr,
     fs::{self, File},
     io,
@@ -46,6 +47,16 @@ const QDISC_KEY: &str = "net.core.default_qdisc";
 const CONGESTION_KEY: &str = "net.ipv4.tcp_congestion_control";
 /// 配置文件里记录开启前设置的注释前缀，sysctl 不读以 # 开头的行。
 const BBR_PREVIOUS: &str = "# previous ";
+/// 开机时应用的 sysctl 配置目录；同名文件只用排在前面的目录里的那份。
+const SYSCTL_DIRS: &[&str] = &[
+    "/etc/sysctl.d",
+    "/run/sysctl.d",
+    "/usr/local/lib/sysctl.d",
+    "/usr/lib/sysctl.d",
+    "/lib/sysctl.d",
+];
+/// 多数发行版把它链接成 `99-sysctl.conf`，在所有文件之后应用。
+const SYSCTL_CONF: &str = "/etc/sysctl.conf";
 
 /// 内核当前的拥塞控制算法和默认队列调度；读不到时为空。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -137,6 +148,69 @@ fn apply_sysctl_file(file: &Path) -> Result<()> {
     Ok(())
 }
 
+/// 直接写回内核设置；读不到的项跳过，写失败不影响后面的步骤。
+fn write_bbr_status(status: &BbrStatus) {
+    for (key, value) in [
+        (QDISC_KEY, &status.qdisc),
+        (CONGESTION_KEY, &status.congestion),
+    ] {
+        if !value.is_empty() {
+            let _ = fs::write(sysctl_path(key), value);
+        }
+    }
+}
+
+/// 重启后会盖掉 BBR 的其他 sysctl 设置，写成“文件 里的 键=值”。只应用自己的文件看不出这种冲突。
+pub(crate) fn bbr_overrides() -> Vec<String> {
+    let mut files = BTreeMap::new();
+    for directory in SYSCTL_DIRS {
+        let Ok(entries) = fs::read_dir(directory) else {
+            continue;
+        };
+        for path in entries.flatten().map(|entry| entry.path()) {
+            if let (Some(name), Some("conf")) =
+                (path.file_name(), path.extension().and_then(OsStr::to_str))
+            {
+                files.entry(name.to_owned()).or_insert(path);
+            }
+        }
+    }
+    let files = files
+        .into_values()
+        .chain([PathBuf::from(SYSCTL_CONF)])
+        .filter_map(|path| {
+            fs::read_to_string(&path)
+                .ok()
+                .map(|contents| (path, contents))
+        })
+        .collect::<Vec<_>>();
+    bbr_overrides_in(&files)
+}
+
+/// `files` 按应用顺序排列，后面的盖掉前面的。
+fn bbr_overrides_in(files: &[(PathBuf, String)]) -> Vec<String> {
+    [(QDISC_KEY, "fq"), (CONGESTION_KEY, "bbr")]
+        .into_iter()
+        .filter_map(|(key, wanted)| {
+            let (path, value) = files.iter().rev().find_map(|(path, contents)| {
+                let value = contents
+                    .lines()
+                    .rev()
+                    .find_map(|line| sysctl_value(line, key))?;
+                Some((path, value))
+            })?;
+            (value != wanted).then(|| format!("{} 里的 {key}={value}", path.display()))
+        })
+        .collect()
+}
+
+/// 一行 `键 = 值`：键里的 `/` 等同于 `.`，开头的 `-` 表示出错时忽略，`#` 和 `;` 开头是注释。
+fn sysctl_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let (name, value) = line.trim().split_once('=')?;
+    let name = name.trim_start_matches('-').trim().replace('/', ".");
+    (name == key).then(|| value.trim())
+}
+
 /// 加载 BBR 模块，并确认内核提供 BBR；不提供时不写任何设置。
 pub(crate) fn load_bbr() -> Result<()> {
     utils::require_linux_root()?;
@@ -154,22 +228,42 @@ pub(crate) fn load_bbr() -> Result<()> {
     Ok(())
 }
 
-/// 写入并应用 BBR 设置，确认已经生效。
+/// 写入并应用 BBR 设置，确认已经生效；没有生效就恢复原来的文件和设置。
 pub(crate) fn apply_bbr() -> Result<()> {
     utils::require_linux_root()?;
     let file = Path::new(BBR_CONFIG);
-    let previous = match fs::read_to_string(file) {
+    let original = match fs::read_to_string(file) {
+        Ok(config) => Some(config),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error).with_context(|| format!("读取 {} 失败", file.display())),
+    };
+    let before = bbr_status();
+    let previous = match &original {
         // 已经开启过：沿用第一次记下的设置，不能把 bbr 自己记成“开启前”。
-        Ok(config) => recorded_bbr_previous(&config),
-        Err(_) => Some(bbr_status()).filter(BbrStatus::is_valid),
+        Some(config) => recorded_bbr_previous(config),
+        None => Some(before.clone()).filter(BbrStatus::is_valid),
     };
     utils::atomic_write(file, bbr_config(previous.as_ref()).as_bytes(), 0o644)?;
-    apply_sysctl_file(file)?;
-    let active = bbr_status();
-    if active.congestion != "bbr" {
-        bail!("BBR 已写入 sysctl，但当前算法仍为 {}", active.congestion);
-    }
-    Ok(())
+    let applied = apply_sysctl_file(file).and_then(|()| match bbr_status().congestion {
+        active if active == "bbr" => Ok(()),
+        active => bail!("当前算法仍为 {active}"),
+    });
+    let Err(error) = applied else {
+        return Ok(());
+    };
+    // 例如容器里没有队列调度这一项：不留下只生效了一半、重启后又变样的设置。
+    let restored = match original {
+        Some(config) => utils::atomic_write(file, config.as_bytes(), 0o644),
+        None => fs::remove_file(file).map_err(anyhow::Error::from),
+    };
+    write_bbr_status(&before);
+    Err(match restored {
+        Ok(()) => error.context("BBR 没有生效，已恢复原来的设置"),
+        Err(restore) => error.context(format!(
+            "BBR 没有生效，恢复 {} 也失败（{restore:#}）",
+            file.display()
+        )),
+    })
 }
 
 pub fn enable_bbr() -> Result<()> {
@@ -194,12 +288,7 @@ pub(crate) fn disable_bbr() -> Result<bool> {
     fs::remove_file(file).with_context(|| format!("删除 {} 失败", file.display()))?;
     // sysctl --system 只应用还在的文件，不会还原已删除的设置：先写回开启前的值，再让其他配置
     // 文件照常覆盖。这两步失败时文件也已经删除，重启后恢复；调用方会显示当前实际的设置。
-    for (key, value) in [
-        (QDISC_KEY, &previous.qdisc),
-        (CONGESTION_KEY, &previous.congestion),
-    ] {
-        let _ = fs::write(sysctl_path(key), value);
-    }
+    write_bbr_status(&previous);
     let _ = Command::new("sysctl").arg("--system").output();
     Ok(true)
 }
@@ -532,6 +621,46 @@ mod tests {
         ] {
             assert_eq!(recorded_bbr_previous(broken), None, "{broken}");
         }
+    }
+
+    #[test]
+    fn bbr_overrides_name_the_last_file_that_changes_a_setting() {
+        let files = |list: &[(&str, &str)]| {
+            list.iter()
+                .map(|(path, contents)| (PathBuf::from(path), (*contents).to_owned()))
+                .collect::<Vec<_>>()
+        };
+        let own = (
+            BBR_CONFIG,
+            "net.core.default_qdisc=fq\nnet.ipv4.tcp_congestion_control=bbr\n",
+        );
+        // 排在前面的设置会被 ping-rust 的文件盖掉；注释和别的键不算。
+        let quiet = files(&[
+            ("/etc/sysctl.d/10-old.conf", "net.ipv4.tcp_congestion_control = cubic\n"),
+            own,
+            (
+                SYSCTL_CONF,
+                "# net.ipv4.tcp_congestion_control=cubic\n;net.core.default_qdisc=cake\nnet.ipv4.ip_forward=1\n",
+            ),
+        ]);
+        assert!(bbr_overrides_in(&quiet).is_empty());
+        // 同一个文件里后面的行为准；写法可以带空格、斜杠和减号。
+        let conflict = files(&[
+            own,
+            (
+                "/etc/sysctl.d/99-sysctl.conf",
+                "net.ipv4.tcp_congestion_control=bbr\n-net/ipv4/tcp_congestion_control = cubic\n",
+            ),
+            (SYSCTL_CONF, "net.core.default_qdisc = cake\n"),
+        ]);
+        assert_eq!(
+            bbr_overrides_in(&conflict),
+            [
+                "/etc/sysctl.conf 里的 net.core.default_qdisc=cake",
+                "/etc/sysctl.d/99-sysctl.conf 里的 net.ipv4.tcp_congestion_control=cubic",
+            ]
+        );
+        assert!(bbr_overrides_in(&[]).is_empty());
     }
 
     #[test]

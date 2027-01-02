@@ -23,6 +23,7 @@ import time
 import urllib.parse
 
 PRS = "/usr/local/bin/ping-rust"
+SHOES = "/usr/local/bin/shoes"
 NS = "prs-users"
 HOST4 = "10.210.0.1"
 CLIENTS4 = ["10.210.0.2", "10.210.0.3", "10.210.0.4"]
@@ -89,6 +90,10 @@ def user_by_id(node):
             if user["id"] == node:
                 return user
     raise SystemExit(f"找不到节点 {node}")
+
+
+def monotonic(key, unit):
+    return int(run("systemctl", "show", "-p", key, "--value", unit, quiet=True).stdout.strip())
 
 
 def tables():
@@ -476,6 +481,7 @@ def full():
 
     log("卸载保留配置，重装后恢复定时器和规则")
     shutil.copy2(PRS, "/tmp/ping-rust-reinstall")
+    shutil.copy2(SHOES, "/tmp/shoes-reinstall")
     run(PRS, "uninstall")
     expect(not tables() & {"ping_rust_traffic", "ping_rust_control"}, "卸载时删除 nftables 表")
     expect(not os.path.exists("/etc/systemd/system/ping-rust-users.timer"), "卸载时删除定时器")
@@ -483,6 +489,24 @@ def full():
     run("/tmp/ping-rust-reinstall", "install-self", "--install-dir", "/usr/local/bin", "--quiet", "--no-bootstrap")
     expect(os.path.exists("/etc/systemd/system/ping-rust-users.timer"), "重装后重建定时器")
     expect(tables() >= {"ping_rust_traffic", "ping_rust_control"}, "重装后重建规则")
+
+    log("卸载后直接添加节点，先恢复定时器和规则再启动 shoes")
+    run(PRS, "uninstall")
+    expect(not os.path.exists("/etc/systemd/system/ping-rust-users.timer"), "再次卸载时删除定时器")
+    shutil.copy2("/tmp/shoes-reinstall", SHOES)
+    added = run(
+        "/tmp/ping-rust-reinstall", "add", "socks5",
+        "--port", "1085",
+        "--name", "after-uninstall",
+        "--server-address", HOST4,
+        "--yes", "--plain",
+    )
+    expect("定时器" not in added.stdout, "恢复定时器的提示不混进 --plain 的输出")
+    expect("Created symlink" not in added.stderr, "不打印 systemd 的英文提示")
+    expect(tables() >= {"ping_rust_traffic", "ping_rust_control"}, "添加节点时重建规则")
+    timer = monotonic("ActiveEnterTimestampMonotonic", "ping-rust-users.timer")
+    shoes = monotonic("ExecMainStartTimestampMonotonic", "shoes.service")
+    expect(0 < timer <= shoes, f"定时器（{timer}）在 shoes（{shoes}）启动之前恢复")
     log("全部通过")
 
 

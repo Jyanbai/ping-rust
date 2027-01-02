@@ -444,7 +444,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::Bootstrap => {
             if !bootstrap_default_reality().await? {
                 println!("检测到已有 shoes 配置，跳过默认 VLESS-REALITY 部署。");
-                restore_acme_timer_for_current_binary();
+                restore_timers(true);
             }
             Ok(())
         }
@@ -456,9 +456,9 @@ pub async fn run(cli: Cli) -> Result<()> {
             let report = install_self::install(&install_dir, quiet)?;
             println!("安装成功：ping-rust {}", env!("CARGO_PKG_VERSION"));
             // 卸载时保留了配置、之后重新安装：还有节点使用自动证书就重建续期定时器。
-            crate::acme::restore_timer_after_install(&report.destination);
+            crate::acme::restore_timer_after_install(&report.destination, true);
             // 用过用户管理就重建流量同步定时器和 nftables 规则。
-            crate::users::restore_after_install(&report.destination);
+            crate::users::restore_after_install(&report.destination, true);
             if !no_bootstrap {
                 if !quiet {
                     println!("正在零输入部署默认 VLESS-REALITY（随机端口）...");
@@ -475,7 +475,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::Install { method } => {
             let report = installer::install(method, false).await?;
             service::install_unit(false)?;
-            restore_acme_timer_for_current_binary();
+            restore_timers(true);
             println!("{} {}", "shoes 安装成功：".green(), report.version);
             println!("来源：{}", report.source);
             println!("路径：{}", report.destination.display());
@@ -751,6 +751,9 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::EnableBbr => {
             operations::enable_bbr()?;
             println!("{}", "BBR 已启用并验证生效。".green());
+            for setting in operations::bbr_overrides() {
+                eprintln!("警告：{setting} 会在重启后盖掉 BBR 设置，请删掉那一行");
+            }
             Ok(())
         }
         Command::Update {
@@ -1073,12 +1076,14 @@ fn write_plain_add_uri(
     Ok(())
 }
 
-/// 卸载时保留了配置、之后重装：重建续期定时器和用户流量同步定时器。已经装着时什么都不做。
-pub(crate) fn restore_acme_timer_for_current_binary() {
+/// 卸载时保留了配置、之后重装：重建续期定时器、用户流量同步定时器和流量规则。已经装着时什么都不做。
+/// 启动 shoes 之前调用，已停用的用户才不会在规则恢复前连上。会取配置锁，调用方不能已持有。
+/// `announce` 为假时成功不提示：`prs add` 的标准输出可能只有分享链接，菜单有自己的画法。
+pub(crate) fn restore_timers(announce: bool) {
     match std::env::current_exe() {
         Ok(binary) => {
-            crate::acme::restore_timer_after_install(&binary);
-            crate::users::restore_after_install(&binary);
+            crate::acme::restore_timer_after_install(&binary, announce);
+            crate::users::restore_after_install(&binary, announce);
         }
         Err(error) => eprintln!("警告：无法确定 ping-rust 的路径，没有检查证书续期定时器：{error}"),
     }

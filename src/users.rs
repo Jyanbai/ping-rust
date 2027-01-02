@@ -939,8 +939,9 @@ pub(crate) fn refresh_after_node_change_with_lock_held() {
 }
 
 /// 卸载（保留配置）后重新安装 ping-rust：用过用户管理就重建定时器和规则，指向新安装的二进制。
-/// 不读输入；没有 root、不是 Linux 或没有 systemd 时什么都不做。
-pub(crate) fn restore_after_install(binary: &Path) {
+/// 不读输入；没有 root、不是 Linux 或没有 systemd 时什么都不做。会取配置锁。
+/// 成功时只在 `announce` 为真时提示一行。
+pub(crate) fn restore_after_install(binary: &Path, announce: bool) {
     if utils::require_linux_root().is_err()
         || !utils::command_exists("systemctl")
         || timer::installed()
@@ -958,7 +959,8 @@ pub(crate) fn restore_after_install(binary: &Path) {
     match timer::ensure_installed_for(binary, settings.sync_interval_minutes, settings.auto_sync)
         .and_then(|()| sync().map(drop))
     {
-        Ok(()) => println!("检测到用户管理数据，已重建用户流量同步定时器和规则"),
+        Ok(()) if announce => println!("检测到用户管理数据，已重建用户流量同步定时器和规则"),
+        Ok(()) => {}
         Err(error) => eprintln!(
             "警告：重建用户流量同步定时器或规则失败：{error:#}；可运行 sudo prs users sync 检查"
         ),

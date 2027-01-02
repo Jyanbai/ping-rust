@@ -117,7 +117,7 @@ impl HotReloadReadiness {
     }
 }
 
-fn hot_reload_supported(shoes: &installer::ShoesProvenance) -> bool {
+pub(crate) fn hot_reload_supported(shoes: &installer::ShoesProvenance) -> bool {
     shoes.source == "verified-pin"
         && shoes.revision.as_deref().is_some_and(|revision| {
             revision == installer::verified_pin()
@@ -207,6 +207,8 @@ pub fn install_unit(enable_now: bool) -> Result<()> {
     let unit_exists = enable_now && Path::new(utils::SERVICE_FILE).exists();
     let was_active = unit_exists && systemctl_is_active()?;
     let was_failed = unit_exists && systemctl_is_failed()?;
+    // 正在运行却没有开机自启，是用户自己关掉的：改配置时不重新启用。
+    let autostart = !was_active || systemctl_is_enabled()?;
     utils::atomic_write(
         Path::new(utils::SERVICE_FILE),
         unit_contents().as_bytes(),
@@ -215,7 +217,9 @@ pub fn install_unit(enable_now: bool) -> Result<()> {
     systemctl(&["daemon-reload"])?;
     if enable_now {
         for command in activation_commands(was_active, was_failed) {
-            systemctl(command)?;
+            if autostart || command != ENABLE_NOW_COMMAND {
+                systemctl(command)?;
+            }
         }
     }
     Ok(())
