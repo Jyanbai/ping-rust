@@ -793,16 +793,16 @@ impl ManagedProfile {
         }
     }
 
-    /// 添加用户时可以自己起密码的节点。UUID、SS2022 密钥、没有认证的 SOCKS5
-    /// 和有多个用户的 AnyTLS 只能自动生成。
+    /// 添加用户时可以自己起密码的节点。UUID、SS2022 密钥和有多个用户的 AnyTLS 只能自动生成。
+    /// 没有认证的 SOCKS5 也算：复制出来的用户节点总有用户名和密码。
     pub(crate) fn takes_custom_password(&self) -> bool {
         match &self.credentials {
             Credentials::Hysteria2 { .. }
             | Credentials::Trojan { .. }
+            | Credentials::Socks5 { .. }
             | Credentials::Snell { .. }
             | Credentials::NaiveProxy { .. } => true,
             Credentials::Shadowsocks { cipher, .. } => !cipher.is_2022(),
-            Credentials::Socks5 { password, .. } => password.is_some(),
             Credentials::AnyTls { users, .. } => users.len() == 1,
             _ => false,
         }
