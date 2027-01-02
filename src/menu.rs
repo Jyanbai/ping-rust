@@ -225,7 +225,7 @@ fn read_numbered_selection(count: usize) -> Result<Option<usize>> {
         if let Some(selected) = parse_numbered_choice(&value, count) {
             return Ok(selected);
         }
-        println!("{}", input::INVALID_CHOICE);
+        ui::err(input::INVALID_CHOICE);
     }
 }
 
@@ -246,7 +246,7 @@ pub(crate) fn select_keyed(prompt: &str, items: &[(usize, &str)]) -> Result<usiz
         if let Some(key) = parse_keyed_choice(&value, items) {
             return Ok(key);
         }
-        println!("{}", input::INVALID_CHOICE);
+        ui::err(input::INVALID_CHOICE);
     }
 }
 
@@ -521,7 +521,7 @@ async fn recommend_sni(mode: crate::sni::Mode) -> Result<Option<String>> {
                     Err(error) => ui::err(error),
                 },
                 Some(None) => return Ok(None),
-                None => println!("{}", input::INVALID_CHOICE),
+                None => ui::err(input::INVALID_CHOICE),
             }
         }
     })
@@ -1316,7 +1316,7 @@ fn prompt_h2mux_options(current: &H2MuxOptions) -> Result<Option<H2MuxOptions>> 
         }
         options.padding = input::confirm("启用 H2MUX padding？", current.padding)?;
         if let Err(error) = options.validate() {
-            println!("  ✗ {error:#}");
+            ui::err(format_args!("{error:#}"));
             continue;
         }
         return Ok(Some(options));
@@ -1673,7 +1673,7 @@ fn select_new_snell_cipher() -> Result<Option<SnellCipher>> {
                 return Ok(Some(cipher));
             }
             Some(None) => return Ok(None),
-            None => println!("{}", input::INVALID_CHOICE),
+            None => ui::err(input::INVALID_CHOICE),
         }
     }
 }
@@ -1750,7 +1750,7 @@ fn read_sudoku_padding(
             input::read_number(reader, writer, "最大 padding（0–100）", current.padding_max)?;
         match selected.validate() {
             Ok(()) => return Ok(Some(selected)),
-            Err(error) => writeln!(writer, "  ✗ {error}")?,
+            Err(error) => input::write_error(writer, error)?,
         }
     }
 }
@@ -1966,7 +1966,7 @@ fn prompt_optional_password(
         }
         match validate(&value) {
             Ok(()) => return Ok(Some(value)),
-            Err(error) => eprintln!("  ✗ {error:#}"),
+            Err(error) => ui::err(format_args!("{error:#}")),
         }
     }
 }
@@ -2051,7 +2051,7 @@ async fn advanced_add_protocol(protocol: Protocol) -> Result<()> {
             if let Some(Err(error)) =
                 (mode == 0).then(|| fast_add::ensure_port_available((false, true), port, None))
             {
-                eprintln!("  ✗ {error:#}");
+                ui::err(format_args!("{error:#}"));
                 port = prompt_listen_port(listen_host, (true, true))?;
             }
             let ciphers = if options.shadowsocks_mode == config::ShadowsocksMode::ShadowTlsV3 {

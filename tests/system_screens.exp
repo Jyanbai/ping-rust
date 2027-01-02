@@ -47,7 +47,7 @@ proc browse {home} {
     choose 8
     wait_for {备份文件路径: } "restore path"
     choose /nonexistent/shoes-backup.tar.gz
-    wait_for {✗ 无法读取文件.*?备份文件路径: } "restore path retry"
+    wait_for {✗\S* 无法读取文件.*?备份文件路径: } "restore path retry"
     choose 0
     wait_for $services "services after restore cancel"
     choose 0

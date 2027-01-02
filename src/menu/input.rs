@@ -6,6 +6,7 @@ use std::{
 };
 
 use anyhow::{bail, Context, Result};
+use colored::Colorize;
 use console::Term;
 
 #[derive(Debug)]
@@ -36,7 +37,12 @@ thread_local! {
 /// 照原版 `_pause`：结果页统一写“按回车继续...”。
 pub(crate) const PAUSE_TEXT: &str = "  按回车继续...";
 /// 照原版 `_err "无效选择"`。
-pub(crate) const INVALID_CHOICE: &str = "  ✗ 无效选择";
+pub(crate) const INVALID_CHOICE: &str = "无效选择";
+
+/// 照原版 `_err`：红色的 `✗` 加原因。写到 stdout 时用 `ui::err`。
+pub(crate) fn write_error(writer: &mut impl Write, reason: impl Display) -> io::Result<()> {
+    writeln!(writer, "  {} {reason}", "✗".red())
+}
 
 pub(crate) fn reset_navigation() {
     RETURNED.with(|value| value.set(false));
@@ -163,7 +169,7 @@ pub(crate) fn read_text<T>(
                 return Ok(value);
             }
             Err(error) if is_back(&error) => return Err(error),
-            Err(error) => writeln!(writer, "  ✗ {error:#}")?,
+            Err(error) => write_error(writer, format_args!("{error:#}"))?,
         }
     }
 }
@@ -195,7 +201,7 @@ pub(crate) fn read_confirm(
                 return Ok(default);
             }
             "0" => return Err(back()),
-            _ => writeln!(writer, "  ✗ 请输入 y 或 n")?,
+            _ => write_error(writer, "请输入 y 或 n")?,
         }
     }
 }
@@ -220,7 +226,7 @@ where
         }
         match value.trim().parse() {
             Ok(value) => return Ok(value),
-            Err(error) => writeln!(writer, "  ✗ 请输入有效数字：{error}")?,
+            Err(error) => write_error(writer, format_args!("请输入有效数字：{error}"))?,
         }
     }
 }
@@ -243,7 +249,7 @@ pub(crate) fn read_menu_choice(
                 return Ok(value);
             }
         }
-        writeln!(writer, "{INVALID_CHOICE}")?;
+        write_error(writer, INVALID_CHOICE)?;
     }
 }
 
@@ -265,7 +271,7 @@ pub(crate) fn read_choice<T>(
             return Ok(choice);
         }
         if !value.is_empty() {
-            writeln!(writer, "{INVALID_CHOICE}")?;
+            write_error(writer, INVALID_CHOICE)?;
         }
     }
 }
@@ -287,7 +293,7 @@ pub(crate) fn read_value<T>(
                 return Ok(value);
             }
             Err(error) if is_back(&error) => return Err(error),
-            Err(error) => writeln!(writer, "  ✗ {error:#}")?,
+            Err(error) => write_error(writer, format_args!("{error:#}"))?,
         }
     }
 }
