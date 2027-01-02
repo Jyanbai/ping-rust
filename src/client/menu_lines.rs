@@ -7,6 +7,9 @@
 //! - shoes 的 VMess 只收 AEAD，Surge 写 `vmess-aead=true`，Loon 写 `alterId=0`。
 //! - UDP 按节点设置写；客户端不支持的协议或组合写“注: …”，不输出配置。
 //! - Clash 段直接取 `prs export clash-meta` 的同一个节点。
+//! - Loon 的 TLS 域名参数写 `tls-name`，依据 Loon 作者仓库的节点文档
+//!   （Loon0x00/LoonManual `docs/cn/node.md`，VLESS、VMess、Trojan、Hysteria2 的示例都是它）；
+//!   文档没有 VLESS + Reality，那一行照原版写 `sni`。
 //!
 //! 格式依据 Surge 官方手册和 Loon 节点文档；没有用真实 Surge / Loon 客户端验证。
 use super::{
@@ -166,7 +169,7 @@ pub(crate) fn menu_client_blocks(profile: &ManagedProfile, server: &str) -> Vec<
             let mut blocks = vec![loon(
                 &certificate,
                 format!(
-                    "{name} = VLESS, {server}, {port}, \"{user_id}\", {transport}, over-tls=true, sni={server_name}, udp=true"
+                    "{name} = VLESS, {server}, {port}, \"{user_id}\", {transport}, over-tls=true, tls-name={server_name}, udp=true"
                 ),
             )];
             if websocket_path.is_some() {
@@ -215,7 +218,7 @@ pub(crate) fn menu_client_blocks(profile: &ManagedProfile, server: &str) -> Vec<
                 loon(
                     &certificate,
                     format!(
-                        "{name} = Hysteria2, {server}, {port}, \"{password}\", sni={server_name}, udp=true"
+                        "{name} = Hysteria2, {server}, {port}, \"{password}\", tls-name={server_name}, udp=true"
                     ),
                 ),
                 clash(profile, server),
@@ -539,7 +542,7 @@ mod tests {
         );
         assert_eq!(
             config(&blocks, "Loon 配置"),
-            [format!("{name} = Hysteria2, 203.0.113.1, 8443, \"hy2-pass\", sni=hy2.example.com, udp=true")]
+            [format!("{name} = Hysteria2, 203.0.113.1, 8443, \"hy2-pass\", tls-name=hy2.example.com, udp=true")]
         );
         let clash = config(&blocks, "Clash Meta 配置").join("\n");
         assert!(clash.contains("type: hysteria2"), "{clash}");
@@ -620,7 +623,7 @@ mod tests {
         assert_eq!(titles(&blocks), ["Loon 配置"]);
         assert_eq!(
             config(&blocks, "Loon 配置"),
-            [format!("{name} = VLESS, 203.0.113.1, 8444, \"{UUID}\", transport=tcp, flow=xtls-rprx-vision, over-tls=true, sni=vless.example.com, udp=true")]
+            [format!("{name} = VLESS, 203.0.113.1, 8444, \"{UUID}\", transport=tcp, flow=xtls-rprx-vision, over-tls=true, tls-name=vless.example.com, udp=true")]
         );
         let websocket = profile(
             8445,
@@ -637,7 +640,7 @@ mod tests {
         assert_eq!(titles(&blocks), ["Loon 配置", "Clash Meta 配置"]);
         assert_eq!(
             config(&blocks, "Loon 配置"),
-            [format!("{name} = VLESS, 203.0.113.1, 8445, \"{UUID}\", transport=ws, path=/vl, host=ws.example.com, over-tls=true, sni=ws.example.com, udp=true")]
+            [format!("{name} = VLESS, 203.0.113.1, 8445, \"{UUID}\", transport=ws, path=/vl, host=ws.example.com, over-tls=true, tls-name=ws.example.com, udp=true")]
         );
     }
 
