@@ -84,6 +84,13 @@ fn loon(certificate: &Certificate, line: String) -> ClientBlock {
 }
 
 fn clash(profile: &ManagedProfile, server: &str) -> ClientBlock {
+    // 和 `prs export clash-meta` 同样拒绝开了 H2MUX 的节点（Mihomo H2MUX 有已知兼容问题）。
+    if profile.h2mux.enabled {
+        return ClientBlock::Note(
+            "注: 当前 Mihomo H2MUX 存在已知兼容问题，不输出 Clash Meta 配置；请用 sing-box 导出"
+                .into(),
+        );
+    }
     match clash_meta(profile, server) {
         Ok(yaml) => {
             let body: Vec<&str> = yaml
@@ -854,6 +861,15 @@ mod tests {
             config(&blocks, "Surge 配置"),
             [format!("{name} = socks5, 127.0.0.1, 1080, udp-relay=true")]
         );
+    }
+
+    #[test]
+    fn h2mux_nodes_keep_the_clash_export_refusal() {
+        let mut profile = profile(8454, hysteria2());
+        profile.h2mux.enabled = true;
+        let blocks = menu_client_blocks(&profile, "203.0.113.1");
+        assert!(!titles(&blocks).contains(&"Clash Meta 配置"), "{blocks:?}");
+        assert!(notes(&blocks).iter().any(|note| note.contains("H2MUX")));
     }
 
     #[test]

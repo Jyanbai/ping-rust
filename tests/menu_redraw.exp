@@ -16,8 +16,8 @@ set advanced [title 高级]
 set multi [title 多跳链路]
 set share {链接: }
 set pause {按回车继续\.\.\.}
-set sources {选择候选来源:}
-set source_items {1\) 默认名单\r?\n2\) 现有节点的 SNI\r?\n3\) 输入域名（空格分隔）\r?\n4\) 在自己电脑上扫描并导入 CSV（推荐）\r?\n5\) 在 VPS 上扫描（需确认风险）\r?\n0\) 返回}
+set sources {选择候选来源}
+set source_items {  1\) 默认名单\r?\n  2\) 现有节点的 SNI\r?\n  3\) 输入域名（空格分隔）\r?\n  4\) 在自己电脑上扫描并导入 CSV（推荐）\r?\n  5\) 在 VPS 上扫描（需确认风险）\r?\n  0\) 返回}
 
 proc fail {stage} {
     puts stderr "子菜单清屏回归：$stage"
@@ -43,6 +43,8 @@ proc prompt {max} {
     if {$max eq "one"} { return [read_until {  请选择 \[1\]: }] }
     if {$max eq "version"} { return [read_until {  选择版本 \[0-2\]: }] }
     if {$max eq "sni"} { return [read_until {  请选择 \[1-3，默认 1\]: }] }
+    # a) 高级安装：协议列表同 1)，没有 a)。
+    if {$max eq "advanced"} { return [read_until {  选择协议 \[0-15\]: }] }
     read_until [format {请选择 \[0-%s\]: } $max]
 }
 
@@ -159,12 +161,12 @@ redrawn $main main
 choose 6
 redrawn {更改协议配置} {[0-9]+}
 choose 1
-read_until {选择更改项目:}
+read_until {选择更改项目}
 prompt {[0-9]+}
 choose 2
 read_until {新配置名称}
 choose 0
-redrawn {选择更改项目:} {[0-9]+}
+redrawn {选择更改项目} {[0-9]+}
 choose 0
 redrawn {更改协议配置} {[0-9]+}
 choose 0
@@ -182,16 +184,16 @@ foreach {name selected_port} [lrange $argv 2 end] {
         fail "端口页缺少 SOCKS5 测试节点"
     }
     choose $node
-    set summary "当前节点：$name（SOCKS5，端口：$selected_port）"
+    set summary "  当前节点: SOCKS5 - 端口: $selected_port ($name)"
     foreach stage {initial return} {
         if {$stage eq "return"} {
             choose 2
             read_until {新配置名称}
             choose 0
         }
-        set page [redrawn {选择更改项目:} {[0-9]+}]
+        set page [redrawn {选择更改项目} {[0-9]+}]
         set screen [string range $page [string last $clear $page] end]
-        if {[string first "$summary\r\n" $screen] < 0 || [regexp -all {当前节点：} $screen] != 1} {
+        if {[string first "$summary\r\n" $screen] < 0 || [regexp -all {当前节点: } $screen] != 1} {
             fail "更改菜单清屏后应只显示所选 SOCKS5 节点"
         }
     }
@@ -231,10 +233,10 @@ prompt one
 choose 2
 read_until {请输入端口}
 choose $port
-read_until {VLESS Encryption 外观:}
+read_until {VLESS Encryption 外观}
 prompt 3
 choose 1
-read_until {VLESS Encryption 认证:}
+read_until {VLESS Encryption 认证}
 prompt 2
 choose 1
 read_until {开启 Vision？}
@@ -243,9 +245,9 @@ read_until {启用 Sudoku 外观？}
 choose 0
 if {[string first $clear [read_until {开启 Vision？}]] < 0} { fail "Vision 前未清屏" }
 choose 0
-redrawn {VLESS Encryption 认证:} 2
+redrawn {VLESS Encryption 认证} 2
 choose 0
-redrawn {VLESS Encryption 外观:} 3
+redrawn {VLESS Encryption 外观} 3
 choose 0
 redrawn {选择代理协议} install
 choose 0
@@ -256,22 +258,26 @@ choose 1
 read_until {选择代理协议}
 prompt install
 choose a
-read_until {选择协议:}
-prompt 16
-choose 3
+redrawn {高级安装 \(自定义参数\)} advanced
+choose 9
 read_until {配置名称}
 choose menu-redraw
 read_until {监听端口}
 choose $port
-read_until {Shadowsocks 模式:}
+read_until {Shadowsocks 模式}
 prompt 2
 choose 2
-read_until {选择加密方式:}
+read_until {选择加密方式}
 prompt 3
 choose 0
-redrawn {Shadowsocks 模式:} 2
+# 高级安装的子页照 1) 的画法接着往下画，不清屏。
+without_clear {Shadowsocks 模式}
+prompt 2
 choose 0
-redrawn {选择协议:} 16
+redrawn {高级安装 \(自定义参数\)} advanced
+choose 1
+read_until {VLESS 模式选择}
+prompt one
 choose 1
 read_until {配置名称}
 choose menu-redraw
@@ -284,8 +290,8 @@ redrawn $sources 5
 choose 3
 read_until {输入 SNI 域名}
 choose "invalid/domain"
-without_clear {错误：SNI/服务器名称无效\r?\n}
-without_clear [format {%s\r?\n\r?\n%s\r?\n\r?\n请选择 \[0-5\]: } $sources $source_items]
+without_clear {✗ SNI/服务器名称无效\r?\n}
+without_clear [format {%s\r?\n[^\r\n]*\r?\n%s\r?\n\r?\n  请选择 \[0-5\]: } $sources $source_items]
 foreach refusal {n {}} {
     choose 5
     without_clear {确认在 VPS 上扫描？}
@@ -298,21 +304,21 @@ choose 3
 read_until {输入 SNI 域名}
 choose menu-redraw.invalid
 without_clear {menu-redraw\.invalid\t用户输入\t[^\r\n]*\t不推荐\t}
-without_clear {错误：没有候选通过检测}
+without_clear {✗ 没有候选通过检测}
 without_clear {按回车继续\.\.\.}
 wait_for_enter
 redrawn $sources 5
 choose 0
 redrawn {SNI 配置} sni
 choose 0
-redrawn {选择协议:} 16
+redrawn {高级安装 \(自定义参数\)} advanced
 choose 0
 redrawn {选择代理协议} install
 choose 0
 redrawn $main main
 
 choose 2
-redrawn {核心版本管理 \(shoes\):} 3
+redrawn {核心版本管理 \(shoes\)\r?\n} 3
 choose 0
 redrawn $main main
 choose 0

@@ -141,10 +141,12 @@ pub enum Protocol {
 }
 
 impl Protocol {
+    #[cfg(test)]
     pub(crate) fn all() -> impl ExactSizeIterator<Item = Self> {
         presets::all().iter().map(|preset| preset.protocol)
     }
 
+    #[cfg(test)]
     pub(crate) fn from_menu_number(number: usize) -> Option<Self> {
         presets::from_menu_number(number)
     }
@@ -158,6 +160,7 @@ impl Protocol {
         presets::descriptor(self).menu_label
     }
 
+    #[cfg(test)]
     pub(crate) fn advanced_label(self) -> &'static str {
         presets::descriptor(self).advanced_label
     }

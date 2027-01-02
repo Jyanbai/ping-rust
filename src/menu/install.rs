@@ -146,9 +146,8 @@ pub(super) fn wizard_header() -> Result<()> {
     Ok(())
 }
 
-/// 服务端安装向导：画向导开头和协议列表并读选择。
-pub(super) fn select() -> Result<Choice> {
-    wizard_header()?;
+/// 协议列表（1) 安装新协议 和 a) 高级安装 共用同一套名称和顺序）。
+fn draw_list() {
     println!();
     ui::line();
     ui::title("选择代理协议");
@@ -163,10 +162,34 @@ pub(super) fn select() -> Result<Choice> {
             }
         }
     }
+}
+
+/// 服务端安装向导：画向导开头和协议列表并读选择。
+pub(super) fn select() -> Result<Choice> {
+    wizard_header()?;
+    draw_list();
     ui::item("a", "高级安装 (自定义参数)");
     ui::item(0, "返回");
     println!();
     input::choice(&prompt(), parse)
+}
+
+/// a) 高级安装：同一张协议列表，没有 a)。返回 None 表示回到上一级。
+pub(super) fn select_advanced() -> Result<Option<Pick>> {
+    ui::header("高级安装 (自定义参数)")?;
+    draw_list();
+    ui::item(0, "返回");
+    println!();
+    let prompt = format!("  选择协议 [0-{}]: ", count());
+    input::choice(&prompt, parse_advanced)
+}
+
+pub(super) fn parse_advanced(value: &str) -> Option<Option<Pick>> {
+    match parse(value)? {
+        Choice::Pick(pick) => Some(Some(pick)),
+        Choice::Back => Some(None),
+        Choice::Advanced => None,
+    }
 }
 
 /// 原版“VLESS 模式选择”。回车用 Reality；返回 None 表示回到协议列表。
@@ -588,6 +611,19 @@ pub(super) fn finished(protocol: Protocol, port: u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn advanced_list_uses_the_same_numbers_without_a() {
+        assert_eq!(parse_advanced("1"), Some(Some(Pick::Vless)));
+        assert_eq!(parse_advanced("9"), Some(Some(Pick::Shadowsocks)));
+        assert_eq!(
+            parse_advanced("15"),
+            Some(Some(Pick::Protocol(Protocol::VlessSudoku)))
+        );
+        assert_eq!(parse_advanced("0"), Some(None));
+        assert_eq!(parse_advanced("a"), None);
+        assert_eq!(parse_advanced("16"), None);
+    }
 
     #[test]
     fn list_keeps_original_order_groups_and_contiguous_numbers() {

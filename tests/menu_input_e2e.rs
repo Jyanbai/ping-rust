@@ -346,6 +346,53 @@ fn check_view_screens(directory: &Path, original: &BTreeMap<std::path::PathBuf, 
     assert!(snapshot(directory) == *original, "查看画面截屏改动了配置");
 }
 
+/// 有公网地址（测试数据 203.0.113.10）时每个协议的配置详情：分享链接、二维码和客户端配置段。
+/// `color` 为真时保留颜色码。改地址只在本函数里，结束时恢复原文件。
+fn check_view_details(
+    directory: &Path,
+    original: &BTreeMap<std::path::PathBuf, Vec<u8>>,
+    color: bool,
+) {
+    let state_path = directory.join("ping-rust-state.json");
+    {
+        let _restore = RestoreFiles([(&state_path, &original[&state_path])]);
+        let mut state: Value = serde_json::from_slice(&original[&state_path]).unwrap();
+        for profile in state["profiles"].as_array_mut().unwrap() {
+            profile["server_address"] = Value::from("203.0.113.10");
+        }
+        fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+        let mut command = Command::new("expect");
+        command
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/view_details_screens.exp"))
+            .arg(env!("CARGO_BIN_EXE_ping-rust"))
+            .arg(if color { "color" } else { "plain" });
+        if color {
+            command.env_remove("NO_COLOR");
+        } else {
+            command.env("NO_COLOR", "1");
+        }
+        let output = command.output().expect("运行 view_details_screens.exp");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        println!("{stdout}");
+        assert!(
+            output.status.success(),
+            "view_details_screens.exp 失败：{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        for expected in ["配置详情", "203.0.113.10", "分享链接"] {
+            assert!(
+                stdout.contains(expected),
+                "详情画面缺少 {expected}\n{stdout}"
+            );
+        }
+    }
+    assert!(
+        snapshot(directory) == *original,
+        "详情画面截屏后配置没有恢复"
+    );
+}
+
 #[test]
 fn menu_input_returns_retries_defaults_to_no_and_handles_eof() {
     if std::env::var("PING_RUST_MENU_E2E").as_deref() != Ok("1") {
@@ -381,6 +428,8 @@ fn menu_input_returns_retries_defaults_to_no_and_handles_eof() {
     check_main_screens(directory, &before);
     check_install_screens(directory, &before);
     check_view_screens(directory, &before);
+    check_view_details(directory, &before, false);
+    check_view_details(directory, &before, true);
     let output = Command::new("expect")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/menu_input.exp"))
         .arg(env!("CARGO_BIN_EXE_ping-rust"))

@@ -376,11 +376,11 @@ jobs:
           spawn $env(PRS_COMMAND)
           expect -re {服务端管理.*?  请选择: }
           send "1\r"
-          # 高级安装在 1) 安装新协议 列表末尾的 a。
+          # 高级安装在 1) 安装新协议 列表末尾的 a；协议列表和 1) 一样，AnyTLS 是 12。
           expect -re {选择协议 \[0-15/a\]}
           send "a\r"
-          expect -re {选择协议}
-          send "7\r"
+          expect -re {选择协议 \[0-15\]}
+          send "12\r"
           expect -re {配置名称}
           send "anytls-reality-view\r"
           expect -re {监听端口}

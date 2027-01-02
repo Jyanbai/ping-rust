@@ -46,17 +46,33 @@ proc view_result {} {
     main_menu
 }
 # 固定完整列表，同时匹配精确名称、连续编号与末尾返回；两条入口共用同一断言。
+# a) 高级安装：协议列表和 1) 安装新协议 同一套名称和顺序，没有 a)。
 proc protocol_menu {} {
-    expect_or_fail {1\) VLESS-REALITY\r?\n2\) Hysteria2\r?\n3\) Shadowsocks\r?\n4\) VLESS-XHTTP-REALITY\r?\n5\) VLESS-ENC\r?\n6\) NaiveProxy\r?\n7\) AnyTLS\r?\n8\) TUIC\r?\n9\) VLESS-TLS-Vision\r?\n10\) Trojan-TLS\r?\n11\) VLESS-WS-TLS\r?\n12\) Trojan-REALITY\r?\n13\) Snell v3\r?\n14\) VMess-WS-TLS\r?\n15\) SOCKS5\r?\n16\) VLESS-Sudoku\r?\n(?:a\) 高级安装 \(自定义参数\)\r?\n)?0\) 返回\r?\n} "complete protocol order and exact names"
-    expect_or_fail {请选择 \[0-16(?:/a)?\]: } "protocol prompt"
+    expect_or_fail {高级安装 \(自定义参数\)} "advanced install title"
+    install_list_items
+    expect_or_fail {其他协议[^\r\n]*\r?\n[^\r\n]*\r?\n  12\) AnyTLS\r?\n  13\) TUIC v5\r?\n  14\) NaïveProxy\r?\n  15\) VLESS \+ Encryption \+ FinalMask [^\r\n]*\r?\n  0\) 返回\r?\n} "advanced other group"
+    expect_or_fail {  选择协议 \[0-15\]: } "advanced protocol prompt"
+}
+# 旧的高级安装编号（协议注册表）换成新列表的编号；VLESS-REALITY 和 VLESS-ENC 在 1 的 VLESS 模式选择里。
+array set advanced_number {1 1 2 8 3 9 4 2 5 1 6 14 7 12 8 13 9 5 10 6 11 3 12 7 13 11 14 4 15 10 16 15}
+proc advanced_choose {old} {
+    global advanced_number
+    send_choice $advanced_number($old)
+    if {$old in {1 5}} {
+        vless_modes
+        send_choice [expr {$old == 5 ? 2 : 1}]
+    }
 }
 # 1) 安装新协议 照原版分组列出协议（VLESS-ENC 在 1 的模式选择里，Shadowsocks 在 9 选版本）；
-# 高级安装在列表末尾 a)，它的协议列表保持原来的 16 项。
-proc fast_protocol_menu {} {
-    expect_or_fail {服务端安装向导} "install wizard"
+# 高级安装在列表末尾 a)，协议列表同一套。
+proc install_list_items {} {
     expect_or_fail {选择代理协议} "install list title"
     expect_or_fail {  1\) VLESS \+ Reality [^\r\n]*\r?\n  2\) VLESS \+ Reality \+ XHTTP [^\r\n]*\r?\n  3\) VLESS \+ WS \+ TLS [^\r\n]*\r?\n  4\) VMess \+ WS \+ TLS\r?\n  5\) VLESS-XTLS-Vision\r?\n  6\) Trojan\r?\n  7\) Trojan \+ Reality\r?\n  8\) Hysteria2 [^\r\n]*\r?\n  9\) Shadowsocks\r?\n  10\) SOCKS5\r?\n} "install list order"
     expect_or_fail {Surge 专属[^\r\n]*\r?\n[^\r\n]*\r?\n  11\) Snell v3\r?\n} "Surge group"
+}
+proc fast_protocol_menu {} {
+    expect_or_fail {服务端安装向导} "install wizard"
+    install_list_items
     expect_or_fail {其他协议[^\r\n]*\r?\n[^\r\n]*\r?\n  12\) AnyTLS\r?\n  13\) TUIC v5\r?\n  14\) NaïveProxy\r?\n  15\) VLESS \+ Encryption \+ FinalMask [^\r\n]*\r?\n  a\) 高级安装 \(自定义参数\)\r?\n  0\) 返回\r?\n} "other group and advanced entry"
     expect_or_fail {  选择协议 \[0-15/a\]: } "install list prompt"
 }
@@ -93,12 +109,12 @@ proc advanced_name_port {slug} {
     send_choice 25464
 }
 proc anytls_modes {} {
-    expect_or_fail {AnyTLS 外层安全模式:\r?\n\r?\n1\) TLS\r?\n2\) REALITY\r?\n0\) 返回} "AnyTLS embedded modes without rank labels"
+    expect_or_fail {AnyTLS 外层安全模式\r?\n[^\r\n]*\r?\n  1\) TLS\r?\n  2\) REALITY\r?\n  0\) 返回} "AnyTLS embedded modes without rank labels"
     expect_or_fail {请选择 \[0-2\]: } "AnyTLS modes prompt"
 }
 proc shadowsocks_modes {advanced} {
     if {$advanced} {
-        expect_or_fail {1\) 普通 SS2022\r?\n2\) SS2022 \+ ShadowTLS v3\r?\n0\) 返回} "advanced Shadowsocks modes"
+        expect_or_fail {  1\) 普通 SS2022\r?\n  2\) SS2022 \+ ShadowTLS v3\r?\n  0\) 返回} "advanced Shadowsocks modes"
     } else {
         expect_or_fail {1\) Shadowsocks 2022\r?\n2\) Shadowsocks 2022 \+ ShadowTLS v3\r?\n0\) 返回} "fast Shadowsocks modes"
     }
@@ -114,14 +130,14 @@ proc choose_profile {} {
             expect_or_fail {请选择要[^\r\n]*的端口 \[0-[0-9]+\]: } "port instances prompt"
             send_choice 1
         }
-        -notransfer -re {选择更改项目:|客户端格式:} {}
+        -notransfer -re {选择更改项目|客户端格式} {}
         eof { puts stderr "menu ended during profile selection"; exit 1 }
         timeout { puts stderr "menu timed out during profile selection"; exit 1 }
     }
 }
 proc change_menu {} {
-    expect_or_fail {选择更改项目:} "change menu"
-    expect_or_fail {1\) 更改端口\r?\n2\) 更改配置名称} "unchanged change actions"
+    expect_or_fail {选择更改项目} "change menu"
+    expect_or_fail {  1\) 更改端口\r?\n  2\) 更改配置名称} "unchanged change actions"
     expect_or_fail {请选择 \[0-[0-9]+\]: } "change action prompt"
 }
 proc port_prompt {} {
@@ -235,7 +251,7 @@ if {$argc == 3 && $port eq "--sni-retry"} {
         exit 1
     }
     enter_protocol_menu 1
-    send_choice 1
+    advanced_choose 1
     expect_or_fail {配置名称 \[reality\]: } "SNI retry name"
     send_choice menu-sni-retry
     expect_or_fail {监听端口 \[443\]: } "SNI retry port"
@@ -247,7 +263,7 @@ if {$argc == 3 && $port eq "--sni-retry"} {
     send_choice 4
     expect_or_fail {CSV 文件路径: } "CSV path"
     send_choice /dev/null/nonexistent.csv
-    expect_or_fail {错误：无法读取文件，请检查路径及权限.*请选择 \[0-5\]: } "candidate sources after CSV failure"
+    expect_or_fail {✗ 无法读取文件，请检查路径及权限.*请选择 \[0-5\]: } "candidate sources after CSV failure"
     send_choice 1
     expect {
         -re {(?:^|\n)([0-9]+)\t[^\t]+\t默认名单\t(?:[^\t\r\n]*\t){5}通过\t} {
@@ -257,7 +273,7 @@ if {$argc == 3 && $port eq "--sni-retry"} {
         eof { exit 1 }
         timeout { puts stderr "默认名单检测超时"; exit 1 }
     }
-    expect_or_fail {输入通过条目的编号选择 SNI} "candidate selection"
+    expect_or_fail {  0\) 返回\r?\n\r?\n  请选择 \[0-[0-9]+\]: } "candidate selection"
     send_choice $candidate
     expect_or_fail {Reality fallback \[[^\r\n]+\]: } "original Reality flow"
     expect_before
@@ -280,7 +296,7 @@ if {$argc == 2} {
         spawn $binary socks5 secure $selector --dry-run
         expect_or_fail {请选择 \[0-2\]: } "SOCKS5 secure mode prompt"
         send_choice 3
-        expect_or_fail {✗ 无效选择\r?\n请选择 \[0-2\]: } "SOCKS5 invalid mode"
+        expect_or_fail {✗ 无效选择\r?\n  请选择 \[0-2\]: } "SOCKS5 invalid mode"
         send -- $cancel
         expect_or_fail {已取消 SOCKS5 加固。} "SOCKS5 secure cancellation"
         successful_exit
@@ -294,7 +310,7 @@ expect_or_fail {系统: [^\r\n]+ \| [^\r\n]+} "system line"
 expect_or_fail {核心: shoes [^\r\n]+} "core line"
 expect_or_fail {状态: [^\r\n]*(运行中|已停止)} "service status"
 expect_or_fail "协议: \[^\r\n\]*已安装 \\($profile_count个\\)" "node count"
-expect_or_fail "• \[^\r\n\]*VLESS-Reality-Vision \[^\r\n\]*- 端口: $port" "node protocol and port"
+expect_or_fail "• \[^\r\n\]*VLESS-REALITY \[^\r\n\]*- 端口: \[^\r\n\]*$port" "node protocol and port"
 expect_or_fail {12\) [^\r\n]*完全卸载} "full main menu"
 # 标题已被上面的检查读走，这里只等提示符。
 expect_or_fail {  请选择: } "main prompt"
@@ -310,9 +326,9 @@ expect_or_fail {✗ 无效选择\r?\n  选择协议 \[0-15/a\]: } "exact invalid
 send_choice 0
 main_menu
 enter_protocol_menu 1
-empty_stays 16
-send_choice 17
-expect_or_fail {✗ 无效选择\r?\n请选择 \[0-16\]: } "exact invalid advanced number"
+empty_stays_at {  选择协议 \[0-15\]: }
+send_choice 16
+expect_or_fail {✗ 无效选择\r?\n  选择协议 \[0-15\]: } "exact invalid advanced number"
 send_choice 0
 back_to_main 1
 # Keep all protocol numbers and advanced defaults covered; Sudoku has no warning/confirmation.
@@ -321,7 +337,7 @@ set number 0
 foreach slug $slugs {
     incr number
     enter_protocol_menu 1
-    send_choice $number
+    advanced_choose $number
     expect_or_fail "配置名称 \\\[$slug\\\]: " "advanced mapping $number"
     send_choice 0
     protocol_menu
@@ -332,19 +348,19 @@ foreach slug $slugs {
 }
 # Nested numbered modes return to their protocol selector, then to their parent.
 enter_protocol_menu 1
-send_choice 7
+advanced_choose 7
 advanced_name_port anytls
 anytls_modes
 empty_stays 2
 send_choice 3
-expect_or_fail {✗ 无效选择\r?\n请选择 \[0-2\]: } "AnyTLS invalid mode"
+expect_or_fail {✗ 无效选择\r?\n  请选择 \[0-2\]: } "AnyTLS invalid mode"
 send_choice 0
 protocol_menu
 send_choice 0
 back_to_main 1
 foreach mode {1 2} {
     enter_protocol_menu 1
-    send_choice 7
+    advanced_choose 7
     advanced_name_port anytls
     anytls_modes
     send_choice $mode
@@ -377,14 +393,14 @@ send_choice 0
 main_menu
 foreach mode {1 2} {
     enter_protocol_menu 1
-    send_choice 3
+    advanced_choose 3
     advanced_name_port shadowsocks
     shadowsocks_modes 1
     empty_stays 2
     send_choice $mode
-    expect_or_fail {1\) 2022-blake3-aes-256-gcm\r?\n2\) 2022-blake3-aes-128-gcm\r?\n3\) 2022-blake3-chacha20-ietf-poly1305} "advanced SS2022 ciphers"
+    expect_or_fail {  1\) 2022-blake3-aes-256-gcm\r?\n  2\) 2022-blake3-aes-128-gcm\r?\n  3\) 2022-blake3-chacha20-ietf-poly1305} "advanced SS2022 ciphers"
     if {$mode == 1} {
-        expect_or_fail {4\) aes-256-gcm\r?\n5\) aes-128-gcm\r?\n6\) chacha20-ietf-poly1305\r?\n0\) 返回} "all advanced SS ciphers"
+        expect_or_fail {  4\) aes-256-gcm\r?\n  5\) aes-128-gcm\r?\n  6\) chacha20-ietf-poly1305\r?\n  0\) 返回} "all advanced SS ciphers"
         set count 6
     } else { set count 3 }
     expect_or_fail [format {请选择 \[0-%s\]: } $count] "cipher prompt"
@@ -431,7 +447,7 @@ send_choice 0
 main_menu
 foreach advanced {0 1} {
     enter_protocol_menu $advanced
-    if {$advanced} { send_choice 5; advanced_name_port vless-enc } else {
+    if {$advanced} { advanced_choose 5; advanced_name_port vless-enc } else {
         send_choice 1
         vless_modes
         send_choice 2
@@ -514,7 +530,7 @@ fast_port
 send_choice 25464
 expect_or_fail {请输入域名/SNI: } "NaiveProxy domain"
 send_choice naive.example.com
-expect_or_fail {TLS 证书模式:\r?\n\r?\n1\) 已有受信任证书\r?\n2\) 自签名测试模式（仅供测试）\r?\n3\) 自动申请 Let's Encrypt 证书[^\r\n]*\r?\n0\) 返回} "NaiveProxy certificate modes"
+expect_or_fail {TLS 证书模式\r?\n[^\r\n]*\r?\n  1\) 已有受信任证书\r?\n  2\) 自签名测试模式（仅供测试）\r?\n  3\) 自动申请 Let's Encrypt 证书[^\r\n]*\r?\n  0\) 返回} "NaiveProxy certificate modes"
 expect_or_fail {请选择 \[0-3\]: } "NaiveProxy certificate prompt"
 empty_stays 3
 send_choice 0
@@ -522,16 +538,16 @@ fast_protocol_menu
 send_choice 0
 main_menu
 enter_protocol_menu 1
-send_choice 2
+advanced_choose 2
 advanced_name_port hysteria2
-expect_or_fail {证书来源:\r?\n\r?\n1\) 自签名证书（客户端需跳过证书校验）\r?\n2\) 使用已有 PEM 证书和私钥\r?\n3\) 自动申请 Let's Encrypt 证书[^\r\n]*\r?\n0\) 返回} "advanced certificate sources"
+expect_or_fail {证书来源\r?\n[^\r\n]*\r?\n  1\) 自签名证书（客户端需跳过证书校验）\r?\n  2\) 使用已有 PEM 证书和私钥\r?\n  3\) 自动申请 Let's Encrypt 证书[^\r\n]*\r?\n  0\) 返回} "advanced certificate sources"
 expect_or_fail {请选择 \[0-3\]: } "advanced certificate source prompt"
 empty_stays 3
 send_choice 3
 certificate_domain_prompt
 send_choice 0
 protocol_menu
-send_choice 2
+advanced_choose 2
 advanced_name_port hysteria2
 expect_or_fail {请选择 \[0-3\]: } "advanced certificate source again"
 send_choice 0
@@ -612,15 +628,15 @@ send_choice 5
 view_list
 send_choice b
 choose_profile
-expect_or_fail {客户端格式:} "export formats"
+expect_or_fail {客户端格式} "export formats"
 expect_or_fail {请选择 \[0-3\]: } "export format prompt"
 send_choice 0
 view_list
 send_choice 0
 main_menu
 send_choice 2
-expect_or_fail {核心版本管理 \(shoes\):} "core version menu"
-expect_or_fail {1\) 安装 ping-rust 已验证版本（推荐）\r?\n2\) 安装 shoes 最新 GitHub Release（高级）\r?\n3\) 检查更新状态\r?\n0\) 返回} "core version items"
+expect_or_fail {核心版本管理 \(shoes\)\r?\n} "core version menu"
+expect_or_fail {  1\) 安装 ping-rust 已验证版本（推荐）\r?\n  2\) 安装 shoes 最新 GitHub Release（高级）\r?\n  3\) 检查更新状态\r?\n  0\) 返回} "core version items"
 expect_or_fail {请选择 \[0-3\]: } "core version prompt"
 send_choice 0
 main_menu

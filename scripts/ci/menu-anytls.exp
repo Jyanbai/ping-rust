@@ -51,15 +51,15 @@ set result_output ""
 match_max -d 65536
 spawn $binary
 wait_for {服务端管理.*?  请选择: } main-menu
-# 1) 安装新协议 照原版分组，AnyTLS 是 12；高级安装在列表末尾的 a，其中 AnyTLS 仍是 7。
+# 1) 安装新协议 照原版分组，AnyTLS 是 12；高级安装在列表末尾的 a，协议列表同 1)，AnyTLS 也是 12。
 send "1\r"
 wait_for {选择协议 \[0-15/a\]} install-menu
 if {$flow == "quick"} {
     send "12\r"
 } else {
     send "a\r"
-    wait_for {请选择 \[0-16\]} protocol-menu
-    send "7\r"
+    wait_for {选择协议 \[0-15\]} protocol-menu
+    send "12\r"
 }
 expect {
     -re {配置名称} { send "menu-anytls-$flow-$mode\r"; exp_continue }

@@ -225,11 +225,16 @@ fn select_numbered<T: AsRef<str>>(prompt: &str, items: &[T]) -> Result<Option<us
     if items.is_empty() {
         anyhow::bail!("菜单没有可选项");
     }
-    println!("\n{prompt}:\n");
+    // 原版的二级页画法：空行、线、标题、线、两格缩进的绿色编号、0) 返回、空行，再问“  请选择 [0-N]: ”。
+    println!();
+    ui::line();
+    ui::title(prompt);
+    ui::line();
     for (index, item) in items.iter().enumerate() {
-        println!("{}) {}", index + 1, item.as_ref());
+        ui::item(index + 1, item.as_ref());
     }
-    println!("0) 返回\n");
+    ui::item(0, "返回");
+    println!();
     read_numbered_selection(items.len())
 }
 
@@ -245,10 +250,13 @@ fn read_numbered_selection(count: usize) -> Result<Option<usize>> {
 
 pub(crate) fn select_keyed(prompt: &str, items: &[(usize, &str)]) -> Result<usize> {
     if !prompt.is_empty() {
-        println!("\n{prompt}:\n");
+        println!();
+        ui::line();
+        ui::title(prompt);
+        ui::line();
     }
     for (key, label) in items {
-        println!("{key}) {label}");
+        ui::item(key, label);
     }
     println!();
     let max = items.iter().map(|(key, _)| *key).max().unwrap_or(0);
@@ -477,9 +485,9 @@ async fn recommend_sni(mode: crate::sni::Mode) -> Result<Option<String>> {
     ];
     let choose_source = |redraw| {
         if redraw {
-            input::clear_screen()?;
+            ui::header("检测与推荐 SNI")?;
         }
-        select_numbered("检测与推荐 SNI：选择候选来源", &sources)
+        select_numbered("选择候选来源", &sources)
     };
     recommend_sni_with(choose_source, |source| async move {
         let candidates = match source {
@@ -511,17 +519,19 @@ async fn recommend_sni(mode: crate::sni::Mode) -> Result<Option<String>> {
         let reports = sni::check(candidates).await;
         sni::print_reports(&reports);
         if !reports.iter().any(|report| report.passed) {
-            eprintln!("错误：没有候选通过检测，请检查网络或选择其他来源");
+            ui::err("没有候选通过检测，请检查网络或选择其他来源");
             input::pause_before_redraw()?;
             return Ok(None);
         }
-        println!("输入通过条目的编号选择 SNI，输入 0 返回上一步。");
+        println!();
+        ui::item(0, "返回");
+        println!();
         loop {
             let choice = read_menu_choice(reports.len())?;
             match parse_numbered_choice(&choice, reports.len()) {
                 Some(Some(index)) => match sni::selected(&reports, index) {
                     Ok(domain) => return Ok(Some(domain)),
-                    Err(error) => println!("{error}"),
+                    Err(error) => ui::err(error),
                 },
                 Some(None) => return Ok(None),
                 None => println!("{}", input::INVALID_CHOICE),
@@ -545,7 +555,7 @@ where
             Ok(None) => redraw = true,
             Err(error) if is_step_exit(&error) => return Err(error),
             Err(error) => {
-                eprintln!("错误：{error:#}");
+                ui::err(format!("{error:#}"));
                 redraw = false;
             }
         }
@@ -713,13 +723,14 @@ fn change_actions(profile: &config::ManagedProfile) -> Vec<(ChangeAction, &'stat
 async fn change_profile_menu(profile: &config::ManagedProfile) -> Result<()> {
     let actions = change_actions(profile);
     let action_labels = actions.iter().map(|(_, label)| *label).collect::<Vec<_>>();
-    input::clear_screen()?;
-    println!(
-        "当前节点：{}（{}，端口：{}）",
-        profile.name,
-        profile.protocol_name(),
-        profile.port
-    );
+    ui::header("更改协议配置")?;
+    ui::line();
+    ui::text(format!(
+        "当前节点: {} - 端口: {} ({})",
+        view::protocol_name(profile),
+        profile.port,
+        profile.name
+    ));
     let Some(action_index) = select_numbered("选择更改项目", &action_labels)? else {
         return Ok(());
     };
@@ -807,7 +818,7 @@ async fn change_profile_menu(profile: &config::ManagedProfile) -> Result<()> {
             )?;
             let requested = match parse_port_change(&value).expect("端口输入已验证") {
                 PortChoice::Back => {
-                    println!("端口未更改。");
+                    ui::info("端口未更改");
                     return Ok(());
                 }
                 PortChoice::Random => None,
@@ -886,7 +897,7 @@ async fn change_profile_menu(profile: &config::ManagedProfile) -> Result<()> {
                 "/var/backups/ping-rust-sni-{}.tar.gz",
                 uuid::Uuid::new_v4()
             ))))?;
-            println!("配置备份：{}", backup.display());
+            ui::info(format!("配置备份：{}", backup.display()));
             if shadowtls {
                 ProfileChange::ShadowTlsServerName(domain)
             } else {
@@ -1107,8 +1118,8 @@ async fn change_profile_menu(profile: &config::ManagedProfile) -> Result<()> {
     };
 
     let result = deployment::update_and_activate(profile.id, change).await?;
-    input::clear_screen()?;
-    println!("{}", "配置更改成功。".green());
+    ui::banner()?;
+    ui::ok("配置更改成功");
     print_menu_profile_details(&result.profile);
     Ok(())
 }
@@ -1322,7 +1333,7 @@ fn prompt_h2mux_options(current: &H2MuxOptions) -> Result<Option<H2MuxOptions>> 
 fn export_menu() -> Result<()> {
     let state = config::load_state()?;
     if state.profiles.is_empty() {
-        println!("没有可导出的配置。");
+        ui::warn("没有可导出的配置");
         return Ok(());
     }
     let Some(selected) =
@@ -1330,7 +1341,15 @@ fn export_menu() -> Result<()> {
     else {
         return Ok(());
     };
+    let profile = &state.profiles[selected];
     let formats = ["Clash Meta", "sing-box", "Nekobox 分享链接"];
+    ui::header("导出客户端配置")?;
+    ui::line();
+    ui::text(format!(
+        "节点: {} - 端口: {}",
+        view::protocol_name(profile),
+        profile.port
+    ));
     let Some(format_index) = select_numbered("客户端格式", &formats)? else {
         return Ok(());
     };
@@ -1339,13 +1358,18 @@ fn export_menu() -> Result<()> {
         1 => ClientFormat::SingBox,
         _ => ClientFormat::Nekobox,
     };
-    let server = input::checked_text("VPS 公网域名或 IP", None, false, |value| {
+    // 已保存连接地址时作为默认值，回车直接用。
+    let saved = view::address_field(profile).map(|(_, address)| address);
+    let server = input::checked_text("VPS 公网域名或 IP", saved.as_deref(), false, |value| {
         client::normalize_server_address(value).map(|_| ())
     })?;
-    println!(
-        "{}",
-        export_menu_output(&state.profiles[selected], format, &server)?
-    );
+    let output = export_menu_output(profile, format, &server)?;
+    println!();
+    ui::line();
+    ui::title(&format!("{} 配置", formats[format_index]));
+    ui::line();
+    println!("{}", output.trim_matches('\n'));
+    ui::line();
     Ok(())
 }
 
@@ -1914,15 +1938,18 @@ async fn resolve_menu_server_address() -> Result<String> {
 
 async fn advanced_add_config_menu() -> Result<()> {
     loop {
-        input::clear_screen()?;
-        let choices = Protocol::all()
-            .map(Protocol::advanced_label)
-            .collect::<Vec<_>>();
-        let Some(selected) = select_numbered("选择协议", &choices)? else {
+        // 协议列表和 1) 安装新协议 同一套名称和顺序；1 再选 VLESS 模式，9 在后面选 Shadowsocks 模式。
+        let Some(pick) = install::select_advanced()? else {
             return Ok(());
         };
-        let protocol =
-            Protocol::from_menu_number(selected + 1).context("协议菜单与中央注册表不一致")?;
+        let protocol = match pick {
+            install::Pick::Vless => match install::select_vless_mode()? {
+                Some(protocol) => protocol,
+                None => continue,
+            },
+            install::Pick::Shadowsocks => Protocol::Shadowsocks,
+            install::Pick::Protocol(protocol) => protocol,
+        };
         match advanced_add_protocol(protocol).await {
             Err(error) if input::is_back(&error) => continue,
             Ok(()) if input::returned_to_parent() => continue,
@@ -2012,7 +2039,6 @@ async fn advanced_add_protocol(protocol: Protocol) -> Result<()> {
     let mut shadowtls_server_name = None;
     if matches!(protocol, Protocol::Shadowsocks) {
         loop {
-            input::clear_screen()?;
             let Some(mode) = select_numbered(
                 "Shadowsocks 模式",
                 &["普通 SS2022", "SS2022 + ShadowTLS v3"],

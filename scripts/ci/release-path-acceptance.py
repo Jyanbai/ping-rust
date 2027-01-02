@@ -116,13 +116,18 @@ def menu_add_sudoku(flow, protocol, port):
     try:
         child.expect(MAIN_MENU)
         # 1) 安装新协议 照原版分组：Sudoku 是 15，VLESS-ENC 在 1 的 VLESS 模式选择里选 2；
-        # 高级安装在列表末尾的 a，其中编号不变。
+        # 高级安装在列表末尾的 a，协议列表同 1)：Sudoku 是 15，VLESS-ENC 选 1 后在模式页选 2。
         child.sendline("1")
         child.expect(r"选择协议 \[0-15/a\]")
         if flow == "advanced":
             child.sendline("a")
-            child.expect(r"请选择 \[0-16\]")
-            child.sendline("16" if protocol == "vless-sudoku" else "5")
+            child.expect(r"选择协议 \[0-15\]")
+            if protocol == "vless-sudoku":
+                child.sendline("15")
+            else:
+                child.sendline("1")
+                child.expect(r"请选择 \[1\]")
+                child.sendline("2")
         elif protocol == "vless-sudoku":
             child.sendline("15")
         else:

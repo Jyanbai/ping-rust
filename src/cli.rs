@@ -1117,11 +1117,17 @@ async fn bootstrap_default_reality_with_menu(menu: bool) -> Result<bool> {
     ) {
         return Ok(false);
     }
-    println!();
-    println!(
-        "{}",
-        "首次安装：自动部署 VLESS-REALITY".bright_cyan().bold()
-    );
+    if menu && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        // 菜单里照原版画法：清屏、横幅、标题和线。
+        crate::menu::ui::header("首次安装：自动部署 VLESS-REALITY")?;
+        crate::menu::ui::line();
+    } else {
+        println!();
+        println!(
+            "{}",
+            "首次安装：自动部署 VLESS-REALITY".bright_cyan().bold()
+        );
+    }
     if menu {
         use std::io::IsTerminal;
         let confirmed = crate::menu::bootstrap_confirmed(std::io::stdin().is_terminal(), || {
@@ -1131,11 +1137,13 @@ async fn bootstrap_default_reality_with_menu(menu: bool) -> Result<bool> {
             )
         })?;
         if !confirmed {
-            println!("已跳过默认部署，可在菜单 1 中添加配置");
+            crate::menu::ui::info("已跳过默认部署，可在菜单 1 中添加配置");
             return Ok(false);
         }
+        crate::menu::ui::info("正在自动安装 shoes、选择随机端口并生成安全凭据……");
+    } else {
+        println!("正在自动安装 shoes、选择随机端口并生成安全凭据……");
     }
-    println!("正在自动安装 shoes、选择随机端口并生成安全凭据……");
     if !menu {
         ensure_shoes_for_add(true).await?;
     }

@@ -367,9 +367,10 @@ def finish_menu(child, stage):
 
 # 主菜单照 vless-all-in-one：标题“服务端管理”，提示符“  请选择: ”不带范围。
 MAIN_MENU = r"服务端管理[\s\S]*?  请选择: "
-# 1) 安装新协议 照原版分组（Trojan 是 6，NaïveProxy 是 14）；高级安装在列表末尾的 a，编号不变。
+# 1) 安装新协议 照原版分组（Trojan 是 6，Hysteria2 是 8，NaïveProxy 是 14）；高级安装在列表末尾的 a，
+# 协议列表和编号同 1)。
 INSTALL_MENU = r"选择协议 \[0-15/a\]"
-ADVANCED_MENU = r"请选择 \[0-16\]"
+ADVANCED_MENU = r"选择协议 \[0-15\]"
 CONFIRM_INSTALL = r"确认安装\? \[Y/n\]"
 DNS_CONFIRM = "仍要继续申请证书吗"
 TOS_CONFIRM = "是否同意这份用户协议"
@@ -390,7 +391,7 @@ def menu_choose_automatic(child, number, port, domain, advanced=False):
         child.sendline(f"menu-acme-{domain.split('.')[0]}")
         step(child, "监听端口", "advanced port")
         child.sendline(str(port))
-        step(child, "证书来源:", "advanced certificate sources")
+        step(child, "证书来源", "advanced certificate sources")
         step(child, r"请选择 \[0-3\]", "advanced certificate prompt")
         child.sendline("3")
         step(child, "已解析到本机的证书域名", "advanced certificate domain")
@@ -507,7 +508,7 @@ def verify_menu():
 
     section("menu: advanced add Hysteria2 with an automatic certificate")
     child = menu()
-    menu_choose_automatic(child, "2", PORTS["f"], DOMAIN_F, advanced=True)
+    menu_choose_automatic(child, "8", PORTS["f"], DOMAIN_F, advanced=True)
     menu_until_added(child)
     check_menu_node(PORTS["f"], DOMAIN_F)
 

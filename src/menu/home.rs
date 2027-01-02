@@ -111,23 +111,30 @@ pub(super) fn status_lines(state: &Result<config::ManagedState>, service: Servic
         Service::Running => format!("{} {}", "●".green(), "运行中".green()),
         Service::Stopped => format!("{} {}", "●".red(), "已停止".red()),
     };
+    // 照原版：一个协议一行，同一协议多个端口用“, ”连起来，“已安装 (N个)”数的是协议。
+    // 协议名和 5) 查看协议配置 的列表同一套（view::protocol_name）。
+    let groups = super::view::groups(&state.profiles);
     let mut lines = vec![
         format!("  状态: {status}"),
-        format!(
-            "  协议: {}",
-            format!("已安装 ({}个)", state.profiles.len()).cyan()
-        ),
+        format!("  协议: {}", format!("已安装 ({}个)", groups.len()).cyan()),
     ];
-    for profile in &state.profiles {
-        // 与查看配置、分享信息使用同一个协议名，不另起一套显示名。
+    for group in &groups {
+        let ports = group
+            .members
+            .iter()
+            .map(|index| state.profiles[*index].port.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
         lines.push(format!(
             "    {} {} {}",
             "•".green(),
-            profile.protocol_name(),
-            format!("- 端口: {}", profile.port).dimmed()
+            group.name,
+            format!("- 端口: {ports}").dimmed()
         ));
-        if let Some(warning) = profile.socks5_risk_warning() {
-            lines.push(format!("      {} {warning}", "!".yellow()));
+        for index in &group.members {
+            if let Some(warning) = state.profiles[*index].socks5_risk_warning() {
+                lines.push(format!("      {} {warning}", "!".yellow()));
+            }
         }
     }
     if let Some(routing) = routing_summary(&state.chain_proxy) {
@@ -137,14 +144,22 @@ pub(super) fn status_lines(state: &Result<config::ManagedState>, service: Servic
 }
 
 /// 原版分流一行：规则数，出口是一个节点时写节点名，多个写“N个节点”，屏蔽写“屏蔽”。
+/// “所有流量”（默认路由）不走直连时也算一条规则，和原版把它存成一条规则一致。
 fn routing_summary(state: &ChainProxyState) -> Option<String> {
-    if state.rules.is_empty() {
+    let default = (state.default_route != RouteTarget::Direct).then_some(&state.default_route);
+    let targets = state
+        .rules
+        .iter()
+        .map(|rule| &rule.target)
+        .chain(default)
+        .collect::<Vec<_>>();
+    if targets.is_empty() {
         return None;
     }
     let mut chains = Vec::new();
     let mut block = false;
-    for rule in &state.rules {
-        match &rule.target {
+    for target in &targets {
+        match target {
             RouteTarget::Chain(id) => chains.push(*id),
             RouteTarget::RoundRobin(ids) => chains.extend(ids.iter().copied()),
             RouteTarget::Block => block = true,
@@ -168,7 +183,7 @@ fn routing_summary(state: &ChainProxyState) -> Option<String> {
     if block {
         exits.push("屏蔽".to_owned());
     }
-    let mut text = format!("{}条规则", state.rules.len());
+    let mut text = format!("{}条规则", targets.len());
     if !exits.is_empty() {
         text.push('→');
         text.push_str(&exits.join(","));
@@ -420,7 +435,7 @@ mod tests {
             profiles: vec![profile("hy2-a", 40001), profile("hy2-b", 40002)],
             ..Default::default()
         };
-        let name = state.profiles[0].protocol_name();
+        let name = super::super::view::protocol_name(&state.profiles[0]);
         let running = status_lines(&Ok(state.clone()), Service::Running)
             .iter()
             .map(|line| plain(line))
@@ -429,9 +444,8 @@ mod tests {
             running,
             [
                 "  状态: ● 运行中".to_owned(),
-                "  协议: 已安装 (2个)".to_owned(),
-                format!("    • {name} - 端口: 40001"),
-                format!("    • {name} - 端口: 40002"),
+                "  协议: 已安装 (1个)".to_owned(),
+                format!("    • {name} - 端口: 40001, 40002"),
             ]
         );
         assert_eq!(
@@ -473,6 +487,60 @@ mod tests {
                 assert!(!line.contains(secret), "{line}");
             }
         }
+    }
+
+    fn routing_state(default_route: RouteTarget, rules: Vec<RouteTarget>) -> ChainProxyState {
+        let mut state = ChainProxyState {
+            enabled: true,
+            default_route,
+            ..Default::default()
+        };
+        for (index, target) in rules.into_iter().enumerate() {
+            state.rules.push(RoutingRule {
+                id: uuid::Uuid::new_v4(),
+                name: format!("rule-{index}"),
+                enabled: true,
+                masks: vec!["example.com".into()],
+                target,
+            });
+        }
+        state
+    }
+
+    fn chain(state: &mut ChainProxyState, name: &str) -> uuid::Uuid {
+        let id = uuid::Uuid::new_v4();
+        state.chains.push(ChainDefinition {
+            id,
+            name: name.into(),
+            hops: Vec::new(),
+        });
+        id
+    }
+
+    #[test]
+    fn routing_summary_counts_the_all_traffic_route() {
+        // 只有“所有流量”走节点：算一条规则。
+        let mut state = routing_state(RouteTarget::Direct, Vec::new());
+        assert_eq!(routing_summary(&state), None);
+        let hk = chain(&mut state, "hk-1");
+        state.default_route = RouteTarget::Chain(hk);
+        assert_eq!(routing_summary(&state).as_deref(), Some("1条规则→hk-1"));
+        // 两条规则加“所有流量”，出口是两个不同节点。
+        let jp = chain(&mut state, "jp-1");
+        state.rules = routing_state(
+            RouteTarget::Direct,
+            vec![RouteTarget::Chain(jp), RouteTarget::Direct],
+        )
+        .rules;
+        assert_eq!(routing_summary(&state).as_deref(), Some("3条规则→2个节点"));
+        // “所有流量”走负载均衡组：组里每个节点都算。
+        let sg = chain(&mut state, "sg-1");
+        state.rules.clear();
+        state.default_route = RouteTarget::RoundRobin(vec![hk, sg]);
+        assert_eq!(routing_summary(&state).as_deref(), Some("1条规则→2个节点"));
+        // “所有流量”屏蔽。
+        state.default_route = RouteTarget::Block;
+        assert_eq!(routing_summary(&state).as_deref(), Some("1条规则→屏蔽"));
     }
 
     #[test]
