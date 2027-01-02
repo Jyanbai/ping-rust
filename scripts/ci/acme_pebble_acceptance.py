@@ -402,7 +402,7 @@ def menu_choose_automatic(child, number, port, domain, advanced=False):
     if number == "14":
         step(child, "请输入域名/SNI", "NaiveProxy domain")
         child.sendline(domain)
-        step(child, "TLS 证书模式:", "NaiveProxy certificate modes")
+        step(child, "TLS 证书模式", "NaiveProxy certificate modes")
         step(child, r"请选择 \[0-3\]", "NaiveProxy certificate prompt")
         child.sendline("3")
         return
