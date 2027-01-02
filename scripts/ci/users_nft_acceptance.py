@@ -515,6 +515,8 @@ def full():
     run(PRS, "uninstall")
     installed = run("/tmp/ping-rust-reinstall", "install")
     expect("设为开机自启" in installed.stdout, "说明已设为开机自启")
+    expect(os.path.exists("/etc/systemd/system/ping-rust-users.timer"), "install 重装后重建定时器")
+    expect(tables() >= {"ping_rust_traffic", "ping_rust_control"}, "install 重装后重建规则")
     run("/tmp/ping-rust-reinstall", "service", "start")
     for query in ("is-active", "is-enabled"):
         expect(run("systemctl", query, "shoes.service", check=False).returncode == 0, f"shoes {query}")

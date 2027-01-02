@@ -481,10 +481,12 @@ pub async fn run(cli: Cli) -> Result<()> {
             if reinstalled {
                 service::set_autostart(true)?;
             }
-            restore_timers(true);
             println!("{} {}", "shoes 安装成功：".green(), report.version);
             println!("来源：{}", report.source);
             println!("路径：{}", report.destination.display());
+            // 安装结果一直拿着配置锁，恢复用户流量规则也要取这把锁：先放开，否则会一直等自己。
+            drop(report);
+            restore_timers(true);
             if reinstalled {
                 println!("systemd unit 已写入并设为开机自启；已有节点配置，可以直接启动服务：sudo prs service start");
             } else {
