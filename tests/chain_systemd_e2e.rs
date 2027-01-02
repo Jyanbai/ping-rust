@@ -1186,6 +1186,43 @@ impl QuicUdpEcho {
     }
 }
 
+/// 画面走查为了那一屏临时启用了用户管理：删掉用户节点后，再把用户数据、定时同步单元和
+/// nftables 表也清掉，让后面的备份/恢复断言仍在没有用户管理的环境里进行
+/// （恢复备份时会按用户数据重新同步并改写用户数据文件）。
+fn remove_user_management() -> TestResult {
+    for unit in [
+        "ping-rust-users.timer",
+        "ping-rust-users.service",
+        "ping-rust-users-restore.service",
+    ] {
+        let _ = Command::new("systemctl")
+            .args(["disable", "--now", unit])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let path = Path::new("/etc/systemd/system").join(unit);
+        if path.exists() {
+            fs::remove_file(path)?;
+        }
+    }
+    systemctl(
+        &["daemon-reload"],
+        "reload systemd after removing user units",
+    )?;
+    for table in ["ping_rust_traffic", "ping_rust_control"] {
+        let _ = Command::new("nft")
+            .args(["delete", "table", "inet", table])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let users = Path::new(CONFIG_DIR).join("ping-rust-users.json");
+    if users.exists() {
+        fs::remove_file(users)?;
+    }
+    Ok(())
+}
+
 fn quiet_cli(command: &mut Command, label: &str) -> TestResult {
     run_status(
         command
@@ -1933,6 +1970,7 @@ fn run_acceptance(harness: &mut Harness) -> TestResult {
         Command::new(&ping_rust).args(["users", "delete", &user_profile, "--yes"]),
         "delete the walk user node",
     )?;
+    remove_user_management()?;
 
     harness.set_stage("removing the all-traffic route");
     run_menu(
