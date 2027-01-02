@@ -386,6 +386,11 @@ fn check_view_details(
                 "详情画面缺少 {expected}\n{stdout}"
             );
         }
+        // 二维码编码的是带凭据的分享链接，截屏里不能留下。
+        assert!(
+            !stdout.contains(['\u{2588}', '\u{2580}', '\u{2584}']),
+            "详情画面截屏里留下了二维码"
+        );
     }
     assert!(
         snapshot(directory) == *original,

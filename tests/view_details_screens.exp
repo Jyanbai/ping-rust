@@ -28,7 +28,8 @@ proc show {label screen} {
     regsub -all {"[^"\r\n]*"} $screen {"<已隐藏>"} screen
     regsub -all {(password|psk|public-key|short-id|shadow-tls-password|uuid|username)(=|: )[^,&\r\n\x1b]+} $screen {\1\2<已隐藏>} screen
     regsub -all {(= socks5, [^,\r\n]+, [0-9]+), [^,\r\n]+, [^,\r\n\x1b]+} $screen {\1, <已隐藏>, <已隐藏>} screen
-    regsub -all -line {^[^\r\n]*[█▀▄][^\r\n]*$} $screen {  <二维码已隐藏>} screen
+    # 二维码里就是分享链接，整块换掉（行尾是 \r\n，按 \n 分行；字符写成转义，不受脚本编码影响）。
+    regsub -all -line {^[^\n]*[\u2588\u2580\u2584][^\n]*$} $screen {  <二维码已隐藏>} screen
     regsub -all {(?!203\.0\.113\.)\m[0-9]{1,3}(\.[0-9]{1,3}){3}\M} $screen {<IPv4>} screen
     puts "\n===== $label ====="
     puts [string map {"\r" ""} $screen]
