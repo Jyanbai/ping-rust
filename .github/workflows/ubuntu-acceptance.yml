@@ -1057,9 +1057,11 @@ jobs:
           EXPECT
           naive_menu_info="$(sudo cat "$naive_view_log" | sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g')"
           sudo rm -f "$naive_view_log"
-          # 菜单详情照原版只显示域名、用户名、密码；ALPN 等在 prs info 里看。
+          # 菜单详情照原版只显示域名、用户名、密码，另加证书有效期和到期日期；ALPN 等在 prs info 里看。
           grep -Fq 'NaïveProxy 配置详情' <<<"$naive_menu_info"
           grep -Eq '域名: naive\.example\.com' <<<"$naive_menu_info"
+          grep -Eq 'TLS 证书: 自签名测试证书（有效期 [0-9]+ 天）' <<<"$naive_menu_info"
+          grep -Eq '证书到期: [0-9]{4}-[0-9]{2}-[0-9]{2} UTC' <<<"$naive_menu_info"
           sudo "$PRS" delete "$naive_menu_profile_id" --yes >/dev/null
           if sudo "$PRS" add naiveproxy 25465 --server-name naive.example.com \
             --server-address 203.0.113.10 --yes >"$RUNNER_TEMP/naive-missing-cert.log" 2>&1; then

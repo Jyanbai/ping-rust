@@ -30,6 +30,7 @@ use crate::{
 mod commit;
 mod managed_yaml;
 mod naive_certificate;
+pub(crate) use naive_certificate::CertificateInfo;
 pub use naive_certificate::NaiveCertificateValidity;
 mod presets;
 mod routing;

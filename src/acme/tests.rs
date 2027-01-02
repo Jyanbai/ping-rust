@@ -50,6 +50,60 @@ fn profile(name: &str, certificate: Option<PathBuf>) -> config::ManagedProfile {
 }
 
 #[test]
+fn certificate_info_has_the_expiry_and_renewal_problems_for_menu_and_cli() {
+    let fixture = fixture();
+    let domain = "node.example.com";
+    let node = profile("node", Some(fixture.store.bundle_path(domain)));
+    let bundle = certificate(domain, NOW - 30 * DAY, NOW + 60 * DAY);
+    fixture.store.write_bundle(domain, &bundle).unwrap();
+
+    let healthy = profile_certificate_info_in(&fixture.store, &node, NOW).unwrap();
+    assert_eq!(
+        healthy.fields,
+        [
+            (
+                "TLS 证书",
+                "Let's Encrypt 自动证书（node.example.com）".to_owned()
+            ),
+            ("证书到期", "2027-03-16 08:00 UTC（剩余 60 天）".to_owned()),
+        ]
+    );
+    assert!(healthy.warnings.is_empty());
+
+    let meta = CertificateMeta {
+        placeholder: true,
+        last_attempt_at: Some(NOW),
+        last_error: Some("80 端口被占用".to_owned()),
+        ..CertificateMeta::new(domain)
+    };
+    fixture.store.write_meta(&meta).unwrap();
+    let failed = profile_certificate_info_in(&fixture.store, &node, NOW).unwrap();
+    assert_eq!(failed.fields, healthy.fields);
+    // 命令行（prs info、prs acme status）的写法不变：字段用“：”，提醒接在后面。
+    assert_eq!(
+        failed.lines(),
+        [
+            "TLS 证书：Let's Encrypt 自动证书（node.example.com）",
+            "证书到期：2027-03-16 08:00 UTC（剩余 60 天）",
+            "警告：证书没能按时续期，现在是占位证书，客户端会校验失败；续期成功后自动换回",
+            "上次续期失败（2027-01-15 08:00 UTC）：80 端口被占用；下一次定时运行会再试",
+        ]
+    );
+
+    let missing = profile(
+        "missing",
+        Some(fixture.store.bundle_path("gone.example.com")),
+    );
+    let missing = profile_certificate_info_in(&fixture.store, &missing, NOW).unwrap();
+    assert_eq!(missing.fields[1].1, "证书文件缺失或无法读取");
+    // 自带证书和没有证书的节点不是自动证书。
+    for path in [None, Some(PathBuf::from("/etc/shoes/certs/own.pem"))] {
+        let other = profile("other", path);
+        assert!(profile_certificate_info_in(&fixture.store, &other, NOW).is_none());
+    }
+}
+
+#[test]
 fn renewal_starts_when_a_third_of_the_lifetime_remains() {
     // 90 天证书剩 30 天以上不续，不到 30 天续。
     assert!(!validity(90, 31).renewal_due(NOW));

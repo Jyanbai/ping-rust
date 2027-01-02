@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::{input, ui};
 use crate::client::ClientBlock;
-use crate::config::{AnyTlsSecurity, Credentials, ManagedProfile, TlsSecurity};
+use crate::config::{AnyTlsSecurity, CertificateInfo, Credentials, ManagedProfile, TlsSecurity};
 
 /// 原版 `get_protocol_name` 的名称；ping-rust 独有的协议（VLESS-ENC、Trojan-REALITY、VLESS-Sudoku）
 /// 用自己的名字。
@@ -504,11 +504,13 @@ pub(super) fn details(profile: &ManagedProfile) -> Details {
 
 /// 画配置详情页：线、标题、线、字段、说明、客户端配置段、线、分享链接和二维码、线。
 /// `share` 是 (分享链接, 不能生成链接的原因)；`qr` 把链接画成二维码，窄屏时返回说明。
+/// `certificate` 是 ping-rust 独有的证书到期时间和提醒，接在字段后面，没有就不画。
 pub(super) fn print_details(
     profile: &ManagedProfile,
     share: (Option<String>, Option<String>),
     pin: Option<&str>,
     clients: &[ClientBlock],
+    certificate: &CertificateInfo,
     qr: impl FnOnce(&str) -> std::result::Result<String, String>,
 ) {
     let details = details(profile);
@@ -518,8 +520,12 @@ pub(super) fn print_details(
     if address_field(profile).is_none() {
         ui::warn("未保存连接地址，客户端配置中的服务器地址需要手动填写");
     }
-    for (name, value) in &details.fields {
+    for (name, value) in details.fields.iter().chain(&certificate.fields) {
         ui::text(format!("{name}: {}", value.green()));
+    }
+    for warning in &certificate.warnings {
+        // 菜单用 `!` 表示提醒，不再写“警告：”。
+        ui::warn(warning.trim_start_matches("警告："));
     }
     if !details.notes.is_empty() {
         println!();

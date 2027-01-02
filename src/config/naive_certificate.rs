@@ -78,6 +78,25 @@ pub(super) fn write_test_certificate_at(
     Ok(validity)
 }
 
+/// 节点证书的到期时间等信息，和需要处理的提醒（续期失败、快到期）。
+/// 命令行按 `lines` 输出，菜单的配置详情自己画。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CertificateInfo {
+    pub(crate) fields: Vec<(&'static str, String)>,
+    pub(crate) warnings: Vec<String>,
+}
+
+impl CertificateInfo {
+    /// 命令行写法：每项一行“名称：值”，提醒接在后面。
+    pub(crate) fn lines(self) -> Vec<String> {
+        self.fields
+            .into_iter()
+            .map(|(name, value)| format!("{name}：{value}"))
+            .chain(self.warnings)
+            .collect()
+    }
+}
+
 impl ManagedProfile {
     pub fn naive_certificate_warning(&self, now: i64) -> Option<String> {
         if !self.self_signed_certificate
@@ -86,7 +105,7 @@ impl ManagedProfile {
             return None;
         }
         let regenerate =
-            "请执行 regenerate-test-certificate，或在更改配置菜单中选择“重新生成测试证书”";
+            "请执行 regenerate-test-certificate，或在菜单 6) 更改协议配置 中选择“重新生成测试证书”";
         match self.naive_certificate_validity {
             None => Some(format!("警告：NaiveProxy 旧证书缺少有效期元数据；v0.2.0 的超长有效期与 Chromium 系客户端不兼容。{regenerate}。")),
             Some(validity) if validity.needs_regeneration() => Some(format!("警告：NaiveProxy 测试证书记录的有效期无效或超过其 notBefore 所在阶段的 SC-081v3 上限。{regenerate}。")),
@@ -123,5 +142,31 @@ impl ManagedProfile {
             lines.push(warning);
         }
         lines
+    }
+
+    /// 菜单配置详情里的证书信息；不是 NaiveProxy 自签测试证书时返回空。
+    pub(crate) fn naive_certificate_info(&self, now: i64) -> CertificateInfo {
+        if !self.self_signed_certificate
+            || !matches!(self.credentials, Credentials::NaiveProxy { .. })
+        {
+            return CertificateInfo::default();
+        }
+        let validity = self.naive_certificate_validity;
+        let kind = match validity {
+            Some(validity) => format!(
+                "自签名测试证书（有效期 {} 天）",
+                validity.duration_seconds() / 86400
+            ),
+            None => "自签名测试证书".to_owned(),
+        };
+        let expiry =
+            match validity.and_then(|v| OffsetDateTime::from_unix_timestamp(v.not_after).ok()) {
+                Some(time) => format!("{} UTC", time.date()),
+                None => "未知（旧证书）".to_owned(),
+            };
+        CertificateInfo {
+            fields: vec![("TLS 证书", kind), ("证书到期", expiry)],
+            warnings: self.naive_certificate_warning(now).into_iter().collect(),
+        }
     }
 }

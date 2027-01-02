@@ -1215,7 +1215,10 @@ fn print_menu_profile_details(profile: &config::ManagedProfile) {
         .map(|(_, address)| address)
         .unwrap_or_else(|| "<服务器地址>".to_owned());
     let clients = client::menu_client_blocks(profile, &server);
-    view::print_details(profile, share, pin, &clients, cli::menu_qr);
+    let certificate = crate::acme::profile_certificate_info(profile).unwrap_or_else(|| {
+        profile.naive_certificate_info(time::OffsetDateTime::now_utc().unix_timestamp())
+    });
+    view::print_details(profile, share, pin, &clients, &certificate, cli::menu_qr);
 }
 
 fn share_uri_for_view(profile: &config::ManagedProfile) -> (Option<String>, Option<String>) {
