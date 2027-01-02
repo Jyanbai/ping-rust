@@ -18,6 +18,9 @@ const FILE_VERSION: u8 = 1;
 /// 只在读改写这个文件时持有；不和配置锁同时持有。
 const LOCK_FILE: &str = "/run/lock/ping-rust-telegram.lock";
 const MAX_SERVER_NAME_CHARS: usize = 64;
+/// 处理过的消息编号只用这么久。一周没有新消息之后，Telegram 会随机选下一条的编号，可能比
+/// 旧的小，还用旧编号就收不到它；没取走的消息 Telegram 只留 24 小时，所以不会重复处理。
+const OFFSET_LIFETIME_SECONDS: u64 = 3 * 24 * 60 * 60;
 
 /// Bot Token 能完全控制机器人：调试输出不显示内容，错误里也不写它。
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,12 +179,18 @@ pub(crate) struct TelegramFile {
     /// 最近一次发送每日报告的日期（北京时间）；当天的时间已经过了才启用时也写成当天，从明天开始发。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_report: Option<String>,
+    /// 每日报告分成几条、只发出一部分时：日期和已经发出的条数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_progress: Option<(String, usize)>,
     /// 用户查询机器人是否启用。
     #[serde(default)]
     pub user_bot: bool,
     /// 下一条要处理的机器人消息编号。
     #[serde(default)]
     pub update_offset: i64,
+    /// 最近一次处理机器人消息的时间（Unix 秒）。
+    #[serde(default)]
+    pub update_handled_at: i64,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub users: BTreeMap<Uuid, UserState>,
 }
@@ -197,8 +206,10 @@ impl Default for TelegramFile {
             daily_report: false,
             report_time: ReportTime::default(),
             last_report: None,
+            report_progress: None,
             user_bot: false,
             update_offset: 0,
+            update_handled_at: 0,
             users: BTreeMap::new(),
         }
     }
@@ -213,12 +224,38 @@ impl TelegramFile {
         self.bot_token = Some(token);
     }
 
+    /// 从哪个编号开始取机器人消息；0 表示从最早没取走的开始。
+    pub(super) fn offset(&self, now: OffsetDateTime) -> i64 {
+        let age = now.unix_timestamp().abs_diff(self.update_handled_at);
+        if age < OFFSET_LIFETIME_SECONDS {
+            self.update_offset
+        } else {
+            0
+        }
+    }
+
+    /// 记下处理到哪条消息。`bot` 已经被换掉时返回 false：旧 Bot 的编号不能写进来。
+    pub(super) fn mark_handled(
+        &mut self,
+        bot: &BotToken,
+        update_id: i64,
+        now: OffsetDateTime,
+    ) -> bool {
+        if self.bot_token.as_ref() != Some(bot) {
+            return false;
+        }
+        self.update_offset = update_id.saturating_add(1);
+        self.update_handled_at = now.unix_timestamp();
+        true
+    }
+
     /// 今天的发送时间已经过了就从明天开始发，还没到就今天发。
     pub(super) fn schedule_report(&mut self, now: OffsetDateTime) {
         self.last_report = self
             .report_time
             .reached(now)
             .then(|| format_date(now.date()));
+        self.report_progress = None;
     }
 
     pub(super) fn report_due(&self, now: OffsetDateTime) -> bool {
@@ -226,6 +263,15 @@ impl TelegramFile {
             && self.daily_report
             && self.report_time.reached(now)
             && self.last_report.as_deref() != Some(format_date(now.date()).as_str())
+    }
+
+    /// 今天的报告已经发出了几条。
+    pub(super) fn report_sent(&self, now: OffsetDateTime) -> usize {
+        let today = format_date(now.date());
+        self.report_progress
+            .as_ref()
+            .filter(|(date, _)| *date == today)
+            .map_or(0, |(_, sent)| *sent)
     }
 
     /// 清掉已经删除的节点和没有内容的记录。

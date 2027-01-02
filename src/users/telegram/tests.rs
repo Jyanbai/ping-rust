@@ -184,6 +184,28 @@ fn another_bot_starts_counting_messages_from_zero() {
     assert_eq!(file.update_offset, 0);
 }
 
+#[test]
+fn old_message_numbers_are_dropped_before_telegram_picks_random_ones() {
+    let bot = BotToken::parse(TOKEN).unwrap();
+    let mut file = enabled();
+    assert_eq!(file.offset(at(10, 12, 0)), 0);
+    assert!(file.mark_handled(&bot, 500, at(10, 12, 0)));
+    // 没取走的消息 Telegram 留 24 小时，这期间从下一条开始取，免得重复处理；
+    // 校时把时间往回拨几个小时也一样。
+    for now in [at(10, 4, 0), at(10, 12, 1), at(11, 12, 1)] {
+        assert_eq!(file.offset(now), 501);
+    }
+    // 一周没有消息之后的编号是随机选的，可能比 500 小。
+    assert_eq!(file.offset(at(17, 12, 0)), 0);
+    // 处理那条消息时系统时间错得离谱，也不能一直用旧编号。
+    assert_eq!(file.offset(at(1, 12, 0)), 0);
+
+    // 收消息期间换了 Bot：旧 Bot 的编号不写进来。
+    file.set_token(BotToken::parse("654321:another-token-only-for-tests").unwrap());
+    assert!(!file.mark_handled(&bot, 501, at(10, 12, 1)));
+    assert_eq!(file.offset(at(10, 12, 1)), 0);
+}
+
 // ---- 要发哪些通知 ----
 
 #[test]
@@ -532,6 +554,22 @@ fn the_daily_report_goes_out_once_and_catches_up_after_downtime() {
     assert!(file.report_due(at(3, 22, 0)));
     file.enabled = false;
     assert!(!file.report_due(at(3, 22, 0)));
+}
+
+#[test]
+fn a_half_sent_daily_report_continues_the_same_day_only() {
+    let mut file = enabled();
+    file.daily_report = true;
+    assert_eq!(file.report_sent(at(3, 9, 0)), 0);
+    // 两条只发出了第一条：今天还没发完，下次从第二条开始。
+    file.report_progress = Some(("2027-01-03".into(), 1));
+    assert!(file.report_due(at(3, 9, 5)));
+    assert_eq!(file.report_sent(at(3, 9, 5)), 1);
+    assert_eq!(file.report_sent(at(4, 9, 0)), 0);
+    // 改了发送时间：今天的从头发。
+    file.report_time = ReportTime::parse("22:00").unwrap();
+    file.schedule_report(at(3, 20, 0));
+    assert_eq!(file.report_sent(at(3, 22, 0)), 0);
 }
 
 // ---- 机器人 ----

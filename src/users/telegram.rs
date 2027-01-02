@@ -209,11 +209,19 @@ pub(crate) async fn notify() -> Result<()> {
         return Err(failure.into());
     }
     if report {
-        for part in notice::daily_report(&subjects, file.server_name.as_deref(), now) {
-            client.send(admin_chat, &part, true).await?;
+        let today = super::format_date(now.date());
+        let parts = notice::daily_report(&subjects, file.server_name.as_deref(), now);
+        // 上次发到一半就接着发，前面的不重发。
+        for (index, part) in parts.iter().enumerate().skip(file.report_sent(now)) {
+            client.send(admin_chat, part, true).await?;
+            store::update(|file| {
+                file.report_progress = Some((today.clone(), index + 1));
+                Ok(())
+            })?;
         }
         store::update(|file| {
-            file.last_report = Some(super::format_date(now.date()));
+            file.last_report = Some(today);
+            file.report_progress = None;
             Ok(())
         })?;
     }
@@ -331,10 +339,11 @@ pub(crate) async fn poll() -> Result<usize> {
     if !file.user_bot {
         return Ok(0);
     }
-    let client = Client::new(file.bot_token.as_ref().context(NO_TOKEN)?)?;
+    let token = file.bot_token.as_ref().context(NO_TOKEN)?;
+    let client = Client::new(token)?;
     let mut synced = false;
     let mut answered = 0;
-    for update in client.updates(file.update_offset).await? {
+    for update in client.updates(file.offset(super::beijing_now())).await? {
         let command = update
             .message
             .as_ref()
@@ -345,19 +354,25 @@ pub(crate) async fn poll() -> Result<usize> {
             synced = true;
         }
         let snapshot = command.is_some().then(Snapshot::take).transpose()?;
-        let reply = store::update(|file| {
+        let handled = store::update(|file| {
+            let now = super::beijing_now();
             // 每条消息只处理一次：编号和绑定关系一起保存，回复没发出去也不重来。
-            file.update_offset = update.id.saturating_add(1);
-            Ok(command
-                .zip(snapshot.as_ref())
-                .map(|((message, command), snapshot)| {
-                    let now = super::beijing_now();
+            if !file.mark_handled(token, update.id, now) {
+                return Ok(None);
+            }
+            Ok(Some(command.zip(snapshot.as_ref()).map(
+                |((message, command), snapshot)| {
                     let settings = &snapshot.users.settings;
                     let text =
                         bot::reply(command, message, file, &snapshot.subjects(), settings, now);
                     (message.chat.id, text)
-                }))
+                },
+            )))
         })?;
+        let Some(reply) = handled else {
+            // 这期间换了 Bot：剩下的都是旧 Bot 的消息。
+            break;
+        };
         let Some((chat_id, text)) = reply else {
             continue;
         };

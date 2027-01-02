@@ -796,10 +796,19 @@ fn check_telegram(directory: &Path) {
         "--now",
         "ping-rust-telegram.timer"
     ]));
+    assert!(systemctl(&["stop", "ping-rust-telegram.service"]));
     for unit in ["ping-rust-telegram.timer", "ping-rust-telegram.service"] {
         fs::remove_file(systemd.join(unit)).expect("删除机器人 unit");
     }
     assert!(systemctl(&["daemon-reload"]));
+    // 一周没有消息之后 Telegram 会随机选下一条的编号，可能比处理过的小，也要能收到。
+    // 先收一次，把处理过的消息都确认掉。
+    prs(&["users", "bot-poll"]);
+    edit(&settings_path, &|settings| {
+        let handled_at = settings["update_handled_at"].as_i64().unwrap();
+        settings["update_handled_at"] = Value::from(handled_at - 8 * 24 * 60 * 60);
+        settings["update_offset"] = Value::from(1_000_000);
+    });
     assert!(prs(&["bootstrap"]).contains("已重建收消息的定时器"));
     assert!(systemctl(&[
         "is-active",
