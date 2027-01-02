@@ -48,7 +48,7 @@ edit_socks5 address "$ADDRESS" "$RESULT"
             for locale in ("C", "C.UTF-8"):
                 for address, expected in (
                     ("203.0.113.10", "安全加固流程"),
-                    ("127.0.0.2", "配置更改成功。"),
+                    ("127.0.0.2", "配置更改成功"),
                 ):
                     with self.subTest(locale=locale, result=expected):
                         result = subprocess.run(

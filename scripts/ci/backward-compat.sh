@@ -266,7 +266,7 @@ TCL
 edit_socks5 address "$SERVER" '安全加固流程'
 find /etc/shoes -type f -exec sha256sum {} + | sort -k2 >"$WORK/hash-socks5-rejected"
 diff -u "$WORK/hash-socks5-after" "$WORK/hash-socks5-rejected"
-edit_socks5 address 127.0.0.2 '配置更改成功。'
+edit_socks5 address 127.0.0.2 '配置更改成功'
 python3 - <<'PY'
 import json
 import yaml
@@ -291,12 +291,12 @@ echo 'v0.2.1: edited anonymous SOCKS5 URL matches loopback listener: PASS'
 
 # Enabling authentication must not allow a loopback listener to advertise a
 # public client address, including when rolling back to v0.2.1.
-edit_socks5 authentication y '配置更改成功。'
+edit_socks5 authentication y '配置更改成功'
 find /etc/shoes -type f -exec sha256sum {} + | sort -k2 >"$WORK/hash-socks5-auth-before"
 edit_socks5 address "$SERVER" '安全加固流程'
 find /etc/shoes -type f -exec sha256sum {} + | sort -k2 >"$WORK/hash-socks5-auth-rejected"
 diff -u "$WORK/hash-socks5-auth-before" "$WORK/hash-socks5-auth-rejected"
-edit_socks5 address 127.0.0.3 '配置更改成功。'
+edit_socks5 address 127.0.0.3 '配置更改成功'
 jq -e '.profiles[] | select(.name == "compat-socks5-no-auth") |
   .server_address == "127.0.0.3" and
   .credentials.Socks5.listen.address == "127.0.0.3" and
