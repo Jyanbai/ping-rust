@@ -171,6 +171,53 @@ async fn naive_legacy_expiring_and_external_profiles_are_distinguished() {
     assert!(legacy.naive_certificate_warning(now).is_none());
 }
 
+#[tokio::test]
+async fn naive_certificate_info_shows_validity_expiry_and_warning_in_the_menu() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut request = super::tests::request(Protocol::NaiveProxy, dir.path().join("naive.yaml"));
+    request.options.naive_self_signed = true;
+    let mut profile = generate_inner(request, false)
+        .await
+        .unwrap()
+        .profile
+        .clone();
+    let start = Date::from_calendar_date(2026, Month::October, 1)
+        .unwrap()
+        .midnight()
+        .assume_utc()
+        .unix_timestamp();
+    let end = start + 199 * 86400;
+    profile.naive_certificate_validity = Some(NaiveCertificateValidity {
+        not_before: start,
+        not_after: end,
+    });
+    let fresh = profile.naive_certificate_info(start);
+    assert_eq!(
+        fresh.fields,
+        [
+            ("TLS 证书", "自签名测试证书（有效期 199 天）".to_owned()),
+            ("证书到期", "2027-04-18 UTC".to_owned()),
+        ]
+    );
+    assert!(fresh.warnings.is_empty());
+
+    let expired = profile.naive_certificate_info(end);
+    assert_eq!(expired.warnings.len(), 1);
+    assert!(expired.warnings[0].contains("已过期"));
+    // 提醒里的菜单名要和现在的主菜单一致。
+    assert!(expired.warnings[0].contains("6) 更改协议配置"));
+
+    profile.naive_certificate_validity = None;
+    let legacy = profile.naive_certificate_info(start);
+    assert_eq!(legacy.fields[0].1, "自签名测试证书");
+    assert_eq!(legacy.fields[1].1, "未知（旧证书）");
+    profile.self_signed_certificate = false;
+    assert_eq!(
+        profile.naive_certificate_info(start),
+        CertificateInfo::default()
+    );
+}
+
 #[test]
 fn naive_sc081_phase_boundaries_use_injected_not_before_in_actual_certificate() {
     let root = tempfile::tempdir().unwrap();

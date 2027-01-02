@@ -592,47 +592,62 @@ fn remaining_text(validity: Validity, now: i64) -> String {
     }
 }
 
-fn certificate_lines(store: &Store, domain: &str, now: i64) -> Vec<String> {
-    let meta = store.read_meta(domain);
-    let mut lines = Vec::new();
-    match store.current_validity(domain) {
-        Some(validity) => lines.push(format!(
-            "证书到期：{}（{}）",
+fn certificate_info(store: &Store, domain: &str, now: i64) -> config::CertificateInfo {
+    let expiry = match store.current_validity(domain) {
+        Some(validity) => format!(
+            "{}（{}）",
             format_time(validity.not_after),
             remaining_text(validity, now)
-        )),
-        None => lines.push("证书到期：证书文件缺失或无法读取".to_owned()),
-    }
-    if let Some(meta) = meta {
+        ),
+        None => "证书文件缺失或无法读取".to_owned(),
+    };
+    let mut warnings = Vec::new();
+    if let Some(meta) = store.read_meta(domain) {
         if meta.placeholder {
-            lines.push(
+            warnings.push(
                 "警告：证书没能按时续期，现在是占位证书，客户端会校验失败；续期成功后自动换回"
                     .to_owned(),
             );
         }
         if let Some(error) = meta.last_error {
             let when = meta.last_attempt_at.map(format_time).unwrap_or_default();
-            lines.push(format!(
+            warnings.push(format!(
                 "上次续期失败（{when}）：{error}；下一次定时运行会再试"
             ));
         }
     }
-    lines
+    config::CertificateInfo {
+        fields: vec![("证书到期", expiry)],
+        warnings,
+    }
+}
+
+fn profile_certificate_info_in(
+    store: &Store,
+    profile: &config::ManagedProfile,
+    now: i64,
+) -> Option<config::CertificateInfo> {
+    let domain = store.domain_of(profile.certificate_path.as_deref()?)?;
+    let mut info = certificate_info(store, &domain, now);
+    info.fields.insert(
+        0,
+        ("TLS 证书", format!("Let's Encrypt 自动证书（{domain}）")),
+    );
+    Some(info)
+}
+
+/// 菜单的配置详情显示的证书信息；不是自动证书时返回 `None`。
+pub(crate) fn profile_certificate_info(
+    profile: &config::ManagedProfile,
+) -> Option<config::CertificateInfo> {
+    profile_certificate_info_in(&Store::system(), profile, unix_now())
 }
 
 /// `prs info` 和添加结果里显示的证书信息；不是自动证书时返回空。
 pub(crate) fn profile_certificate_details(profile: &config::ManagedProfile) -> Vec<String> {
-    let store = Store::system();
-    let Some(domain) = profile
-        .certificate_path
-        .as_deref()
-        .and_then(|path| store.domain_of(path))
-    else {
-        return Vec::new();
-    };
-    let mut lines = vec![format!("TLS 证书：Let's Encrypt 自动证书（{domain}）")];
-    lines.extend(certificate_lines(&store, &domain, unix_now()));
-    lines
+    profile_certificate_info(profile)
+        .map(config::CertificateInfo::lines)
+        .unwrap_or_default()
 }
 
 fn status_command() -> Result<()> {
@@ -655,7 +670,7 @@ fn status_command() -> Result<()> {
             Some(names) => println!("  使用的节点：{}", names.join("、")),
             None => println!("  使用的节点：无（证书保留到过期后清理）"),
         }
-        for line in certificate_lines(&store, domain, now) {
+        for line in certificate_info(&store, domain, now).lines() {
             println!("  {line}");
         }
     }

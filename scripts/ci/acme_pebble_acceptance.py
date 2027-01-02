@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pexpect
 
+import menu_pick
+
 BIN = os.environ["PING_RUST"]
 PEBBLE = os.environ["PEBBLE_BIN"]
 CHALLTESTSRV = os.environ["CHALLTESTSRV_BIN"]
@@ -429,8 +431,47 @@ def menu_until_terms(child):
             return
 
 
+def certificate_rows(page):
+    """配置详情页里和证书有关的行；其他行有凭据，不写进断言信息。"""
+    return [line.strip() for line in ANSI.sub("", page).splitlines()
+            if "证书" in line or "续期" in line]
+
+
+def assert_automatic_certificate(page, domain):
+    rows = certificate_rows(page)
+    assert f"TLS 证书: Let's Encrypt 自动证书（{domain}）" in rows, rows
+    expiry = r"证书到期: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC（剩余 \d+ (天|小时)）"
+    assert any(re.fullmatch(expiry, row) for row in rows), rows
+    return rows
+
+
+def menu_details(name):
+    """从主菜单 5) 查看协议配置 打开一个节点的配置详情，返回这一页的文字。"""
+    group, port = menu_pick.pick(menu_pick.menu_profiles(state()), name)
+    child = menu()
+    step(child, MAIN_MENU, "main menu before details")
+    child.sendline("5")
+    step(child, r"已安装协议配置[\s\S]*?请选择 \[[^\]]*\]: ", "protocol list")
+    child.sendline(str(group))
+    if port:
+        step(child, r"端口实例[\s\S]*?的端口 \[[^\]]*\]: ", "port list")
+        child.sendline(str(port))
+    step(child, "配置详情", "details title")
+    step(child, "按回车继续", "details page")
+    page = child.before
+    child.sendline("")
+    step(child, r"已安装协议配置[\s\S]*?请选择 \[[^\]]*\]: ", "protocol list after details")
+    child.sendline("0")
+    step(child, MAIN_MENU, "main menu after details")
+    child.sendline("0")
+    finish_menu(child, "exit after details")
+    return page
+
+
 def menu_until_added(child):
+    """一直走到添加成功并退出菜单，返回安装完成后的配置详情。"""
     seen_success = False
+    page = None
     while True:
         index = step(child, [DNS_CONFIRM, ADDRESS_PROMPT, TOS_CONFIRM, "服务端安装完成",
                              "按回车继续", MAIN_MENU, CONFIRM_INSTALL], "adding")
@@ -446,12 +487,14 @@ def menu_until_added(child):
             child.sendline("")
         elif index == 4:
             assert seen_success, "result page without success"
+            page = page or child.before
             child.sendline("")
         else:
             assert seen_success, "returned to main menu without adding"
             child.sendline("0")
             finish_menu(child, "exit after add")
-            return
+            assert page, "no details page after adding"
+            return page
 
 
 def node_on_port(port):
@@ -495,7 +538,7 @@ def verify_menu():
     section("menu: quick add Trojan-TLS with an automatic certificate")
     child = menu()
     menu_choose_automatic(child, "6", PORTS["d"], DOMAIN_D)
-    menu_until_added(child)
+    assert_automatic_certificate(menu_until_added(child), DOMAIN_D)
     root = WORK / "pebble-root.pem"
     check_menu_node(PORTS["d"], DOMAIN_D)
     tls(PORTS["d"], DOMAIN_D, root).close()
@@ -503,14 +546,14 @@ def verify_menu():
     section("menu: NaiveProxy third certificate mode issues a certificate")
     child = menu()
     menu_choose_automatic(child, "14", PORTS["e"], DOMAIN_E)
-    menu_until_added(child)
+    assert_automatic_certificate(menu_until_added(child), DOMAIN_E)
     check_menu_node(PORTS["e"], DOMAIN_E)
     tls(PORTS["e"], DOMAIN_E, root).close()
 
     section("menu: advanced add Hysteria2 with an automatic certificate")
     child = menu()
     menu_choose_automatic(child, "8", PORTS["f"], DOMAIN_F, advanced=True)
-    menu_until_added(child)
+    assert_automatic_certificate(menu_until_added(child), DOMAIN_F)
     check_menu_node(PORTS["f"], DOMAIN_F)
 
     # 后面的 v0.2.1 读取只覆盖命令行添加的节点；菜单节点删掉，证书留下。
@@ -589,6 +632,13 @@ def verify_placeholder(root):
     assert "占位证书" in status and "上次续期失败" in status, status
     assert "占位证书" in run("info", "acme-c").stdout
 
+    section("menu details warn about the failed renewal")
+    rows = assert_automatic_certificate(menu_details("acme-c"), DOMAIN_C)
+    assert any(row.startswith("! 证书没能按时续期，现在是占位证书") for row in rows), rows
+    assert any(row.startswith("! 上次续期失败（") for row in rows), rows
+    rows = assert_automatic_certificate(menu_details("acme-a"), DOMAIN_A)
+    assert not any(row.startswith("!") for row in rows), rows
+
     section("shoes restarts with the placeholder and other nodes keep working")
     sh("systemctl", "restart", "shoes.service")
     wait_for("shoes active", lambda: sh("systemctl", "is-active", "--quiet", "shoes.service",
@@ -600,6 +650,8 @@ def verify_placeholder(root):
     assert not meta(DOMAIN_C)["placeholder"] and "last_error" not in meta(DOMAIN_C)
     wait_for("trusted certificate on node C",
              lambda: tls(PORTS["c"], DOMAIN_C, root).close() is None, timeout=90)
+    rows = assert_automatic_certificate(menu_details("acme-c"), DOMAIN_C)
+    assert not any(row.startswith("!") for row in rows), rows
 
 
 def verify_restore_and_delete():
