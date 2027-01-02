@@ -1055,29 +1055,48 @@ fn pick_one_or_all(count: usize) -> Result<Pick> {
 /// 删除前用原版的 ! 样式先列出全部影响（连带删除的分流、负载均衡组少的成员、
 /// 改出口的轮流分流、一并删除的组和多跳），确认后才提交；没有影响时直接删除。
 async fn remove(label: &str, removal: plan::Removal) -> Result<()> {
+    let routes = user_routes()?;
+    fn profile_name(id: Uuid, profiles: &[config::ManagedProfile]) -> String {
+        profiles
+            .iter()
+            .find(|profile| profile.id == id)
+            .map_or_else(|| id.to_string(), |profile| profile.name.clone())
+    }
     // 单用户路由还用着要删的对象时提交一定失败：先说明，不进入确认。
-    let blocked = plan::blocked_user_routes(&removal, &user_routes()?);
+    let blocked = plan::blocked_user_routes(&removal, &routes);
     if !blocked.is_empty() {
         let profiles = config::load_state()?.profiles;
         println!();
         ui::err(format!("{label} 正在被用户节点的单独路由使用，不能删除:"));
         for id in blocked {
-            let name = profiles
-                .iter()
-                .find(|profile| profile.id == id)
-                .map_or_else(|| id.to_string(), |profile| profile.name.clone());
-            println!("    {} 用户节点 {name}", "•".cyan());
+            println!(
+                "    {} 用户节点 {}",
+                "•".cyan(),
+                profile_name(id, &profiles)
+            );
         }
         ui::text("  请先把这些用户节点的路由改回全局规则（prs users route <节点> global），再删除");
         return Ok(());
     }
-    if !removal.removed_routes.is_empty() || !removal.notes.is_empty() {
+    let state = load()?;
+    let mut notes = removal.notes.clone();
+    let losing = plan::user_routes_losing_members(&state, &removal, &routes);
+    if !losing.is_empty() {
+        let profiles = config::load_state()?.profiles;
+        notes.extend(losing.into_iter().map(|(id, pool)| {
+            format!(
+                "用户节点 {} 的单独路由经过负载均衡组 {pool}，组里少一个节点",
+                profile_name(id, &profiles)
+            )
+        }));
+    }
+    if !removal.removed_routes.is_empty() || !notes.is_empty() {
         println!();
-        ui::warn(format!("删除 {label} 会同时:"));
+        ui::warn(format!("删除{label}，会同时:"));
         for route in &removal.removed_routes {
             println!("    {} 删除分流 {route}", "•".cyan());
         }
-        for note in &removal.notes {
+        for note in &notes {
             println!("    {} {note}", "•".cyan());
         }
         if !removal.removed_routes.is_empty() {

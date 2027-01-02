@@ -1,6 +1,7 @@
 #!/usr/bin/expect -f
 # 把 8) 分流管理 的每个画面完整走一遍并原样输出，用于核对界面文字（chain_systemd_e2e 调用，
 # 输出在 CI 日志里）。用法：routing_menu_screens.exp <ping-rust> <分享链接>
+#   或 routing_menu_screens.exp <ping-rust> user_route_block <节点名>：只走“删除被用户节点单独路由使用的节点”这一屏。
 # 走完后 state 回到开始时的样子：临时节点、规则、负载均衡组和多跳链路都会删掉。
 
 set timeout 120
@@ -45,6 +46,29 @@ proc number_of {buffer label stage} {
 
 spawn $binary
 wait_for {请选择 \[0-10\]} "main menu"
+
+if {$link eq "user_route_block"} {
+    set node [lindex $argv 2]
+    choice 8
+    at 分流管理 "routing menu"
+    choice 1
+    at 链式代理管理 "chain menu"
+    puts "\n===== 删除节点（被用户节点的单独路由使用） ====="
+    choice 5
+    set nodes [wait_for {  选择编号: } "node list"]
+    choice [number_of $nodes $node "node list"]
+    wait_for {正在被用户节点的单独路由使用，不能删除} "user route block"
+    pause_then 链式代理管理 "user route block"
+    choice 0
+    at 分流管理 "routing menu after block"
+    choice 0
+    wait_for {请选择 \[0-10\]} "main menu after block"
+    choice 0
+    wait_for {已退出} "exit"
+    expect eof
+    exit 0
+}
+
 puts "\n===== 分流管理 ====="
 choice 8
 at 分流管理 "routing menu"

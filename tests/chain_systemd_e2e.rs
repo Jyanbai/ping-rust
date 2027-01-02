@@ -1882,6 +1882,58 @@ fn run_acceptance(harness: &mut Harness) -> TestResult {
         "the screen walk must remove everything it added"
     );
 
+    harness.set_stage("showing a node delete blocked by a user node's own route");
+    let before_users: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
+    let parent = before_users["profiles"][0]["id"]
+        .as_str()
+        .ok_or("missing the first managed profile")?
+        .to_owned();
+    quiet_cli(
+        Command::new(&ping_rust).args([
+            "users",
+            "add",
+            "--node",
+            &parent,
+            "--name",
+            "walkuser",
+            "--route",
+            "node:namespace-one",
+        ]),
+        "add a user node routed through namespace-one",
+    )?;
+    let with_user: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
+    let user_profile = with_user["profiles"]
+        .as_array()
+        .and_then(|profiles| {
+            profiles.iter().find(|profile| {
+                before_users["profiles"]
+                    .as_array()
+                    .is_some_and(|old| !old.iter().any(|item| item["id"] == profile["id"]))
+            })
+        })
+        .and_then(|profile| profile["id"].as_str())
+        .ok_or("users add did not create a user node")?
+        .to_owned();
+    run_status(
+        Command::new("expect")
+            .arg(&screens)
+            .arg(&ping_rust)
+            .arg("user_route_block")
+            .arg("namespace-one")
+            .env("LC_ALL", "C.UTF-8")
+            .stdin(Stdio::null()),
+        "PTY routing menu user-route block screen",
+    )?;
+    let blocked: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
+    assert_eq!(
+        blocked["chain_proxy"], with_user["chain_proxy"],
+        "a delete blocked by a user route must not change the chain proxy state"
+    );
+    quiet_cli(
+        Command::new(&ping_rust).args(["users", "delete", &user_profile, "--yes"]),
+        "delete the walk user node",
+    )?;
+
     harness.set_stage("removing the all-traffic route");
     run_menu(
         &expect_script,

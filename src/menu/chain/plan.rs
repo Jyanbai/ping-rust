@@ -541,6 +541,8 @@ pub(super) struct Removal {
     pub(super) fallback: String,
     /// 会被删除的节点、负载均衡组和链路（用来检查单用户路由是否还用着它们）。
     pub(super) removed: HashSet<Uuid>,
+    /// 少了成员但还保留的负载均衡组。
+    pub(super) shrunk_pools: HashSet<Uuid>,
 }
 
 pub(super) fn removal(
@@ -667,6 +669,10 @@ pub(super) fn removal(
         }
     };
 
+    let shrunk_pools = updated_pools
+        .iter()
+        .map(|pool| pool.id)
+        .collect::<HashSet<_>>();
     let mut changes = updated_pools
         .into_iter()
         .map(ChainProxyChange::UpdatePool)
@@ -711,7 +717,44 @@ pub(super) fn removal(
         notes,
         fallback: exit_label(state, &default),
         removed,
+        shrunk_pools,
     }
+}
+
+/// 单用户路由经过的负载均衡组在这次删除后少了成员（组还在）：返回（用户节点，组名）。
+pub(super) fn user_routes_losing_members(
+    state: &ChainProxyState,
+    removal: &Removal,
+    routes: &BTreeMap<Uuid, ProfileRoute>,
+) -> Vec<(Uuid, String)> {
+    let pool_name = |id: Uuid| {
+        state
+            .pools
+            .iter()
+            .find(|pool| pool.id == id)
+            .map(|pool| pool.name.clone())
+    };
+    let shrunk = |id: &Uuid| removal.shrunk_pools.contains(id);
+    routes
+        .iter()
+        .filter_map(|(profile, route)| {
+            let pool = match route {
+                ProfileRoute::Pool(id) if shrunk(id) => Some(*id),
+                ProfileRoute::Chain(id) if !removal.removed.contains(id) => state
+                    .chains
+                    .iter()
+                    .find(|chain| chain.id == *id)
+                    .and_then(|chain| {
+                        chain.hops.iter().find_map(|hop| match hop {
+                            ChainHop::Pool(pool) if shrunk(pool) => Some(*pool),
+                            _ => None,
+                        })
+                    }),
+                _ => None,
+            }?;
+            Some((*profile, pool_name(pool)?))
+        })
+        .collect()
 }
 
 /// 单用户路由里还用着这次要删除的节点、负载均衡组或链路的用户节点（profile id）。
@@ -1089,6 +1132,43 @@ mod tests {
         assert!(node_used_by_user_routes(&state, hk, &routes));
         assert!(node_used_by_user_routes(&state, jp, &routes));
         assert!(!node_used_by_user_routes(&state, us, &routes));
+    }
+
+    #[test]
+    fn user_routes_through_a_shrinking_group_are_listed() {
+        let state = three_nodes();
+        let [hk, jp] = [state.nodes[0].id, state.nodes[1].id];
+        let group = ChainPool {
+            id: Uuid::new_v4(),
+            name: "组".to_owned(),
+            members: vec![hk, jp],
+        };
+        let via_group = ChainDefinition {
+            id: Uuid::new_v4(),
+            name: "via group".to_owned(),
+            hops: vec![ChainHop::Pool(group.id)],
+        };
+        let state = applied(
+            &state,
+            vec![
+                ChainProxyChange::AddPool(group.clone()),
+                ChainProxyChange::AddChain(via_group.clone()),
+            ],
+        );
+        let [by_pool, by_chain, by_node] = [(); 3].map(|_| Uuid::new_v4());
+        let routes = BTreeMap::from([
+            (by_pool, ProfileRoute::Pool(group.id)),
+            (by_chain, ProfileRoute::Chain(via_group.id)),
+            (by_node, ProfileRoute::Node(jp)),
+        ]);
+        let plan = removal(&state, &[hk], &[], &[]);
+        // 组还剩 jp，不拦；但用这个组的用户节点要在影响里说明。
+        assert!(blocked_user_routes(&plan, &routes).is_empty());
+        let mut listed = user_routes_losing_members(&state, &plan, &routes);
+        listed.sort();
+        let mut expected = vec![(by_pool, "组".to_owned()), (by_chain, "组".to_owned())];
+        expected.sort();
+        assert_eq!(listed, expected);
     }
 
     #[test]
