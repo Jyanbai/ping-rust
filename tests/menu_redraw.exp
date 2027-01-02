@@ -318,7 +318,7 @@ choose 0
 redrawn $main main
 
 choose 2
-redrawn {核心版本管理 \(shoes\)\r?\n} 3
+redrawn {核心版本管理 \(shoes\)\r?\n} ""
 choose 0
 redrawn $main main
 choose 0

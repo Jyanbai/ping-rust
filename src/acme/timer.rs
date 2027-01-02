@@ -123,7 +123,7 @@ pub(crate) fn ensure_installed_for(binary: &Path) -> Result<()> {
     if changed {
         systemctl(&["daemon-reload"])?;
     }
-    systemctl(&["enable", "--now", TIMER_UNIT])
+    systemctl(&["--quiet", "enable", "--now", TIMER_UNIT])
 }
 
 /// 卸载或不再有节点使用自动证书时删除定时器；证书文件不动。
@@ -135,7 +135,7 @@ pub(crate) fn remove() -> Result<bool> {
     }
     utils::require_linux_root()?;
     if timer_path.exists() {
-        systemctl(&["disable", "--now", TIMER_UNIT])?;
+        systemctl(&["--quiet", "disable", "--now", TIMER_UNIT])?;
         fs::remove_file(&timer_path).context("删除续期定时器失败")?;
     }
     if service_path.exists() {

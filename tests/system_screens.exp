@@ -1,0 +1,295 @@
+#!/usr/bin/expect -f
+# 2) 核心版本管理、7) 管理协议服务、9) BBR、10) 日志、11) 检查脚本更新、12) 完全卸载：
+# 逐屏走到最里面一层，把真实画面打进 CI 日志（menu_input_e2e 调用）。用法：
+#   system_screens.exp <ping-rust> browse <plain|color> [新版本号]
+#     只看不改：确认处都回答 n 或 0。color 保留颜色码，给用户看的那一遍用。
+#     带新版本号时核对主界面和核心版本页上的更新提示（调用方先写好版本缓存）。
+#   system_screens.exp <ping-rust> act <bbr|no-bbr>
+#     真的启停服务、更新 shoes、开关自启、备份恢复、跟踪日志、开关 BBR、卸载。只在一次性测试机
+#     运行，要求 shoes 服务已安装并停止；备份写在当前目录。内核没有 BBR 时传 no-bbr。
+set timeout 60
+log_user 0
+match_max -d 200000
+lassign $argv binary mode option update
+set color [expr {$option eq "color"}]
+set main {服务端管理.*?  请选择: }
+set services {协议服务管理.*?  请选择: }
+set pause {按回车继续\.\.\.}
+
+proc fail {message} {
+    puts stderr "\nsystem screens: $message"
+    exit 1
+}
+proc choose {value} { send -- "$value\r" }
+proc wait_for {pattern stage} {
+    expect {
+        -re $pattern { return $expect_out(buffer) }
+        eof { fail "ended before $stage" }
+        timeout { fail "timed out before $stage" }
+    }
+}
+# 打印最后一次清屏之后的文字；日志里的地址、主机名和长串换成占位文字。
+proc show {label screen} {
+    global color
+    set start [string last "\x1b\[2J" $screen]
+    if {$start >= 0} { set screen [string range $screen [expr {$start + 4}] end] }
+    if {!$color} { regsub -all {\x1b\[[0-9;?]*[A-Za-z]} $screen {} screen }
+    regsub -all {[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}} $screen {<UUID>} screen
+    regsub -all {\m[0-9]{1,3}(\.[0-9]{1,3}){3}\M} $screen {<IPv4>} screen
+    regsub -all {\m[A-Za-z0-9+/_=]{32,}} $screen {<已隐藏>} screen
+    regsub -all -line {^([A-Z][a-z]{2} [ 0-9]{2} [0-9:]{8}) [^ ]+ } $screen {\1 server } screen
+    puts "\n===== $label ====="
+    puts [string map {"\r" ""} $screen]
+}
+proc require {screen texts stage} {
+    regsub -all {\x1b\[[0-9;?]*[A-Za-z]} $screen {} screen
+    foreach text $texts {
+        if {[string first $text $screen] < 0} { fail "$stage 缺少“$text”\n$screen" }
+    }
+    foreach text {{（输入 0 返回）} 二进制=true {Created symlink}} {
+        if {[string first $text $screen] >= 0} { fail "$stage 仍有“$text”" }
+    }
+}
+# 选一项，等到 pattern，核对必须出现的文字并打印。
+proc open_page {value pattern label texts} {
+    choose $value
+    set screen [wait_for $pattern $label]
+    require $screen $texts $label
+    show $label $screen
+    return $screen
+}
+# 结果页：打印后按回车，回到 back。
+proc result {value label texts back} {
+    global pause
+    set screen [open_page $value $pause $label $texts]
+    choose ""
+    wait_for $back "page after $label"
+    return $screen
+}
+proc finish {} {
+    choose 0
+    wait_for {已退出} "menu exit"
+    expect {
+        eof {}
+        timeout { fail "menu did not exit" }
+    }
+    set result [wait]
+    if {[lindex $result 2] != 0 || [lindex $result 3] != 0} { fail "menu exited unsuccessfully: $result" }
+}
+
+proc browse {home} {
+    global main services pause update
+    show "主界面" $home
+    set screen [open_page 2 {  请选择: } "2) 核心版本管理" {
+        "核心版本管理 (shoes)" "当前版本: " "稳定版本: v" "上游版本: " "1) 更新 shoes" "2) 重新获取版本" "0) 返回"
+    }]
+    if {$update ne ""} {
+        require $home [list "提示: 脚本有新版本 v$update，可在菜单选择「检查脚本更新」" "11) 检查脚本更新 \[有更新 v$update\]"] "main menu"
+        require $screen [list "上游版本: v$update（GitHub 最新，未经 ping-rust 验证）"] "core page"
+    }
+    open_page 1 {  请选择: } "2) → 1) 更新 shoes：选版本" {
+        "shoes 版本选择" "当前版本: " "1) 稳定版 (v" "2) 源码编译 (v" "0) 返回"
+    }
+    open_page 1 {请确认是否继续？ \[y/N\]: } "2) → 1) → 1) 更新前的说明（回答 n）" {
+        "危险操作检测！" "操作类型：更新 shoes 内核（稳定版 v" "影响范围：" "风险评估："
+    }
+    choose n
+    wait_for "已取消.*?$pause" "declined update"
+    choose ""
+    wait_for {核心版本管理 \(shoes\).*?  请选择: } "core page after declining"
+    choose 1
+    wait_for {shoes 版本选择.*?  请选择: } "version page again"
+    choose 0
+    wait_for {核心版本管理 \(shoes\).*?  请选择: } "core page after 0"
+    choose 0
+    wait_for $main "main after core"
+
+    open_page 7 {  请选择: } "7) 管理协议服务" {
+        "协议服务管理" "已安装协议概览" "shoes 协议 (共享服务):" "1) 重启所有服务" "2) 停止所有服务"
+        "3) 启动所有服务" "4) 查看服务状态" "5) 启用开机自启" "6) 禁用开机自启" "7) 备份配置" "8) 恢复配置"
+    }
+    result 4 "7) → 4) 查看服务状态（已停止）" { "服务状态" "● shoes 服务 - 已停止" "开机自启: " } $services
+    choose 8
+    wait_for {备份文件路径: } "restore path"
+    choose /nonexistent/shoes-backup.tar.gz
+    wait_for {✗ 无法读取文件.*?备份文件路径: } "restore path retry"
+    choose 0
+    wait_for $services "services after restore cancel"
+    choose 0
+    wait_for $main "main after services"
+
+    choose 9
+    set screen [wait_for {确认开启 BBR 优化\? \[Y/n\]: |卸载 BBR 优化.*?  请选择: |不支持 BBR.*?按回车继续\.\.\.} "BBR page"]
+    require $screen { "BBR 网络优化" } "BBR page"
+    show "9) BBR 网络优化（不改动）" $screen
+    if {[string first {不支持 BBR} $screen] >= 0} {
+        choose ""
+    } else {
+        require $screen { "系统信息" "内核版本: " "内存大小: " "CPU核心数: " "虚拟化类型: " "当前状态" "拥塞控制: " "队列调度: " } "BBR page"
+        choose [expr {[string first {[Y/n]} $screen] >= 0 ? "n" : "0"}]
+    }
+    wait_for $main "main after BBR"
+
+    open_page 10 {  请选择: } "10) 查看运行日志" {
+        "运行日志" "1) 查看服务日志 (最近 50 行)" "2) 实时跟踪服务日志" "0) 返回"
+    }
+    choose 0
+    wait_for $main "main after logs"
+
+    choose 11
+    set screen [wait_for {按回车继续\.\.\.|是否更新\? \[Y/n\]: } "self-update page"]
+    require $screen { "脚本更新" "当前版本: v" "检查最新版本..." "最新版本: v" } "self-update page"
+    show "11) 检查脚本更新" $screen
+    if {[string first {[Y/n]} $screen] >= 0} {
+        choose n
+        wait_for $pause "declined self-update"
+    } else {
+        require $screen { "✓ 已是最新版本" } "self-update page"
+    }
+    choose ""
+    wait_for $main "main after self-update"
+
+    open_page 12 {确认卸载\? \[y/N\]: } "12) 完全卸载（回答 n）" { "完全卸载" "节点配置会保留" }
+    choose n
+    wait_for $pause "declined uninstall"
+    choose ""
+    wait_for $main "main after uninstall"
+    finish
+}
+
+proc act {bbr} {
+    global main services pause timeout
+    open_page 7 {  请选择: } "7) 管理协议服务（同一协议有多个端口）" { "VLESS-REALITY - 端口: 2 个实例" "├─ 端口 " }
+    result 3 "7) → 3) 启动所有服务" { "▸ 启动所有服务..." "✓ 所有服务已启动" } $services
+    result 4 "7) → 4) 查看服务状态（运行中）" { "● shoes 服务 - 运行中" "└ VLESS-REALITY" "└ SOCKS5" } $services
+    choose 0
+    wait_for $main "main before updating shoes"
+
+    # 真的更新一次：CI 手动放的 shoes 没有来源记录，说明里要写清楚；服务正在运行，更新后要重启。
+    set core {核心版本管理 \(shoes\).*?  请选择: }
+    choose 2
+    wait_for $core "core page"
+    choose 1
+    wait_for {shoes 版本选择.*?  请选择: } "version page"
+    open_page 1 {请确认是否继续？ \[y/N\]: } "2) → 1) → 1) 来源不明时的说明" { "风险评估：无法确认当前 shoes 的安装来源" }
+    set timeout 300
+    result y "2) → 1) → 1) 更新完成" { "▸ 更新 shoes (版本 v" "✓ shoes 内核已更新: v" } $core
+    set timeout 60
+    result 2 "2) → 2) 重新获取版本" { "▸ 重新获取版本..." "✓ 版本信息已更新" } $core
+    # 重画的页面要带上刚记录的版本和刚查到的上游版本。
+    choose 1
+    wait_for {shoes 版本选择.*?当前版本: v[0-9].*?  请选择: } "version page after updating"
+    choose 0
+    show "2) 核心版本管理（更新并重新获取版本后）" [set screen [wait_for $core "core page after updating"]]
+    if {![regexp {当前版本: v[0-9][^\r\n]*\r?\n *稳定版本: v[0-9][^\r\n]*\r?\n *上游版本: v[0-9]} $screen]} {
+        fail "更新后的版本没有显示：$screen"
+    }
+    choose 0
+    wait_for $main "main after core"
+
+    choose 7
+    wait_for $services "services after updating shoes"
+    result 4 "7) → 4) 更新 shoes 后仍在运行" { "● shoes 服务 - 运行中" } $services
+    result 1 "7) → 1) 重启所有服务" { "▸ 重启所有服务..." "✓ 所有服务已重启" } $services
+    result 5 "7) → 5) 启用开机自启" { "✓ 开机自启已启用" } $services
+    result 4 "7) → 4) 启用自启后" { "运行中" "开机自启: 已启用" } $services
+    # 只改自启，不停服务。
+    result 6 "7) → 6) 禁用开机自启" { "✓ 开机自启已禁用" } $services
+    result 4 "7) → 4) 禁用自启后仍在运行" { "● shoes 服务 - 运行中" "开机自启: 未启用" } $services
+    set screen [result 7 "7) → 7) 备份配置" { "✓ 备份已创建: /" "请妥善保管" } $services]
+    if {![regexp {备份已创建: (/[^\r\n\x1b]+)} $screen -> archive]} { fail "没有备份路径" }
+    choose 8
+    wait_for {备份文件路径: } "restore path"
+    open_page $archive {确认恢复\? \[y/N\]: } "7) → 8) 恢复配置：确认" { "恢复会替换当前的全部节点和配置" }
+    result y "7) → 8) 恢复配置：完成" { "▸ 恢复配置..." "✓ 配置已恢复" "原配置保留在: /etc/shoes.pre-restore-" } $services
+    result 2 "7) → 2) 停止所有服务" { "▸ 停止所有服务..." "✓ 所有服务已停止" } $services
+    result 4 "7) → 4) 停止后" { "● shoes 服务 - 已停止" } $services
+    choose 0
+    wait_for $main "main after services"
+
+    choose 10
+    wait_for {运行日志.*?  请选择: } "logs page"
+    result 1 "10) → 1) 服务日志" { "shoes 服务日志 (最近 50 行):" "shoes.service" } $main
+    choose 10
+    wait_for {运行日志.*?  请选择: } "logs page again"
+    choose 2
+    set screen [wait_for {实时跟踪日志 \(Ctrl\+C 退出\):.*?shoes\.service[^\r\n]*\r?\n} "following logs"]
+    show "10) → 2) 实时跟踪服务日志" $screen
+    # Ctrl+C 只结束跟踪，直接回到主菜单。
+    send -- "\003"
+    wait_for $main "main after following logs"
+
+    choose 9
+    if {$bbr eq "bbr"} {
+        wait_for {确认开启 BBR 优化\? \[Y/n\]: } "BBR confirmation"
+        set screen [result "" "9) BBR 网络优化：开启" {
+            "▸ 加载 BBR 模块..." "▸ 应用配置..." "✓ 配置已生效" "优化结果" "拥塞控制: bbr" "队列调度: fq" "✓ BBR 优化已成功启用!"
+        } $main]
+        if {[string first "盖掉 BBR" $screen] >= 0} { fail "没有冲突的设置却提醒会被盖掉：$screen" }
+        open_page 9 {  请选择: } "9) BBR 网络优化：已启用" { "✓ BBR 已启用" "1) 重新优化 (更新参数)" "2) 卸载 BBR 优化" }
+        # 排在后面的文件改了同一个设置：这次照样生效，但要提醒重启后会被盖掉。
+        set conflict /etc/sysctl.d/99-zz-menu-e2e.conf
+        set file [open $conflict w]
+        puts $file "net.ipv4.tcp_congestion_control = cubic"
+        close $file
+        result 1 "9) → 1) 重新优化（另一个文件会盖掉 BBR）" {
+            "✓ BBR 优化已成功启用!"
+            "! /etc/sysctl.d/99-zz-menu-e2e.conf 里的 net.ipv4.tcp_congestion_control=cubic 会在重启后盖掉 BBR 设置，请删掉那一行"
+        } $main
+        file delete $conflict
+        choose 9
+        wait_for {2\) 卸载 BBR 优化.*?  请选择: } "BBR page before removing"
+        result 2 "9) → 2) 卸载 BBR 优化" { "▸ 卸载 BBR 优化配置..." "✓ BBR 优化配置已移除，系统恢复默认设置" } $main
+    } else {
+        wait_for {确认开启 BBR 优化\? \[Y/n\]: } "BBR confirmation"
+        result "" "9) BBR 网络优化：内核没有 BBR" { "✗ 当前内核未提供 BBR" } $main
+    }
+
+    choose 12
+    wait_for {确认卸载\? \[y/N\]: } "uninstall confirmation"
+    set screen [open_page y $pause "12) 完全卸载" {
+        "▸ 停止所有服务..." "▸ 删除服务文件..." "▸ 删除 shoes..." "▸ 删除快捷命令..." "✓ 卸载完成"
+        "已保留的内容:" "/etc/shoes" "执行以下命令完全删除:" "rm -rf /etc/shoes"
+    }]
+    require $screen { "/etc/shoes.pre-restore-" } "uninstall result"
+    choose ""
+    show "主界面（卸载后）" [wait_for $main "main after uninstall"]
+
+    # 节点配置还在：从菜单重装 shoes 再启动，没有 unit 也要能起来；最后再卸载一次。
+    choose 7
+    wait_for $services "services without shoes"
+    result 2 "7) → 2) 卸载后停止" { "✗ shoes 服务还没有安装" } $services
+    result 3 "7) → 3) 卸载后启动" { "✗ shoes 未安装，请先在主菜单 2) 核心版本管理 (shoes) 安装" } $services
+    choose 0
+    wait_for $main "main before reinstalling"
+    open_page 2 {  请选择: } "2) 核心版本管理（未安装）" { "当前版本: 未安装" "1) 安装 shoes" }
+    choose 1
+    wait_for {shoes 版本选择.*?  请选择: } "version page for installing"
+    open_page 1 {请确认是否继续？ \[y/N\]: } "2) → 1) → 1) 安装前的说明" { "操作类型：安装 shoes 内核（稳定版 v" "不会启动服务" }
+    set timeout 300
+    result y "2) → 1) → 1) 安装完成" { "▸ 安装 shoes (版本 v" "✓ shoes 内核已安装: v" "3) 启动所有服务" } $core
+    set timeout 60
+    choose 0
+    wait_for $main "main after reinstalling"
+    choose 7
+    wait_for $services "services after reinstalling"
+    result 3 "7) → 3) 重装后启动" { "✓ 所有服务已启动" } $services
+    result 4 "7) → 4) 重装后的状态" { "● shoes 服务 - 运行中" "开机自启: 已启用" } $services
+    choose 0
+    wait_for $main "main before the last uninstall"
+    choose 12
+    wait_for {确认卸载\? \[y/N\]: } "last uninstall confirmation"
+    result y "12) 再次卸载" { "✓ 卸载完成" } $main
+    open_page 12 $pause "12) 没有安装时" { "! 未安装" }
+    choose ""
+    wait_for $main "main after the last uninstall"
+    finish
+}
+
+spawn $binary
+set home [wait_for $main "main menu"]
+switch -- $mode {
+    browse { browse $home }
+    act { act $option }
+    default { fail "unknown mode $mode" }
+}

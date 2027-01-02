@@ -636,8 +636,9 @@ send_choice 0
 main_menu
 send_choice 2
 expect_or_fail {核心版本管理 \(shoes\)\r?\n} "core version menu"
-expect_or_fail {  1\) 安装 ping-rust 已验证版本（推荐）\r?\n  2\) 安装 shoes 最新 GitHub Release（高级）\r?\n  3\) 检查更新状态\r?\n  0\) 返回} "core version items"
-expect_or_fail {请选择 \[0-3\]: } "core version prompt"
+expect_or_fail {当前版本: [^\r\n]+\r?\n    稳定版本: v[0-9][^\r\n]*\r?\n    上游版本: [^\r\n]+\r?\n} "core versions"
+expect_or_fail {  1\) 更新 shoes\r?\n  2\) 重新获取版本\r?\n  0\) 返回\r?\n} "core version items"
+expect_or_fail {  请选择: } "core version prompt"
 send_choice 0
 main_menu
 send_choice 8

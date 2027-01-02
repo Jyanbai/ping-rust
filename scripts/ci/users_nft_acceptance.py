@@ -23,6 +23,7 @@ import time
 import urllib.parse
 
 PRS = "/usr/local/bin/ping-rust"
+SHOES = "/usr/local/bin/shoes"
 NS = "prs-users"
 HOST4 = "10.210.0.1"
 CLIENTS4 = ["10.210.0.2", "10.210.0.3", "10.210.0.4"]
@@ -89,6 +90,10 @@ def user_by_id(node):
             if user["id"] == node:
                 return user
     raise SystemExit(f"找不到节点 {node}")
+
+
+def monotonic(key, unit):
+    return int(run("systemctl", "show", "-p", key, "--value", unit, quiet=True).stdout.strip())
 
 
 def tables():
@@ -476,6 +481,7 @@ def full():
 
     log("卸载保留配置，重装后恢复定时器和规则")
     shutil.copy2(PRS, "/tmp/ping-rust-reinstall")
+    shutil.copy2(SHOES, "/tmp/shoes-reinstall")
     run(PRS, "uninstall")
     expect(not tables() & {"ping_rust_traffic", "ping_rust_control"}, "卸载时删除 nftables 表")
     expect(not os.path.exists("/etc/systemd/system/ping-rust-users.timer"), "卸载时删除定时器")
@@ -483,6 +489,37 @@ def full():
     run("/tmp/ping-rust-reinstall", "install-self", "--install-dir", "/usr/local/bin", "--quiet", "--no-bootstrap")
     expect(os.path.exists("/etc/systemd/system/ping-rust-users.timer"), "重装后重建定时器")
     expect(tables() >= {"ping_rust_traffic", "ping_rust_control"}, "重装后重建规则")
+
+    add_node = [
+        "add", "socks5",
+        "--port", "1085",
+        "--name", "after-uninstall",
+        "--server-address", HOST4,
+        "--yes", "--plain",
+    ]
+    add_user = ["users", "add", "--node", "base", "--name", "zoe"]
+    for first, arguments in (("节点", add_node), ("用户", add_user)):
+        log(f"卸载后直接添加{first}，先恢复定时器和规则再启动 shoes")
+        run(PRS, "uninstall")
+        expect(not os.path.exists("/etc/systemd/system/ping-rust-users.timer"), "再次卸载时删除定时器")
+        shutil.copy2("/tmp/shoes-reinstall", SHOES)
+        added = run("/tmp/ping-rust-reinstall", *arguments)
+        expect("定时器" not in added.stdout, "恢复定时器的提示不混进标准输出")
+        expect("Created symlink" not in added.stderr, "不打印 systemd 的英文提示")
+        expect(tables() >= {"ping_rust_traffic", "ping_rust_control"}, f"添加{first}时重建规则")
+        timer = monotonic("ActiveEnterTimestampMonotonic", "ping-rust-users.timer")
+        shoes = monotonic("ExecMainStartTimestampMonotonic", "shoes.service")
+        expect(0 < timer <= shoes, f"定时器（{timer}）在 shoes（{shoes}）启动之前恢复")
+
+    log("卸载后用 install 重装，手动启动的服务也开机自启")
+    run(PRS, "uninstall")
+    installed = run("/tmp/ping-rust-reinstall", "install")
+    expect("设为开机自启" in installed.stdout, "说明已设为开机自启")
+    expect(os.path.exists("/etc/systemd/system/ping-rust-users.timer"), "install 重装后重建定时器")
+    expect(tables() >= {"ping_rust_traffic", "ping_rust_control"}, "install 重装后重建规则")
+    run("/tmp/ping-rust-reinstall", "service", "start")
+    for query in ("is-active", "is-enabled"):
+        expect(run("systemctl", query, "shoes.service", check=False).returncode == 0, f"shoes {query}")
     log("全部通过")
 
 

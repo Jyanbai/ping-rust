@@ -141,13 +141,13 @@ pub(crate) fn ensure_installed_for(
     if changed {
         systemctl(&["daemon-reload"])?;
     }
-    systemctl(&["enable", RESTORE_SERVICE])?;
+    systemctl(&["--quiet", "enable", RESTORE_SERVICE])?;
     if auto_sync {
-        systemctl(&["enable", SYNC_TIMER])?;
+        systemctl(&["--quiet", "enable", SYNC_TIMER])?;
         // 改了间隔要重启定时器才按新间隔计算。
         systemctl(&["restart", SYNC_TIMER])
     } else {
-        systemctl(&["disable", "--now", SYNC_TIMER])
+        systemctl(&["--quiet", "disable", "--now", SYNC_TIMER])
     }
 }
 
@@ -160,7 +160,7 @@ pub(crate) fn remove() -> Result<bool> {
     utils::require_linux_root()?;
     for unit in [SYNC_TIMER, RESTORE_SERVICE] {
         if unit_path(unit).exists() {
-            systemctl(&["disable", "--now", unit])?;
+            systemctl(&["--quiet", "disable", "--now", unit])?;
         }
     }
     for unit in units {

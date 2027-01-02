@@ -37,7 +37,8 @@ DOMAIN_E = "e.acme-e2e.test"
 DOMAIN_F = "f.acme-e2e.test"
 DOMAIN_FAIL = "fail.acme-e2e.test"
 SERVER = "127.0.0.1"
-PORTS = {"a": 24601, "b": 24602, "c": 24603, "fail": 24604, "d": 24605, "e": 24606, "f": 24607}
+PORTS = {"a": 24601, "b": 24602, "c": 24603, "fail": 24604, "d": 24605, "e": 24606, "f": 24607,
+         "after": 24608}
 FAULT_DROPIN = Path("/etc/systemd/system/shoes.service.d/acme-activation-fault.conf")
 FAULT_MARKER = Path("/dev/shm/ping-rust-acme-activation-fault")
 
@@ -640,7 +641,36 @@ def verify_old_release_reads_state():
         assert result.returncode == 0, (args, result.stdout, result.stderr)
 
 
+SERVICE_MENU = r"协议服务管理[\s\S]*?  请选择: "
+
+
+def start_services_from_menu():
+    child = menu()
+    step(child, MAIN_MENU, "main menu")
+    child.sendline("7")
+    step(child, SERVICE_MENU, "service menu")
+    child.sendline("3")
+    step(child, "所有服务已启动", "starting services")
+    step(child, "按回车继续", "start result page")
+    child.sendline("")
+    step(child, SERVICE_MENU, "service menu after starting")
+    child.sendline("0")
+    step(child, MAIN_MENU, "main menu after starting")
+    child.sendline("0")
+    finish_menu(child, "exit after starting services")
+
+
+def timer_running():
+    return TIMER.is_file() and all(
+        sh("systemctl", query, "--quiet", "ping-rust-acme.timer", check=False).returncode == 0
+        for query in ("is-enabled", "is-active"))
+
+
 def verify_uninstall():
+    shoes = Path("/usr/local/bin/shoes")
+    saved_shoes = WORK / "shoes.saved"
+    shutil.copy2(shoes, saved_shoes)
+
     section("uninstall removes the timer and keeps certificates")
     run("uninstall")
     assert not TIMER.exists() and not SERVICE.exists()
@@ -649,6 +679,23 @@ def verify_uninstall():
     section("status points to the fix while nodes still use automatic certificates")
     status = run("acme", "status").stdout
     assert "续期定时器：未安装" in status and "sudo prs acme renew" in status, status
+
+    section("starting the services from the menu after uninstall rebuilds the timer")
+    shutil.copy2(saved_shoes, shoes)
+    start_services_from_menu()
+    assert timer_running(), "menu start did not rebuild the renewal timer"
+
+    section("adding a node first after uninstall rebuilds the timer too")
+    run("uninstall")
+    assert not TIMER.exists()
+    shutil.copy2(saved_shoes, shoes)
+    result = run("add", "socks5", "--name", "after-uninstall", "--port", str(PORTS["after"]),
+                 "--server-address", SERVER, "--yes", "--plain")
+    assert timer_running(), "adding a node did not rebuild the renewal timer"
+    # --plain 的标准输出只有链接，不能混进别的提示。
+    assert "定时器" not in result.stdout, "timer notice printed to stdout"
+    run("uninstall")
+    assert not TIMER.exists() and not SERVICE.exists()
 
     section("reinstalling ping-rust after uninstall (config kept) rebuilds the timer")
     install_dir = WORK / "reinstall"

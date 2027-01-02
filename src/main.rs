@@ -20,6 +20,7 @@ mod sni_probe;
 mod sudoku;
 mod users;
 mod utils;
+mod versions;
 mod vless_encryption;
 mod yaml;
 

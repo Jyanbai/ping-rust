@@ -2,7 +2,7 @@ use std::{
     collections::BTreeSet,
     fmt::Write as _,
     fs,
-    io::ErrorKind,
+    io::{self, ErrorKind, IsTerminal},
     net::{IpAddr, SocketAddr},
     path::Path,
     process::Command,
@@ -17,7 +17,8 @@ use crate::{installer, performance, utils};
 
 pub const SERVICE_NAME: &str = "shoes.service";
 const RESET_FAILED_COMMAND: &[&str] = &["reset-failed", SERVICE_NAME];
-const ENABLE_NOW_COMMAND: &[&str] = &["enable", "--now", SERVICE_NAME];
+/// `--quiet`：不让 systemd 的“Created symlink …”出现在菜单画面里，失败原因照常显示。
+const ENABLE_NOW_COMMAND: &[&str] = &["--quiet", "enable", "--now", SERVICE_NAME];
 const START_COMMAND: &[&str] = &["start", SERVICE_NAME];
 const RESTART_COMMAND: &[&str] = &["restart", SERVICE_NAME];
 /// 之前的 pin：ping-rust 换 pin 后，仍装着这些源码版本的节点继续使用热重载。
@@ -116,7 +117,7 @@ impl HotReloadReadiness {
     }
 }
 
-fn hot_reload_supported(shoes: &installer::ShoesProvenance) -> bool {
+pub(crate) fn hot_reload_supported(shoes: &installer::ShoesProvenance) -> bool {
     shoes.source == "verified-pin"
         && shoes.revision.as_deref().is_some_and(|revision| {
             revision == installer::verified_pin()
@@ -206,6 +207,8 @@ pub fn install_unit(enable_now: bool) -> Result<()> {
     let unit_exists = enable_now && Path::new(utils::SERVICE_FILE).exists();
     let was_active = unit_exists && systemctl_is_active()?;
     let was_failed = unit_exists && systemctl_is_failed()?;
+    // 正在运行却没有开机自启，是用户自己关掉的：改配置时不重新启用。
+    let autostart = !was_active || systemctl_is_enabled()?;
     utils::atomic_write(
         Path::new(utils::SERVICE_FILE),
         unit_contents().as_bytes(),
@@ -214,7 +217,9 @@ pub fn install_unit(enable_now: bool) -> Result<()> {
     systemctl(&["daemon-reload"])?;
     if enable_now {
         for command in activation_commands(was_active, was_failed) {
-            systemctl(command)?;
+            if autostart || command != ENABLE_NOW_COMMAND {
+                systemctl(command)?;
+            }
         }
     }
     Ok(())
@@ -236,6 +241,39 @@ pub fn restart_and_verify() -> Result<()> {
         thread::sleep(Duration::from_millis(750))
     })?;
     Ok(())
+}
+
+/// 启动已安装的服务并确认保持运行。
+pub(crate) fn start_and_verify() -> Result<()> {
+    utils::require_linux_root()?;
+    ensure_systemctl()?;
+    systemctl_after_reset(START_COMMAND)?;
+    verify_active_stable(systemctl_is_active, || {
+        thread::sleep(Duration::from_millis(750))
+    })
+}
+
+/// 只改开机自启，不启动也不停止服务（`prs service enable` / `disable` 会同时启动 / 停止）。
+pub(crate) fn set_autostart(enabled: bool) -> Result<()> {
+    utils::require_linux_root()?;
+    ensure_systemctl()?;
+    let action = if enabled { "enable" } else { "disable" };
+    systemctl(&["--quiet", action, SERVICE_NAME])
+}
+
+pub(crate) fn autostart_enabled() -> Result<bool> {
+    utils::require_linux()?;
+    ensure_systemctl()?;
+    // 没有 unit 时 systemctl 会把英文错误写到界面上，直接算未启用。
+    Ok(Path::new(utils::SERVICE_FILE).exists() && systemctl_is_enabled()?)
+}
+
+/// 服务异常退出（不是手动停止）。unit 设了失败后自动重启，反复重启时一直是 activating。
+pub(crate) fn has_failed() -> Result<bool> {
+    utils::require_linux()?;
+    ensure_systemctl()?;
+    let state = systemctl_show_value("ActiveState")?;
+    Ok(matches!(state.as_str(), "failed" | "activating"))
 }
 
 pub(crate) fn check_socks5_restart_scope() -> Result<()> {
@@ -717,7 +755,7 @@ pub fn restore_snapshot(snapshot: ServiceSnapshot) -> Result<()> {
     let path = Path::new(utils::SERVICE_FILE);
     if path.exists() {
         let _ = Command::new("systemctl")
-            .args(["disable", "--now", SERVICE_NAME])
+            .args(["--quiet", "disable", "--now", SERVICE_NAME])
             .status();
     }
     if let Some(contents) = snapshot.unit_contents {
@@ -729,10 +767,10 @@ pub fn restore_snapshot(snapshot: ServiceSnapshot) -> Result<()> {
 
     if path.exists() {
         if snapshot.was_enabled {
-            systemctl(&["enable", SERVICE_NAME])?;
+            systemctl(&["--quiet", "enable", SERVICE_NAME])?;
         } else {
             let _ = Command::new("systemctl")
-                .args(["disable", SERVICE_NAME])
+                .args(["--quiet", "disable", SERVICE_NAME])
                 .status();
         }
         if snapshot.was_active {
@@ -794,6 +832,28 @@ pub fn logs(lines: usize) -> Result<()> {
     Ok(())
 }
 
+/// 实时跟踪日志。Ctrl+C 只结束 journalctl，ping-rust 继续运行并回到菜单。
+pub(crate) async fn follow_logs() -> Result<()> {
+    utils::require_linux()?;
+    if !io::stdout().is_terminal() {
+        bail!("实时跟踪日志需要在终端里运行");
+    }
+    // 拿着这把锁时，主程序收到 Ctrl+C 不退出。
+    let _guard = crate::INTERRUPT_EXIT.lock().await;
+    let status = tokio::process::Command::new("journalctl")
+        .args(["-u", SERVICE_NAME, "--no-pager", "-n", "10", "-f"])
+        .status()
+        .await
+        .context("无法执行 journalctl")?;
+    // 同一个 Ctrl+C 也发给了主程序：等它处理完再放开锁，避免 journalctl 先退出时误退出菜单。
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    match status.code() {
+        // 被信号结束时没有退出码。
+        None | Some(0 | 130) => Ok(()),
+        Some(code) => bail!("journalctl 执行失败（退出码：{code}）"),
+    }
+}
+
 pub fn uninstall_unit() -> Result<bool> {
     utils::require_linux_root()?;
     ensure_systemctl()?;
@@ -802,7 +862,7 @@ pub fn uninstall_unit() -> Result<bool> {
         return Ok(false);
     }
 
-    systemctl(&["disable", "--now", SERVICE_NAME])?;
+    systemctl(&["--quiet", "disable", "--now", SERVICE_NAME])?;
     fs::remove_file(path).context("删除 systemd unit 失败")?;
     systemctl(&["daemon-reload"])?;
     Ok(true)

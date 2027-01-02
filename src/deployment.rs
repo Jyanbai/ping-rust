@@ -86,6 +86,7 @@ pub async fn generate_and_activate(request: GenerationRequest) -> Result<Generat
             || (request.protocol == config::Protocol::VlessEnc && request.options.sudoku.is_some()),
     )
     .await?;
+    crate::cli::restore_timers(false);
     let lock = utils::exclusive_lock(Path::new(utils::LOCK_FILE))?;
     let service_snapshot = service::capture_snapshot()?;
     let hot_reload_snapshot = capture_reload_readiness(&service_snapshot).filter(|snapshot| {
@@ -203,6 +204,7 @@ pub async fn update_and_activate(id: Uuid, change: ProfileChange) -> Result<Gene
         needs_sudoku || matches!(&change, ProfileChange::Sudoku(Some(_))),
     )
     .await?;
+    crate::cli::restore_timers(false);
     let lock = utils::exclusive_lock(Path::new(utils::LOCK_FILE))?;
     let service_snapshot = service::capture_snapshot()?;
     let observable_port_change = matches!(&change, ProfileChange::Port(_));
@@ -360,6 +362,7 @@ pub async fn delete_and_activate(id: Uuid) -> Result<config::ManagedProfile> {
 
 pub async fn update_chain_proxy(change: ChainProxyChange) -> Result<config::ManagedState> {
     utils::require_linux_root()?;
+    crate::cli::restore_timers(false);
     let lock = utils::exclusive_lock(Path::new(utils::LOCK_FILE))?;
     let service_snapshot = service::capture_snapshot()?;
     let mut result = config::update_chain_proxy_locked(change, lock).await?;

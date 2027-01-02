@@ -130,6 +130,11 @@ pub(crate) fn is_older_than_pin(current: &str) -> bool {
     }
 }
 
+/// 上游版本是否比 ping-rust 内置的已验证版本新；只用来显示，不会据此安装。
+pub(crate) fn is_newer_than_pin(upstream: &Version) -> bool {
+    release_version(SHOES_RELEASE_TAG).is_some_and(|pin| *upstream > pin)
+}
+
 pub fn downgrade_allowed(current: Option<&str>, target: Option<&str>, allow: bool) -> bool {
     if allow {
         return true;

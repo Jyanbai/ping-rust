@@ -692,11 +692,11 @@ pub(crate) fn restore_timer(binary: &Path) -> Result<bool> {
     Ok(true)
 }
 
-/// 安装类命令里调用：成功时提示一行，失败只警告，不让安装失败。
-pub(crate) fn restore_timer_after_install(binary: &Path) {
+/// 安装类命令里和启动 shoes 之前调用：成功时只在 `announce` 为真时提示一行，失败只警告。
+pub(crate) fn restore_timer_after_install(binary: &Path, announce: bool) {
     match restore_timer(binary) {
-        Ok(true) => println!("还有节点使用自动证书，已重新安装续期定时器"),
-        Ok(false) => {}
+        Ok(true) if announce => println!("还有节点使用自动证书，已重新安装续期定时器"),
+        Ok(_) => {}
         Err(error) => eprintln!(
             "警告：重新安装证书续期定时器失败：{error:#}；可以稍后运行 sudo prs acme renew 重试"
         ),

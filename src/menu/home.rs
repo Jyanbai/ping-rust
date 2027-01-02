@@ -214,14 +214,19 @@ pub(super) fn system_line(os_release: Option<&str>, kernel: Option<&str>) -> Str
     format!("  系统: {os} | {kernel}")
 }
 
-/// 原版“核心: … 版本[可更新]”。ping-rust 只有 shoes，只和内置的已验证版本比，不联网。
-pub(super) fn core_line(version: Option<&str>, installed: bool) -> String {
-    let current = match version {
+/// shoes 当前版本的写法：未安装、未知或带 v 的版本号。
+pub(super) fn core_version(version: Option<&str>, installed: bool) -> String {
+    match version {
         _ if !installed => "未安装".to_owned(),
         None => "未知".to_owned(),
         Some(value) if value.starts_with(|c: char| c.is_ascii_digit()) => format!("v{value}"),
         Some(value) => value.to_owned(),
-    };
+    }
+}
+
+/// 原版“核心: … 版本[可更新]”。ping-rust 只有 shoes，只和内置的已验证版本比，不联网。
+pub(super) fn core_line(version: Option<&str>, installed: bool) -> String {
+    let current = core_version(version, installed);
     let update = version
         .filter(|_| installed)
         .is_some_and(crate::installer::is_older_than_pin);
@@ -232,11 +237,28 @@ pub(super) fn core_line(version: Option<&str>, installed: bool) -> String {
     line
 }
 
+/// 原版版本信息下面的提示，只在有新版本时出现。
+fn update_hint(version: &str) -> String {
+    format!("提示: 脚本有新版本 v{version}，可在菜单选择「检查脚本更新」")
+}
+
+/// 菜单项文字；有新版本时照原版在“检查脚本更新”后面加标记。
+fn item_label(label: &str, action: Action, update: Option<&str>) -> String {
+    match update {
+        Some(version) if action == SelfUpdate => {
+            format!("{label} {}", format!("[有更新 v{version}]").yellow())
+        }
+        _ => label.to_owned(),
+    }
+}
+
 /// 画主界面（清屏、横幅、系统与核心、状态、菜单），返回这次画的是哪张菜单。
+/// `update` 是缓存里查到的 ping-rust 新版本。
 pub(super) fn draw(
     state: &Result<config::ManagedState>,
     service: Service,
     diagnostics: Option<&(String, String)>,
+    update: Option<&str>,
 ) -> Result<&'static [Entry]> {
     ui::header("服务端管理")?;
     let os_release = std::fs::read_to_string("/etc/os-release").ok();
@@ -251,6 +273,9 @@ pub(super) fn draw(
     match core.strip_suffix(" [可更新]") {
         Some(base) => println!("{}{}", base.dimmed(), " [可更新]".bright_yellow()),
         None => println!("{}", core.dimmed()),
+    }
+    if let Some(version) = update {
+        ui::ask(&update_hint(version));
     }
     println!();
     for line in status_lines(state, service) {
@@ -268,7 +293,7 @@ pub(super) fn draw(
     };
     for entry in menu {
         match entry {
-            Item(key, label, _) => ui::item(key, label),
+            Item(key, label, action) => ui::item(key, item_label(label, *action, update)),
             Group => ui::group_line(),
         }
     }
@@ -394,6 +419,23 @@ mod tests {
         assert_eq!(core_line(None, true), "  核心: shoes 未知");
         assert_eq!(core_line(Some("0.0.1"), false), "  核心: shoes 未安装");
         assert_eq!(core_line(Some("custom"), true), "  核心: shoes custom");
+    }
+
+    #[test]
+    fn a_new_version_adds_a_hint_and_marks_only_the_update_item() {
+        assert_eq!(
+            update_hint("0.3.9"),
+            "提示: 脚本有新版本 v0.3.9，可在菜单选择「检查脚本更新」"
+        );
+        assert_eq!(
+            plain(&item_label("检查脚本更新", SelfUpdate, Some("0.3.9"))),
+            "检查脚本更新 [有更新 v0.3.9]"
+        );
+        assert_eq!(item_label("检查脚本更新", SelfUpdate, None), "检查脚本更新");
+        assert_eq!(
+            item_label("核心版本管理 (shoes)", Core, Some("0.3.9")),
+            "核心版本管理 (shoes)"
+        );
     }
 
     fn profile(name: &str, port: u16) -> config::ManagedProfile {

@@ -444,7 +444,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::Bootstrap => {
             if !bootstrap_default_reality().await? {
                 println!("检测到已有 shoes 配置，跳过默认 VLESS-REALITY 部署。");
-                restore_acme_timer_for_current_binary();
+                restore_timers(true);
             }
             Ok(())
         }
@@ -456,9 +456,9 @@ pub async fn run(cli: Cli) -> Result<()> {
             let report = install_self::install(&install_dir, quiet)?;
             println!("安装成功：ping-rust {}", env!("CARGO_PKG_VERSION"));
             // 卸载时保留了配置、之后重新安装：还有节点使用自动证书就重建续期定时器。
-            crate::acme::restore_timer_after_install(&report.destination);
+            crate::acme::restore_timer_after_install(&report.destination, true);
             // 用过用户管理就重建流量同步定时器和 nftables 规则。
-            crate::users::restore_after_install(&report.destination);
+            crate::users::restore_after_install(&report.destination, true);
             if !no_bootstrap {
                 if !quiet {
                     println!("正在零输入部署默认 VLESS-REALITY（随机端口）...");
@@ -474,12 +474,24 @@ pub async fn run(cli: Cli) -> Result<()> {
         }
         Command::Install { method } => {
             let report = installer::install(method, false).await?;
+            // 卸载时保留了配置、之后重装：开机自启照旧打开。只手动启动服务的话，后面没有别的步骤会打开它。
+            let reinstalled = !Path::new(crate::utils::SERVICE_FILE).exists()
+                && Path::new(crate::utils::CONFIG_FILE).is_file();
             service::install_unit(false)?;
-            restore_acme_timer_for_current_binary();
+            if reinstalled {
+                service::set_autostart(true)?;
+            }
             println!("{} {}", "shoes 安装成功：".green(), report.version);
             println!("来源：{}", report.source);
             println!("路径：{}", report.destination.display());
-            println!("systemd unit 已写入；生成配置后再启动服务。");
+            // 安装结果一直拿着配置锁，恢复用户流量规则也要取这把锁：先放开，否则会一直等自己。
+            drop(report);
+            restore_timers(true);
+            if reinstalled {
+                println!("systemd unit 已写入并设为开机自启；已有节点配置，可以直接启动服务：sudo prs service start");
+            } else {
+                println!("systemd unit 已写入；生成配置后再启动服务。");
+            }
             Ok(())
         }
         Command::Generate(args) => {
@@ -751,6 +763,9 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::EnableBbr => {
             operations::enable_bbr()?;
             println!("{}", "BBR 已启用并验证生效。".green());
+            for setting in operations::bbr_overrides() {
+                eprintln!("警告：{setting} 会在重启后盖掉 BBR 设置，请删掉那一行");
+            }
             Ok(())
         }
         Command::Update {
@@ -1073,17 +1088,20 @@ fn write_plain_add_uri(
     Ok(())
 }
 
-/// 自动证书只用于需要 TLS 证书的协议，并且要有指向本机的域名。
-fn restore_acme_timer_for_current_binary() {
+/// 卸载时保留了配置、之后重装：重建续期定时器、用户流量同步定时器和流量规则。已经装着时什么都不做。
+/// 启动 shoes 之前调用，已停用的用户才不会在规则恢复前连上。会取配置锁，调用方不能已持有。
+/// `announce` 为假时成功不提示：`prs add` 的标准输出可能只有分享链接，菜单有自己的画法。
+pub(crate) fn restore_timers(announce: bool) {
     match std::env::current_exe() {
         Ok(binary) => {
-            crate::acme::restore_timer_after_install(&binary);
-            crate::users::restore_after_install(&binary);
+            crate::acme::restore_timer_after_install(&binary, announce);
+            crate::users::restore_after_install(&binary, announce);
         }
         Err(error) => eprintln!("警告：无法确定 ping-rust 的路径，没有检查证书续期定时器：{error}"),
     }
 }
 
+/// 自动证书只用于需要 TLS 证书的协议，并且要有指向本机的域名。
 fn validate_acme_args(args: &AddArgs) -> Result<()> {
     if !args.acme {
         return Ok(());
@@ -1882,118 +1900,27 @@ fn should_exit_after_self_update(report: &self_update::UpdateReport) -> bool {
     matches!(report, self_update::UpdateReport::Updated { .. })
 }
 
-fn ping_version_status(current: &str, latest_tag: &str) -> &'static str {
-    match (
-        semver::Version::parse(current),
-        semver::Version::parse(latest_tag.trim_start_matches('v')),
-    ) {
-        (Ok(current), Ok(latest)) if latest > current => "有更新",
-        (Ok(_), Ok(_)) => "已是最新",
-        _ => "Release tag 无法解析",
-    }
-}
-
-fn upstream_drift(pin: &str, head: &str) -> bool {
-    pin != head
-}
-
-pub async fn print_update_status() -> Result<()> {
-    #[derive(serde::Deserialize)]
-    struct ReleaseTag {
-        tag_name: String,
-    }
-    #[derive(serde::Deserialize)]
-    struct CommitSha {
-        sha: String,
-    }
-
-    let ping_latest = async {
-        Ok::<_, anyhow::Error>(
-            crate::github_api::get::<ReleaseTag>(
-                "https://api.github.com/repos/Jyanbai/ping-rust/releases/latest",
-            )
-            .await?
-            .tag_name,
-        )
-    }
-    .await;
-    let shoes_latest = async {
-        Ok::<_, anyhow::Error>(
-            crate::github_api::get::<ReleaseTag>(
-                "https://api.github.com/repos/cfal/shoes/releases/latest",
-            )
-            .await?
-            .tag_name,
-        )
-    }
-    .await;
-    let upstream = async {
-        Ok::<_, anyhow::Error>(
-            crate::github_api::get::<CommitSha>(
-                "https://api.github.com/repos/cfal/shoes/commits/master",
-            )
-            .await?
-            .sha,
-        )
-    }
-    .await;
-    let installed = Path::new(crate::utils::SHOES_BIN).is_file();
-    let known = if installed {
-        installer::load_provenance()
-    } else {
-        Default::default()
-    };
-    println!("\nping-rust:");
-    println!("  当前：{}", env!("CARGO_PKG_VERSION"));
-    match ping_latest {
-        Ok(tag) => {
-            println!("  GitHub Latest：{tag}");
-            println!(
-                "  状态：{}",
-                ping_version_status(env!("CARGO_PKG_VERSION"), &tag)
-            );
-        }
-        Err(error) => println!("  GitHub Latest：查询失败（{error}）"),
-    }
-    println!("shoes:");
-    println!("  二进制：{}", if installed { "已安装" } else { "未安装" });
-    println!("  当前版本：{}", known.version.as_deref().unwrap_or("未知"));
-    match shoes_latest {
-        Ok(tag) => println!("  最新版本：{tag}"),
-        Err(error) => println!("  最新版本：查询失败（{error}）"),
-    }
-    println!("shoes upstream master:");
-    match upstream {
-        Ok(sha) => {
-            println!("  HEAD: {sha}");
-            println!(
-                "Upstream drift: {}",
-                if upstream_drift(installer::verified_pin(), &sha) {
-                    "detected"
-                } else {
-                    "none"
-                }
-            );
-        }
-        Err(error) => println!("  HEAD: 查询失败（{error}）"),
-    }
-    Ok(())
-}
-
 pub(crate) fn execute_service(action: ServiceAction) -> Result<()> {
     if matches!(action, ServiceAction::Status) && Path::new(crate::utils::STATE_FILE).exists() {
         let state = config::load_state().context("读取节点风险状态失败")?;
-        let now = time::OffsetDateTime::now_utc().unix_timestamp();
-        for profile in &state.profiles {
-            if let Some(warning) = profile.socks5_risk_warning() {
-                eprintln!("{warning}");
-            }
-            if let Some(warning) = profile.naive_certificate_warning(now) {
-                eprintln!("{}：{warning}", profile.name);
-            }
+        for warning in node_warnings(&state) {
+            eprintln!("{warning}");
         }
     }
     service::execute(action)
+}
+
+/// 查看服务状态时附带的节点风险：无认证的公网 SOCKS5、NaiveProxy 测试证书到期。
+pub(crate) fn node_warnings(state: &config::ManagedState) -> Vec<String> {
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let mut warnings = Vec::new();
+    for profile in &state.profiles {
+        warnings.extend(profile.socks5_risk_warning());
+        if let Some(warning) = profile.naive_certificate_warning(now) {
+            warnings.push(format!("{}：{warning}", profile.name));
+        }
+    }
+    warnings
 }
 
 pub(crate) async fn regenerate_test_certificate(id: Uuid) -> Result<()> {
@@ -2740,18 +2667,6 @@ mod tests {
         };
         assert!(!should_exit_after_self_update(&current));
         assert!(should_exit_after_self_update(&updated));
-    }
-
-    #[test]
-    fn update_status_comparison_is_fail_soft_and_drift_is_explicit() {
-        assert_eq!(ping_version_status("0.1.20", "v0.1.20"), "已是最新");
-        assert_eq!(ping_version_status("0.1.20", "v0.2.0"), "有更新");
-        assert_eq!(
-            ping_version_status("0.1.20", "latest"),
-            "Release tag 无法解析"
-        );
-        assert!(!upstream_drift("abc", "abc"));
-        assert!(upstream_drift("abc", "def"));
     }
 
     #[test]
