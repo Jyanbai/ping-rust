@@ -46,7 +46,7 @@ Documentation=https://github.com/Jyanbai/ping-rust
 
 [Service]
 Type=oneshot
-ExecStart={binary} users sync
+ExecStart={binary} users sync --timer
 "#
     ))
 }
