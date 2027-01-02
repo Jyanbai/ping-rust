@@ -389,6 +389,63 @@ fn names_follow_the_menu_and_texts_are_escaped() {
 }
 
 #[test]
+fn expiry_messages_say_who_and_when() {
+    let mut file = TelegramFile {
+        server_name: Some("香港".into()),
+        user_bot: true,
+        ..enabled()
+    };
+    file.users.entry(Uuid::nil()).or_default().binding = Some(Binding {
+        chat_id: 1001,
+        username: None,
+        bound_at: "2027-01-02 09:00:00".into(),
+        marks: Default::default(),
+    });
+    let mut texts = |user: &UserRecord, now: OffsetDateTime| -> Vec<String> {
+        collect(&mut file, &[subject(user)], 80, now)
+            .into_iter()
+            .map(|item| item.text)
+            .collect()
+    };
+    let server = "🔗 服务器: <code>香港</code>\n🌐 地址: <code>203.0.113.10</code>";
+    let mut alice = UserRecord {
+        expire_date: Some("2027-01-06".into()),
+        ..user("alice")
+    };
+    assert_eq!(
+        texts(&alice, at(3, 9, 0)),
+        [
+            format!(
+                "⚠️ <b>用户即将过期</b>\n{server}\n👤 用户: <code>alice</code>\n\
+                 📋 协议: VLESS-REALITY\n📅 到期: 2027-01-06\n⏰ 剩余: <b>3 天</b>"
+            ),
+            "⚠️ 账号即将到期\n用户：alice\n协议：VLESS-REALITY\n\
+             到期时间：2027-01-06\n剩余：3 天"
+                .to_owned(),
+        ]
+    );
+    let last_day = texts(&alice, at(6, 9, 0));
+    assert!(
+        last_day[0].ends_with("⏰ 剩余: <b>今天到期</b>")
+            && last_day[1].ends_with("剩余：今天到期"),
+        "{last_day:?}"
+    );
+    alice.disabled = Some(DisableReason::Expired);
+    assert_eq!(
+        texts(&alice, at(7, 0, 5)),
+        [
+            format!(
+                "🚫 <b>用户已过期禁用</b>\n{server}\n👤 用户: <code>alice</code>\n\
+                 📋 协议: VLESS-REALITY\n📅 到期: 2027-01-06"
+            ),
+            "🚫 账号已到期\n用户：alice\n协议：VLESS-REALITY\n\
+             到期时间：2027-01-06\n账号已自动禁用"
+                .to_owned(),
+        ]
+    );
+}
+
+#[test]
 fn account_report_shows_quota_expiry_and_state() {
     let mut alice = UserRecord {
         quota_bytes: 10 * GIB,

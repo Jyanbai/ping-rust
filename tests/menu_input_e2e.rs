@@ -682,6 +682,17 @@ fn check_telegram(directory: &Path) {
             .map(|message| message["text"].as_str().unwrap().to_owned())
             .collect()
     };
+    // 收到的消息原样打印出来，和菜单画面一起给人看。
+    let show = |title: &str, sent: &[Value]| {
+        for message in sent {
+            println!(
+                "===== Telegram 消息（发给 {}）：{title} =====\n{}\n",
+                message["chat_id"].as_str().unwrap_or_default(),
+                message["text"].as_str().unwrap_or_default()
+            );
+        }
+    };
+    show("测试发送、绑定", &sent);
     assert_eq!(
         texts("1000", &sent),
         ["🔔 测试消息 - ping-rust 流量监控已配置成功!"],
@@ -740,6 +751,7 @@ fn check_telegram(directory: &Path) {
     };
     prs(&["users", "quota", &id, "10"]);
     let sent = use_gigabytes(9);
+    show("流量告警", &sent);
     let admin = texts("1000", &sent).join("\n");
     assert!(
         admin.starts_with("⚠️ <b>流量告警</b>\n\n🔗 服务器: <code>E2E Server</code>")
@@ -753,6 +765,7 @@ fn check_telegram(directory: &Path) {
         ["⚠️ 流量提醒\n用户：default\n协议：SOCKS5\n已使用：9.00 GB\n总配额：10.00 GB\n使用率：90%"]
     );
     let sent = use_gigabytes(10);
+    show("流量用尽", &sent);
     assert!(texts("1000", &sent)
         .join("\n")
         .ends_with("用户已被自动禁用"));
@@ -763,7 +776,9 @@ fn check_telegram(directory: &Path) {
         settings["last_report"] = Value::from("2000-01-01");
     });
     prs(&["users", "sync"]);
-    let report = texts("1000", &telegram.take_sent()).join("\n");
+    let sent = telegram.take_sent();
+    show("每日报告", &sent);
+    let report = texts("1000", &sent).join("\n");
     for text in [
         "📊 <b>每日流量报告</b>",
         "❌ <b>default</b> (SOCKS5)\n   10.00 GB / 10.00 GB (100%)",
@@ -804,6 +819,29 @@ fn check_telegram(directory: &Path) {
         answer.starts_with("流量查询\n服务器：E2E Server\n用户：default\n协议：SOCKS5")
             && answer.contains("账号状态：流量用尽"),
         "{answer}"
+    );
+    println!("===== Telegram 消息（发给 1001）：/traffic 的回复 =====\n{answer}\n");
+
+    // 重置流量后恢复使用，不用通知；过了到期日再停用一次。
+    prs(&["users", "reset", &id]);
+    prs(&["users", "sync"]);
+    assert!(telegram.take_sent().is_empty(), "恢复使用也发了通知");
+    edit(&users_path, &|users| {
+        users["users"][&id]["expire_date"] = Value::from("2020-01-01");
+    });
+    prs(&["users", "sync"]);
+    let sent = telegram.take_sent();
+    show("到期停用", &sent);
+    let admin = texts("1000", &sent).join("\n");
+    assert!(
+        admin.starts_with("🚫 <b>用户已过期禁用</b>\n🔗 服务器: <code>E2E Server</code>")
+            && admin
+                .ends_with("👤 用户: <code>default</code>\n📋 协议: SOCKS5\n📅 到期: 2020-01-01"),
+        "{admin}"
+    );
+    assert_eq!(
+        texts("1001", &sent),
+        ["🚫 账号已到期\n用户：default\n协议：SOCKS5\n到期时间：2020-01-01\n账号已自动禁用"]
     );
 
     // 还原成没用过的样子。
