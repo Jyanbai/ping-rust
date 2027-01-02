@@ -1,6 +1,6 @@
 //! 主界面：照 vless-all-in-one 原版 `main_menu` 和 `show_status` 的画法与编号。
 //! 原版 6 订阅服务 ping-rust 没有，这个位置放 6 更改协议配置；原版 9 CF Tunnel、
-//! 10 端口转发也没有，删掉后后面的编号依次前移。4 用户管理留给用户管理 PR。
+//! 10 端口转发也没有，删掉后后面的编号依次前移。
 //! 导出客户端配置在 5 查看协议配置里（b），高级安装在 1 安装新协议里（a），
 //! 备份 / 恢复配置在 7 管理协议服务里。没有节点时照原版换短菜单，
 //! 并保留 7 管理协议服务（恢复备份）和完全卸载。
@@ -8,7 +8,10 @@
 use anyhow::Result;
 use colored::Colorize;
 
-use super::{input, ui};
+use super::{
+    input, ui,
+    view::{self, UserNames},
+};
 use crate::chain_proxy::{ChainProxyState, RouteTarget};
 use crate::config;
 
@@ -17,6 +20,7 @@ pub(super) enum Action {
     Install,
     Core,
     RemoveNode,
+    Users,
     View,
     Change,
     Services,
@@ -42,6 +46,7 @@ pub(super) const FULL_MENU: &[Entry] = &[
     Item(1, "安装新协议 (多协议共存)", Install),
     Item(2, "核心版本管理 (shoes)", Core),
     Item(3, "卸载指定协议", RemoveNode),
+    Item(4, "用户管理 (多用户/流量)", Users),
     Group,
     Item(5, "查看协议配置", View),
     Item(6, "更改协议配置", Change),
@@ -96,7 +101,11 @@ pub(super) enum Service {
 }
 
 /// 原版 `show_status`：状态、协议列表和分流。state 读不出来时只写一行原因。
-pub(super) fn status_lines(state: &Result<config::ManagedState>, service: Service) -> Vec<String> {
+pub(super) fn status_lines(
+    state: &Result<config::ManagedState>,
+    service: Service,
+    users: &UserNames,
+) -> Vec<String> {
     let state = match state {
         Ok(state) => state,
         Err(error) => {
@@ -112,15 +121,14 @@ pub(super) fn status_lines(state: &Result<config::ManagedState>, service: Servic
         Service::Stopped => format!("{} {}", "●".red(), "已停止".red()),
     };
     // 照原版：一个协议一行，同一协议多个端口用“, ”连起来，“已安装 (N个)”数的是协议。
-    // 协议名和 5) 查看协议配置 的列表同一套（view::protocol_name）。
-    let groups = super::view::groups(&state.profiles);
+    // 协议名和 5) 查看协议配置 的列表同一套（view::protocol_name）；用户节点的端口不写在这里。
+    let groups = view::groups(&state.profiles);
     let mut lines = vec![
         format!("  状态: {status}"),
         format!("  协议: {}", format!("已安装 ({}个)", groups.len()).cyan()),
     ];
     for group in &groups {
-        let ports = group
-            .members
+        let ports = view::listed(&state.profiles, group, users)
             .iter()
             .map(|index| state.profiles[*index].port.to_string())
             .collect::<Vec<_>>()
@@ -278,7 +286,7 @@ pub(super) fn draw(
         ui::ask(&update_hint(version));
     }
     println!();
-    for line in status_lines(state, service) {
+    for line in status_lines(state, service, &crate::users::node_names()) {
         println!("{line}");
     }
     if let Some((failure, guidance)) = diagnostics {
@@ -345,6 +353,7 @@ mod tests {
                 (1, "安装新协议 (多协议共存)"),
                 (2, "核心版本管理 (shoes)"),
                 (3, "卸载指定协议"),
+                (4, "用户管理 (多用户/流量)"),
                 (5, "查看协议配置"),
                 (6, "更改协议配置"),
                 (7, "管理协议服务"),
@@ -356,7 +365,7 @@ mod tests {
                 (0, "退出"),
             ]
         );
-        assert_eq!(parse(FULL_MENU, "4"), None, "4 号留给用户管理");
+        assert_eq!(parse(FULL_MENU, "4"), Some(Users));
         assert_eq!(parse(FULL_MENU, "12"), Some(Uninstall));
         assert_eq!(parse(FULL_MENU, "0"), Some(Exit));
         for invalid in ["", "13", "14", "-1", "a"] {
@@ -379,6 +388,7 @@ mod tests {
         );
         assert_eq!(parse(SHORT_MENU, "7"), Some(Services));
         assert_eq!(parse(SHORT_MENU, "12"), Some(Uninstall));
+        assert_eq!(parse(SHORT_MENU, "4"), None);
         assert_eq!(parse(SHORT_MENU, "5"), None);
         for entry in SHORT_MENU {
             if let Item(key, _, action) = entry {
@@ -457,11 +467,27 @@ mod tests {
         }
     }
 
+    fn no_users() -> UserNames {
+        UserNames::new()
+    }
+
+    #[test]
+    fn status_lines_list_only_the_original_ports_of_a_protocol_with_users() {
+        let state = config::ManagedState {
+            profiles: vec![profile("hy2-a", 40001), profile("hy2-alice", 20000)],
+            ..Default::default()
+        };
+        let users = UserNames::from([(state.profiles[1].id, "alice".to_owned())]);
+        let name = view::protocol_name(&state.profiles[0]);
+        let lines = status_lines(&Ok(state), Service::Running, &users);
+        assert_eq!(plain(&lines[2]), format!("    • {name} - 端口: 40001"));
+    }
+
     #[test]
     fn status_lines_follow_show_status_without_secrets() {
         let empty: Result<config::ManagedState> = Ok(Default::default());
         assert_eq!(
-            status_lines(&empty, Service::Running)
+            status_lines(&empty, Service::Running, &no_users())
                 .iter()
                 .map(|line| plain(line))
                 .collect::<Vec<_>>(),
@@ -470,15 +496,15 @@ mod tests {
         let broken: Result<config::ManagedState> =
             Err(anyhow::anyhow!("管理状态 JSON 已损坏\n请恢复备份"));
         assert_eq!(
-            plain(&status_lines(&broken, Service::Running)[0]),
+            plain(&status_lines(&broken, Service::Running, &no_users())[0]),
             "  状态: ✗ 无法读取（管理状态 JSON 已损坏 请恢复备份）"
         );
         let mut state = config::ManagedState {
             profiles: vec![profile("hy2-a", 40001), profile("hy2-b", 40002)],
             ..Default::default()
         };
-        let name = super::super::view::protocol_name(&state.profiles[0]);
-        let running = status_lines(&Ok(state.clone()), Service::Running)
+        let name = view::protocol_name(&state.profiles[0]);
+        let running = status_lines(&Ok(state.clone()), Service::Running, &no_users())
             .iter()
             .map(|line| plain(line))
             .collect::<Vec<_>>();
@@ -491,7 +517,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            plain(&status_lines(&Ok(state.clone()), Service::Stopped)[0]),
+            plain(&status_lines(&Ok(state.clone()), Service::Stopped, &no_users())[0]),
             "  状态: ● 已停止"
         );
         let chain = uuid::Uuid::new_v4();
@@ -514,12 +540,12 @@ mod tests {
                 target,
             });
         }
-        let lines = status_lines(&Ok(state.clone()), Service::Running);
+        let lines = status_lines(&Ok(state.clone()), Service::Running, &no_users());
         assert_eq!(plain(lines.last().unwrap()), "  分流: 3条规则→hk-1,屏蔽");
         state.chain_proxy.enabled = false;
         state.chain_proxy.rules[1].target =
             RouteTarget::RoundRobin(vec![chain, uuid::Uuid::new_v4()]);
-        let lines = status_lines(&Ok(state), Service::Running);
+        let lines = status_lines(&Ok(state), Service::Running, &no_users());
         assert_eq!(
             plain(lines.last().unwrap()),
             "  分流: 3条规则→2个节点 (已停用)"
@@ -598,7 +624,7 @@ mod tests {
             profiles: vec![profile],
             ..Default::default()
         };
-        let lines = status_lines(&Ok(state), Service::Running);
+        let lines = status_lines(&Ok(state), Service::Running, &no_users());
         let warning = plain(&lines[3]);
         assert!(warning.starts_with("      ! "), "{warning}");
         assert!(warning.contains(&full_menu_label(Change)), "{warning}");

@@ -793,6 +793,21 @@ impl ManagedProfile {
         }
     }
 
+    /// 添加用户时可以自己起密码的节点。UUID、SS2022 密钥和有多个用户的 AnyTLS 只能自动生成。
+    /// 没有认证的 SOCKS5 也算：复制出来的用户节点总有用户名和密码。
+    pub(crate) fn takes_custom_password(&self) -> bool {
+        match &self.credentials {
+            Credentials::Hysteria2 { .. }
+            | Credentials::Trojan { .. }
+            | Credentials::Socks5 { .. }
+            | Credentials::Snell { .. }
+            | Credentials::NaiveProxy { .. } => true,
+            Credentials::Shadowsocks { cipher, .. } => !cipher.is_2022(),
+            Credentials::AnyTls { users, .. } => users.len() == 1,
+            _ => false,
+        }
+    }
+
     pub fn protocol_name(&self) -> &'static str {
         match &self.credentials {
             Credentials::VlessXhttpReality { .. } => "VLESS-XHTTP-REALITY",
@@ -1615,6 +1630,8 @@ pub(crate) struct CloneRequest {
     pub port: u16,
     /// 新节点的单用户路由；`None` 沿用全局分流规则。
     pub route: Option<ProfileRoute>,
+    /// 自己起的密码，只用于 `ManagedProfile::takes_custom_password` 的节点；`None` 自动生成。
+    pub password: Option<String>,
 }
 
 pub(crate) async fn clone_profile_locked(
@@ -1651,6 +1668,9 @@ pub(crate) fn preflight_clone(state: &ManagedState, request: &CloneRequest) -> R
     }
     validate_profile_name(&request.name, &state.profiles, None)?;
     route_change_rules(state, request.route.as_ref())?;
+    if request.password.is_some() && !parent.takes_custom_password() {
+        bail!("{} 的凭据自动生成，不能自己起密码", parent.protocol_name());
+    }
     let mut candidate = parent.clone();
     candidate.port = request.port;
     candidate.listen_address()?;
@@ -1686,6 +1706,9 @@ async fn clone_profile_at(
     profile.port = request.port;
     server.address = profile.listen_address()?;
     regenerate_profile_credentials(&mut server, &mut profile)?;
+    if let Some(password) = request.password {
+        set_custom_password(&mut server, &mut profile, password)?;
+    }
     // 原节点可能自己也有单用户路由：新节点从全局规则或自己的路由开始。
     server.rules = route_change_rules(&state, request.route.as_ref())?;
     if validate_with_shoes {
@@ -1712,6 +1735,33 @@ async fn clone_profile_at(
         retired_certificate_key: None,
         _lock: Some(lock),
     })
+}
+
+/// 复制出来的用户节点换成自己起的密码；其余凭据已经重新生成。
+fn set_custom_password(
+    server: &mut ServerConfig,
+    profile: &mut ManagedProfile,
+    password: String,
+) -> Result<()> {
+    let change = match &mut profile.credentials {
+        Credentials::Trojan {
+            password: saved,
+            security,
+            ..
+        } => {
+            let inner = match security {
+                TlsSecurity::Tls => only_tls_inner_mut(server)?,
+                TlsSecurity::Reality { .. } => &mut only_reality_target_mut(server)?.protocol,
+            };
+            *trojan_password_mut(inner)? = password.clone();
+            *saved = password;
+            return Ok(());
+        }
+        Credentials::NaiveProxy { .. } => ProfileChange::NaivePassword(password),
+        Credentials::AnyTls { .. } => ProfileChange::AnyTlsUserPassword { index: 0, password },
+        _ => ProfileChange::Password(password),
+    };
+    apply_profile_change(server, profile, change)
 }
 
 fn apply_profile_change(
@@ -5170,6 +5220,65 @@ mod tests {
             assert_eq!(profile.server_address.as_deref(), Some("203.0.113.20"));
             ensure_servers_match_state(&[server], &[profile]).unwrap();
         }
+    }
+
+    /// 添加用户时自己起的密码要同时写进服务端配置和管理状态。
+    #[test]
+    fn custom_user_passwords_reach_server_and_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut taken = Vec::new();
+        for protocol in Protocol::all() {
+            let profile_id = Uuid::new_v4();
+            let mut request = request(protocol, directory.path().join("unused.yaml"));
+            request.options.shadowsocks_cipher = ShadowsocksCipher::Aes256Gcm;
+            if protocol == Protocol::AnyTls {
+                request.options.anytls_users = vec![generated_anytls_user("default")];
+            }
+            let generated = presets::generate(&request, directory.path(), profile_id).unwrap();
+            let mut server = generated.server;
+            let mut profile = ManagedProfile {
+                h2mux: Default::default(),
+                id: profile_id,
+                name: format!("{}-test", protocol.slug()),
+                port: request.port,
+                server_address: None,
+                credentials: generated.credentials,
+                certificate_path: generated.certificate_path,
+                certificate_key_path: generated.certificate_key_path,
+                self_signed_certificate: protocol.requires_certificate(request.options.anytls_mode),
+                naive_certificate_validity: None,
+            };
+            regenerate_profile_credentials(&mut server, &mut profile).unwrap();
+            if !profile.takes_custom_password() {
+                continue;
+            }
+            set_custom_password(&mut server, &mut profile, "user-pass_1.2".to_owned()).unwrap();
+            for side in [
+                serde_json::to_string(&profile.credentials).unwrap(),
+                crate::yaml::to_string(&server).unwrap(),
+            ] {
+                assert!(side.contains("user-pass_1.2"), "{protocol:?} 没有写入密码");
+            }
+            ensure_servers_match_state(&[server], &[profile]).unwrap();
+            taken.push(protocol);
+        }
+        for protocol in [
+            Protocol::Hysteria2,
+            Protocol::Shadowsocks,
+            Protocol::AnyTls,
+            Protocol::TrojanTls,
+            Protocol::TrojanReality,
+            Protocol::Socks5,
+            Protocol::Snell,
+            Protocol::NaiveProxy,
+        ] {
+            assert!(taken.contains(&protocol), "{protocol:?} 应当能自己起密码");
+        }
+        assert_eq!(
+            taken.len(),
+            8,
+            "UUID 和自动生成密钥的协议不问密码：{taken:?}"
+        );
     }
 
     #[test]

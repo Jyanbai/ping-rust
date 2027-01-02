@@ -234,7 +234,7 @@ fn draw_overview(state: &Result<ManagedState>) {
         Ok(state) if state.profiles.is_empty() => ui::warn("未安装任何协议"),
         Ok(state) => {
             println!("  {}", "shoes 协议 (共享服务):".yellow());
-            for line in overview_lines(&state.profiles) {
+            for line in overview_lines(&state.profiles, &crate::users::node_names()) {
                 println!("{line}");
             }
         }
@@ -247,22 +247,24 @@ fn draw_overview(state: &Result<ManagedState>) {
     ui::line();
 }
 
-/// 一个端口写在同一行；多个端口写“N 个实例”，下面逐个列出。
-fn overview_lines(profiles: &[ManagedProfile]) -> Vec<String> {
+/// 一个端口写在同一行；多个端口写“N 个实例”，下面逐个列出。用户节点只写“(N 用户)”。
+fn overview_lines(profiles: &[ManagedProfile], users: &view::UserNames) -> Vec<String> {
     let mut lines = Vec::new();
     for group in view::groups(profiles) {
-        let ports = match group.members.as_slice() {
+        let members = view::listed(profiles, &group, users);
+        let ports = match members.as_slice() {
             [index] => profiles[*index].port.to_string(),
             members => format!("{} 个实例", members.len()),
         };
         lines.push(format!(
-            "    {} {} - 端口: {}",
+            "    {} {} - 端口: {}{}",
             "●".green(),
             group.name,
-            ports.green()
+            ports.green(),
+            view::user_count(profiles, &group, users).dimmed()
         ));
-        if group.members.len() > 1 {
-            lines.extend(group.members.iter().map(|index| {
+        if members.len() > 1 {
+            lines.extend(members.iter().map(|index| {
                 format!(
                     "      {} 端口 {}",
                     "├─".cyan(),
@@ -735,11 +737,12 @@ mod tests {
             short_id: "test-short-id".into(),
             server_name: "sni.example.com".into(),
         };
-        let lines = overview_lines(&[
+        let mut profiles = vec![
             profile(443, hysteria2()),
             profile(20443, reality),
             profile(9443, hysteria2()),
-        ]);
+        ];
+        let lines = overview_lines(&profiles, &view::UserNames::new());
         assert_eq!(
             lines.iter().map(|line| plain(line)).collect::<Vec<_>>(),
             [
@@ -748,6 +751,14 @@ mod tests {
                 "      ├─ 端口 9443",
                 "    ● VLESS-REALITY - 端口: 20443",
             ]
+        );
+        // 添加了用户的协议：只写原有端口和用户数。
+        profiles.remove(2);
+        profiles.push(profile(20000, hysteria2()));
+        let users = view::UserNames::from([(profiles[2].id, "alice".to_owned())]);
+        assert_eq!(
+            plain(&overview_lines(&profiles, &users)[0]),
+            "    ● Hysteria2 - 端口: 443 (2 用户)"
         );
     }
 

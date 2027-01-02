@@ -7,75 +7,10 @@
 #   system_screens.exp <ping-rust> act <bbr|no-bbr>
 #     真的启停服务、更新 shoes、开关自启、备份恢复、跟踪日志、开关 BBR、卸载。只在一次性测试机
 #     运行，要求 shoes 服务已安装并停止；备份写在当前目录。内核没有 BBR 时传 no-bbr。
-set timeout 60
-log_user 0
-match_max -d 200000
+source [file join [file dirname [info script]] screens.tcl]
 lassign $argv binary mode option update
 set color [expr {$option eq "color"}]
-set main {服务端管理.*?  请选择: }
 set services {协议服务管理.*?  请选择: }
-set pause {按回车继续\.\.\.}
-
-proc fail {message} {
-    puts stderr "\nsystem screens: $message"
-    exit 1
-}
-proc choose {value} { send -- "$value\r" }
-proc wait_for {pattern stage} {
-    expect {
-        -re $pattern { return $expect_out(buffer) }
-        eof { fail "ended before $stage" }
-        timeout { fail "timed out before $stage" }
-    }
-}
-# 打印最后一次清屏之后的文字；日志里的地址、主机名和长串换成占位文字。
-proc show {label screen} {
-    global color
-    set start [string last "\x1b\[2J" $screen]
-    if {$start >= 0} { set screen [string range $screen [expr {$start + 4}] end] }
-    if {!$color} { regsub -all {\x1b\[[0-9;?]*[A-Za-z]} $screen {} screen }
-    regsub -all {[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}} $screen {<UUID>} screen
-    regsub -all {\m[0-9]{1,3}(\.[0-9]{1,3}){3}\M} $screen {<IPv4>} screen
-    regsub -all {\m[A-Za-z0-9+/_=]{32,}} $screen {<已隐藏>} screen
-    regsub -all -line {^([A-Z][a-z]{2} [ 0-9]{2} [0-9:]{8}) [^ ]+ } $screen {\1 server } screen
-    puts "\n===== $label ====="
-    puts [string map {"\r" ""} $screen]
-}
-proc require {screen texts stage} {
-    regsub -all {\x1b\[[0-9;?]*[A-Za-z]} $screen {} screen
-    foreach text $texts {
-        if {[string first $text $screen] < 0} { fail "$stage 缺少“$text”\n$screen" }
-    }
-    foreach text {{（输入 0 返回）} 二进制=true {Created symlink}} {
-        if {[string first $text $screen] >= 0} { fail "$stage 仍有“$text”" }
-    }
-}
-# 选一项，等到 pattern，核对必须出现的文字并打印。
-proc open_page {value pattern label texts} {
-    choose $value
-    set screen [wait_for $pattern $label]
-    require $screen $texts $label
-    show $label $screen
-    return $screen
-}
-# 结果页：打印后按回车，回到 back。
-proc result {value label texts back} {
-    global pause
-    set screen [open_page $value $pause $label $texts]
-    choose ""
-    wait_for $back "page after $label"
-    return $screen
-}
-proc finish {} {
-    choose 0
-    wait_for {已退出} "menu exit"
-    expect {
-        eof {}
-        timeout { fail "menu did not exit" }
-    }
-    set result [wait]
-    if {[lindex $result 2] != 0 || [lindex $result 3] != 0} { fail "menu exited unsuccessfully: $result" }
-}
 
 proc browse {home} {
     global main services pause update
@@ -112,7 +47,7 @@ proc browse {home} {
     choose 8
     wait_for {备份文件路径: } "restore path"
     choose /nonexistent/shoes-backup.tar.gz
-    wait_for {✗ 无法读取文件.*?备份文件路径: } "restore path retry"
+    wait_for {✗\S* 无法读取文件.*?备份文件路径: } "restore path retry"
     choose 0
     wait_for $services "services after restore cancel"
     choose 0

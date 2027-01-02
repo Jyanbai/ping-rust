@@ -317,8 +317,13 @@ expect_or_fail {  请选择: } "main prompt"
 main_empty_stays
 send_choice abc
 expect_or_fail {✗ 无效选择\r?\n  请选择: } "exact invalid main number"
+send_choice 13
+expect_or_fail {✗ 无效选择\r?\n  请选择: } "number past the last main item"
+# 4) 用户管理 输入 0 直接回到主菜单；里面每一项在 users_menu.exp 里操作。
 send_choice 4
-expect_or_fail {✗ 无效选择\r?\n  请选择: } "slot 4 is reserved for user management"
+expect_or_fail {已安装协议:.*?  请选择: } "user management page"
+send_choice 0
+main_menu
 enter_protocol_menu 0
 empty_stays_at {  选择协议 \[0-15/a\]: }
 send_choice 16

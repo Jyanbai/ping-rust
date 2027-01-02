@@ -2,10 +2,11 @@
 //! 照原版 `show_all_protocols_info`、`select_port_to_uninstall`、`uninstall_specific_protocol`
 //! 先按协议列出（同一协议多个节点只占一行，端口用逗号连起来），选中后再选端口；
 //! 配置详情照原版 `show_single_protocol_info` 排版。只管画和读输入，数据和 `prs info` 输出不变。
-use std::net::IpAddr;
+use std::{collections::BTreeMap, net::IpAddr};
 
 use anyhow::Result;
 use colored::Colorize;
+use uuid::Uuid;
 
 use super::{input, ui};
 use crate::client::ClientBlock;
@@ -67,9 +68,40 @@ pub(super) fn groups(profiles: &[ManagedProfile]) -> Vec<Group> {
     groups
 }
 
-pub(super) fn ports(profiles: &[ManagedProfile], group: &Group) -> String {
-    group
+/// 用户节点（主菜单 4 添加的）对应的用户名，见 `users::node_names`。
+pub(super) type UserNames = BTreeMap<Uuid, String>;
+
+/// 列表和主界面上写出端口的节点：用户节点不逐个写，选端口时再列出；
+/// 原有节点都卸载了、只剩用户节点时照常写它们的端口。
+pub(super) fn listed(profiles: &[ManagedProfile], group: &Group, users: &UserNames) -> Vec<usize> {
+    let own: Vec<usize> = group
         .members
+        .iter()
+        .copied()
+        .filter(|index| !users.contains_key(&profiles[*index].id))
+        .collect();
+    if own.is_empty() {
+        group.members.clone()
+    } else {
+        own
+    }
+}
+
+/// 有用户节点时接在端口后面的“ (N 用户)”，N 和 4) 用户管理 一样把 default 算在内。
+pub(super) fn user_count(profiles: &[ManagedProfile], group: &Group, users: &UserNames) -> String {
+    let any = group
+        .members
+        .iter()
+        .any(|index| users.contains_key(&profiles[*index].id));
+    if any {
+        format!(" ({} 用户)", group.members.len())
+    } else {
+        String::new()
+    }
+}
+
+pub(super) fn ports(profiles: &[ManagedProfile], group: &Group, users: &UserNames) -> String {
+    listed(profiles, group, users)
         .iter()
         .map(|index| profiles[*index].port.to_string())
         .collect::<Vec<_>>()
@@ -77,7 +109,12 @@ pub(super) fn ports(profiles: &[ManagedProfile], group: &Group) -> String {
 }
 
 /// 原版列表：黄色分组标题，条目四格缩进“    1) 名称 - 端口: 443,8443”；卸载页不写端口。
-pub(super) fn draw_groups(profiles: &[ManagedProfile], groups: &[Group], with_ports: bool) {
+pub(super) fn draw_groups(
+    profiles: &[ManagedProfile],
+    groups: &[Group],
+    users: &UserNames,
+    with_ports: bool,
+) {
     println!(
         "  {}",
         if with_ports {
@@ -91,9 +128,10 @@ pub(super) fn draw_groups(profiles: &[ManagedProfile], groups: &[Group], with_po
         let number = (index + 1).to_string().green();
         if with_ports {
             println!(
-                "    {number}) {} - 端口: {}",
+                "    {number}) {} - 端口: {}{}",
                 group.name,
-                ports(profiles, group).green()
+                ports(profiles, group, users).green(),
+                user_count(profiles, group, users).dimmed()
             );
         } else {
             println!("    {number}) {}", group.name);
@@ -118,6 +156,7 @@ pub(super) enum Purpose {
     Uninstall,
     Change,
     Export,
+    AddUser,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,10 +177,20 @@ pub(super) fn parse_port(value: &str, members: &[usize], all: bool) -> Option<Po
     }
 }
 
+/// 端口页的一行：用户节点后面注明是谁的。
+fn port_item(profile: &ManagedProfile, users: &UserNames) -> String {
+    let port = format!("端口 {}", profile.port.to_string().green());
+    match users.get(&profile.id) {
+        Some(user) => format!("{port} {}", format!("(用户: {user})").dimmed()),
+        None => port,
+    }
+}
+
 /// 同一协议有多个节点时照原版再选端口；只有一个时直接用它。
 pub(super) fn select_port(
     profiles: &[ManagedProfile],
     group: &Group,
+    users: &UserNames,
     purpose: Purpose,
 ) -> Result<PortPick> {
     if let [only] = group.members[..] {
@@ -166,10 +215,7 @@ pub(super) fn select_port(
     println!("{heading}");
     println!();
     for (index, member) in group.members.iter().enumerate() {
-        ui::item(
-            index + 1,
-            format!("端口 {}", profiles[*member].port.to_string().green()),
-        );
+        ui::item(index + 1, port_item(&profiles[*member], users));
     }
     let all = purpose == Purpose::Uninstall;
     let max = if all {
@@ -185,6 +231,7 @@ pub(super) fn select_port(
         Purpose::Uninstall => "卸载",
         Purpose::Change => "更改",
         Purpose::Export => "导出",
+        Purpose::AddUser => "添加用户",
     };
     let prompt = format!("  请选择要{verb}的端口 [0-{max}]: ");
     input::choice(&prompt, |value| parse_port(value, &group.members, all))
@@ -196,19 +243,20 @@ pub(super) fn pick_profile(
     title: &str,
     purpose: Purpose,
     profiles: &[ManagedProfile],
+    users: &UserNames,
 ) -> Result<Option<usize>> {
     let groups = groups(profiles);
     loop {
         ui::header(title)?;
         ui::line();
-        draw_groups(profiles, &groups, true);
+        draw_groups(profiles, &groups, users, true);
         ui::item(0, "返回");
         ui::line();
         let prompt = format!("  请选择 [0-{}]: ", groups.len());
         let Some(group) = input::choice(&prompt, |value| parse_group(value, groups.len()))? else {
             return Ok(None);
         };
-        match select_port(profiles, &groups[group], purpose)? {
+        match select_port(profiles, &groups[group], users, purpose)? {
             PortPick::One(index) => return Ok(Some(index)),
             PortPick::Back | PortPick::All => continue,
         }
@@ -526,7 +574,7 @@ mod tests {
     fn profile(port: u16, credentials: Credentials) -> ManagedProfile {
         ManagedProfile {
             h2mux: Default::default(),
-            id: uuid::Uuid::nil(),
+            id: Uuid::nil(),
             name: format!("node-{port}"),
             port,
             server_address: Some("203.0.113.1".into()),
@@ -585,7 +633,34 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(ports(&profiles, &groups[0]), "443,9443");
+        assert_eq!(ports(&profiles, &groups[0], &UserNames::new()), "443,9443");
+        assert_eq!(user_count(&profiles, &groups[0], &UserNames::new()), "");
+    }
+
+    #[test]
+    fn user_ports_are_counted_in_lists_and_named_on_the_port_page() {
+        let mut profiles = [
+            profile(443, hysteria2()),
+            profile(20000, hysteria2()),
+            profile(8443, hysteria2()),
+        ];
+        for profile in &mut profiles {
+            profile.id = Uuid::new_v4();
+        }
+        let users = UserNames::from([(profiles[1].id, "alice".to_owned())]);
+        let all = groups(&profiles);
+        assert_eq!(ports(&profiles, &all[0], &users), "443,8443");
+        assert_eq!(user_count(&profiles, &all[0], &users), " (3 用户)");
+        let plain = |index: usize| {
+            console::strip_ansi_codes(&port_item(&profiles[index], &users)).into_owned()
+        };
+        assert_eq!(plain(0), "端口 443");
+        assert_eq!(plain(1), "端口 20000 (用户: alice)");
+        // 原有节点都卸载了，只剩用户节点：照常写出端口。
+        let left = [profiles[1].clone()];
+        let only = groups(&left);
+        assert_eq!(ports(&left, &only[0], &users), "20000");
+        assert_eq!(user_count(&left, &only[0], &users), " (1 用户)");
     }
 
     #[test]

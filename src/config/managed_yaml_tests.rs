@@ -813,6 +813,7 @@ async fn cloning_a_node_for_a_user_keeps_every_other_node_and_regenerates_creden
         name: "socks5-alice".to_owned(),
         port: 20000,
         route: None,
+        password: None,
     };
 
     // 端口、UUID 和名称冲突在改动前拒绝。
@@ -822,6 +823,7 @@ async fn cloning_a_node_for_a_user_keeps_every_other_node_and_regenerates_creden
         name: "socks5-alice".to_owned(),
         port: parent.port,
         route: None,
+        password: None,
     };
     assert!(preflight_clone(&current, &taken).is_err());
     let duplicate_name = CloneRequest {
@@ -830,6 +832,7 @@ async fn cloning_a_node_for_a_user_keeps_every_other_node_and_regenerates_creden
         name: parent.name.clone(),
         port: 20000,
         route: None,
+        password: None,
     };
     assert!(preflight_clone(&current, &duplicate_name).is_err());
     let duplicate_id = CloneRequest {
@@ -838,6 +841,7 @@ async fn cloning_a_node_for_a_user_keeps_every_other_node_and_regenerates_creden
         name: "socks5-alice".to_owned(),
         port: 20000,
         route: None,
+        password: None,
     };
     assert!(preflight_clone(&current, &duplicate_id).is_err());
     preflight_clone(&current, &request).unwrap();
@@ -885,6 +889,34 @@ async fn cloning_a_node_for_a_user_keeps_every_other_node_and_regenerates_creden
     assert_eq!(deleted.profile.id, id);
     drop(deleted);
     assert!(read_entries(path) == expected);
+}
+
+#[tokio::test]
+async fn cloning_with_a_custom_password_only_works_where_passwords_exist() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    write_fixture(path).await;
+    let current = load_state_from(&path.join("ping-rust-state.json")).unwrap();
+    let request = |parent: Uuid| CloneRequest {
+        parent,
+        id: Uuid::new_v4(),
+        name: "node-alice".to_owned(),
+        port: 20000,
+        route: None,
+        password: Some("alice-pass".to_owned()),
+    };
+    let error = preflight_clone(&current, &request(current.profiles[0].id)).unwrap_err();
+    assert!(error.to_string().contains("不能自己起密码"), "{error:#}");
+
+    let cloned = clone_profile_at(path, request(current.profiles[1].id), lock(path), false)
+        .await
+        .unwrap();
+    let Credentials::Socks5 { password, .. } = &cloned.profile.credentials else {
+        panic!("复制的节点必须仍是 SOCKS5");
+    };
+    assert_eq!(password.as_deref(), Some("alice-pass"));
+    let server = crate::yaml::to_string(&read_entries(path)[3]).unwrap();
+    assert!(server.contains("alice-pass"), "服务端配置没有写入密码");
 }
 
 fn route_json(route: &Option<ProfileRoute>) -> Value {
