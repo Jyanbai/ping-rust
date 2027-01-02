@@ -123,6 +123,43 @@ fn user_names_follow_the_original_rules() {
 }
 
 #[test]
+fn user_passwords_only_use_characters_that_never_need_escaping() {
+    for valid in ["a", "Alice.Pass_1~!@%+=,-"] {
+        assert!(store::validate_user_password(valid).is_ok(), "{valid}");
+    }
+    for invalid in ["", "with space", "a/b", "a#b", "a:b", "a\"b", "密码"] {
+        assert!(store::validate_user_password(invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn adding_from_a_user_copies_the_original_node_while_it_exists() {
+    let original = profile_at(443);
+    let alice = profile_at(20000);
+    let mut file = UsersFile::default();
+    file.users.insert(original.id, UserRecord::default_user());
+    file.users.insert(
+        alice.id,
+        UserRecord {
+            parent: Some(original.id),
+            ..user("alice")
+        },
+    );
+    let both = ManagedState {
+        profiles: vec![original.clone(), alice.clone()],
+        ..Default::default()
+    };
+    assert_eq!(root_of(&file, &both, original.id), original.id);
+    assert_eq!(root_of(&file, &both, alice.id), original.id);
+    // 原有节点已经卸载，只剩用户节点：复制选中的这个。
+    let only_alice = ManagedState {
+        profiles: vec![alice.clone()],
+        ..Default::default()
+    };
+    assert_eq!(root_of(&file, &only_alice, alice.id), alice.id);
+}
+
+#[test]
 fn settings_ranges_match_the_original_menu() {
     store::validate_interval(1).unwrap();
     store::validate_interval(60).unwrap();

@@ -337,6 +337,18 @@ pub(crate) fn validate_user_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// 和原版一样只收这些字符：可以直接放进分享链接、YAML 和 JSON。
+pub(crate) fn validate_user_password(password: &str) -> Result<()> {
+    if password.is_empty()
+        || !password
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._~!@%+=,-".contains(&byte))
+    {
+        bail!("用户密码只能包含字母、数字及 . _ ~ ! @ % + = , -");
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_interval(minutes: u8) -> Result<()> {
     if !(1..=60).contains(&minutes) {
         bail!("无效的间隔 (请输入 1-60)");

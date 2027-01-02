@@ -34,7 +34,11 @@ use crate::{
 };
 
 pub(crate) use nft::NftablesMissing;
-pub(crate) use store::{DisableReason, SyncStatus, UserRecord, UserRoute, UsersFile};
+pub(crate) use store::{
+    beijing_now, format_date, quota_bytes_from_gb, validate_alert_percent, validate_interval,
+    validate_ip_limit, validate_reset_day, validate_user_password, DisableReason, SyncStatus,
+    UserRecord, UserRoute, UsersFile,
+};
 
 /// 用户节点端口的自动选择范围；添加后提醒在安全组放行这段 TCP 和 UDP。
 pub(crate) const USER_PORT_RANGE: RangeInclusive<u16> = 20000..=20999;
@@ -45,6 +49,22 @@ pub(crate) const IP_LIMIT_NOTE: &str =
 
 fn users_path() -> PathBuf {
     PathBuf::from(store::USERS_FILE)
+}
+
+/// 用户节点的用户名（不含 default）。菜单的节点列表用它注明端口是谁的；读不到时按没有用户处理。
+pub(crate) fn node_names() -> BTreeMap<Uuid, String> {
+    let Ok(Some(file)) = store::load(&users_path()) else {
+        return BTreeMap::new();
+    };
+    file.users
+        .into_iter()
+        .filter(|(_, user)| !user.is_default())
+        .map(|(id, user)| (id, user.name))
+        .collect()
+}
+
+pub(crate) fn nftables_installed() -> bool {
+    nft::binary().is_some()
 }
 
 /// 配置目录里用户数据保存的单用户路由（不含使用全局规则的用户）。
@@ -502,6 +522,14 @@ fn ensure_name_available(
     Ok(())
 }
 
+/// 添加用户前检查用户名：格式正确，同一协议下不重名。提交时还会再检查一次。
+pub(crate) fn check_new_name(parent: Uuid, name: &str) -> Result<()> {
+    store::validate_user_name(name)?;
+    let state = config::load_state()?;
+    let file = store::load(&users_path())?.unwrap_or_default();
+    ensure_name_available(&file, &state, protocol_of(&state, parent)?, name)
+}
+
 fn port_in_use_on_host(port: u16) -> bool {
     let status = crate::operations::check_port(port, true, true);
     !matches!(status.tcp_available, Some(Ok(())) | None)
@@ -538,6 +566,17 @@ pub(crate) struct AddUserRequest {
     pub route: UserRoute,
     /// 不指定时在 20000–20999 自动选择。
     pub port: Option<u16>,
+    /// 自己起的密码；不指定时自动生成。
+    pub password: Option<String>,
+}
+
+/// 选了用户节点时复制它所属的原有节点；原有节点已经删掉时复制选中的这个。
+fn root_of(file: &UsersFile, state: &ManagedState, selected: Uuid) -> Uuid {
+    file.users
+        .get(&selected)
+        .and_then(|record| record.parent)
+        .filter(|parent| state.profiles.iter().any(|profile| profile.id == *parent))
+        .unwrap_or(selected)
 }
 
 pub(crate) struct AddedUser {
@@ -550,14 +589,14 @@ pub(crate) async fn add_user(request: AddUserRequest) -> Result<AddedUser> {
     if let Some(limit) = request.ip_limit {
         store::validate_ip_limit(limit)?;
     }
+    if let Some(password) = &request.password {
+        store::validate_user_password(password)?;
+    }
     // 添加用户会启动 shoes：卸载后重装的机器上先补回定时器和规则。会取配置锁，所以放在加锁之前。
     crate::cli::restore_timers(false);
     let lock = lock()?;
     let mut session = Session::open(true)?.expect("create=true always opens a session");
-    let root = match session.file.users.get(&request.parent) {
-        Some(record) => record.parent.unwrap_or(request.parent),
-        None => request.parent,
-    };
+    let root = root_of(&session.file, &session.state, request.parent);
     let protocol = protocol_of(&session.state, root)?;
     ensure_name_available(&session.file, &session.state, protocol, &request.name)?;
     let port = match request.port {
@@ -571,6 +610,7 @@ pub(crate) async fn add_user(request: AddUserRequest) -> Result<AddedUser> {
         name: profile_name_for(&session.state, protocol, &request.name, id),
         port,
         route: request.route.to_profile_route(),
+        password: request.password,
     };
     config::preflight_clone(&session.state, &clone)?;
     session.file.users.insert(
@@ -625,7 +665,9 @@ pub(crate) async fn set_route(id: Uuid, route: UserRoute) -> Result<()> {
     utils::require_linux_root()?;
     let previous = {
         let _lock = lock()?;
-        let mut file = store::load(&users_path())?.context("还没有添加过用户")?;
+        let mut file = store::load(&users_path())?.unwrap_or_default();
+        // 还没用过用户管理，或节点是上次同步之后添加的：先补上它的用户记录。
+        reconcile(&mut file, &config::load_state()?.profiles);
         let user = file
             .users
             .get_mut(&id)
@@ -739,7 +781,7 @@ pub(crate) async fn delete_user(id: Uuid) -> Result<ManagedProfile> {
         if let Some(file) = store::load(&users_path())? {
             match file.users.get(&id) {
                 Some(user) if user.is_default() => {
-                    bail!("default 用户不能删除：它是原有节点，删除会让这个协议无法使用；要删除整个节点请用节点管理")
+                    bail!("default 用户不能删除：它是原有节点，删除会让这个协议无法使用；要删除整个节点请用主菜单 3) 卸载指定协议")
                 }
                 Some(_) => {}
                 None => bail!("未找到用户节点 {id}"),
@@ -799,11 +841,13 @@ pub(crate) fn set_enabled(id: Uuid, enabled: bool) -> Result<Option<DisableReaso
     Ok(current(id)?.and_then(|user| user.disabled))
 }
 
-pub(crate) fn set_expire_date(id: Uuid, date: Option<Date>) -> Result<()> {
+/// 返回改完之后的停用原因：到期的用户延长后自动恢复，手动禁用的不恢复。
+pub(crate) fn set_expire_date(id: Uuid, date: Option<Date>) -> Result<Option<DisableReason>> {
     modify(id, |session, id| {
         session.user_mut(id)?.expire_date = date.map(store::format_date);
         Ok(())
-    })
+    })?;
+    Ok(current(id)?.and_then(|user| user.disabled))
 }
 
 pub(crate) fn set_ip_limit(id: Uuid, limit: Option<u32>) -> Result<()> {
@@ -820,6 +864,7 @@ fn current(id: Uuid) -> Result<Option<UserRecord>> {
     Ok(store::load(&users_path())?.and_then(|file| file.users.get(&id).cloned()))
 }
 
+#[derive(Default)]
 pub(crate) struct SettingsChange {
     pub auto_sync: Option<bool>,
     pub interval_minutes: Option<u8>,
@@ -1077,6 +1122,8 @@ pub(crate) struct Overview {
     pub timer_installed: bool,
     pub timer_active: bool,
     pub nftables: bool,
+    /// 计数规则已经装好，正在统计流量；第一次使用用户管理时才安装。
+    pub counting: bool,
     /// 单用户路由已写进 shoes 配置（旧版本为 false，只保存不生效）。
     pub routes_applied: bool,
 }
@@ -1089,9 +1136,11 @@ pub(crate) fn overview() -> Result<Overview> {
     let mut file = store::load(&users_path())?.unwrap_or_default();
     reconcile(&mut file, &state.profiles);
     let binary = nft::binary();
+    let mut counting = false;
     let (pending, online) = match &binary {
         Some(binary) => {
             let present = nft::present_tables(binary)?;
+            counting = present.contains(nft::TRAFFIC_TABLE);
             let traffic = if present.contains(nft::TRAFFIC_TABLE) {
                 nft::parse_table_objects(&nft::list_table(binary, nft::TRAFFIC_TABLE)?)
             } else {
@@ -1177,6 +1226,7 @@ pub(crate) fn overview() -> Result<Overview> {
         timer_installed: timer::installed(),
         timer_active: timer::timer_active(),
         nftables: binary.is_some(),
+        counting,
         routes_applied: true,
     })
 }
@@ -1211,7 +1261,7 @@ pub(crate) fn parse_expire_input(input: &str, today: Date) -> Result<Option<Date
     store::parse_date(input).map(Some).context("无效格式")
 }
 
-// ---- 命令行（定时器、开机恢复和脚本使用；交互菜单在后续版本接入） ----
+// ---- 命令行（定时器、开机恢复和脚本使用；交互菜单在 `menu::users`） ----
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum Switch {
@@ -1448,6 +1498,7 @@ pub async fn run(command: Command) -> Result<()> {
                 ip_limit: ip_limit.filter(|limit| *limit > 0),
                 route,
                 port,
+                password: None,
             })
             .await?;
             println!(

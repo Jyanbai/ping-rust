@@ -782,7 +782,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install expect
         shell: bash
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends expect jq
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends expect jq nftables
       - name: Install pinned shoes
         shell: bash
         env:

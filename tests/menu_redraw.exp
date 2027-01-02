@@ -157,6 +157,11 @@ redrawn $routing ""
 choose 0
 redrawn $main main
 
+choose 4
+redrawn [title 用户管理] ""
+choose 0
+redrawn $main main
+
 # 6) 更改协议配置 的选节点页照 5 的列表：先选协议，同一协议多个节点再选端口。
 choose 6
 redrawn {更改协议配置} {[0-9]+}

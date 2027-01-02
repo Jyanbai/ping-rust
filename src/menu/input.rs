@@ -270,9 +270,9 @@ pub(crate) fn read_choice<T>(
     }
 }
 
-/// 提示原样写出（原版自带括号或默认值写法的提示用它），输入去掉首尾空白后交给 `parse`；
-/// 解析失败时写“✗ 原因”并重新输入，输入 0 返回上一级。
-pub(crate) fn read_raw_text<T>(
+/// 提示原样写出，输入去掉首尾空白后交给 `parse`；解析失败时写“✗ 原因”并重新输入。
+/// 0 是普通的值：配额、到期、IP 数这些用 0 表示不限制的输入用它。
+pub(crate) fn read_value<T>(
     reader: &mut impl BufRead,
     writer: &mut impl Write,
     prompt: &str,
@@ -281,19 +281,34 @@ pub(crate) fn read_raw_text<T>(
     loop {
         write!(writer, "{prompt}")?;
         writer.flush().context("输出输入提示失败")?;
-        let value = line(reader)?;
-        let value = value.trim();
-        if value == "0" {
-            return Err(back());
-        }
-        match parse(value) {
+        match parse(line(reader)?.trim()) {
             Ok(value) => {
                 reset_navigation();
                 return Ok(value);
             }
+            Err(error) if is_back(&error) => return Err(error),
             Err(error) => writeln!(writer, "  ✗ {error:#}")?,
         }
     }
+}
+
+/// 同 `read_value`（原版自带括号或默认值写法的提示用它），但输入 0 返回上一级。
+pub(crate) fn read_raw_text<T>(
+    reader: &mut impl BufRead,
+    writer: &mut impl Write,
+    prompt: &str,
+    parse: impl Fn(&str) -> Result<T>,
+) -> Result<T> {
+    read_value(reader, writer, prompt, |value| {
+        if value == "0" {
+            return Err(back());
+        }
+        parse(value)
+    })
+}
+
+pub(crate) fn value<T>(prompt: &str, parse: impl Fn(&str) -> Result<T>) -> Result<T> {
+    read_value(&mut io::stdin().lock(), &mut io::stdout(), prompt, parse)
 }
 
 pub(crate) fn choice_text<T>(prompt: &str, parse: impl Fn(&str) -> Result<T>) -> Result<T> {
@@ -497,6 +512,27 @@ mod tests {
         assert!(is_back(
             &read_raw_text(&mut Cursor::new("0\n"), &mut Vec::new(), "> ", parse).unwrap_err()
         ));
+    }
+
+    #[test]
+    fn value_prompt_keeps_zero_as_a_value_and_retries_with_a_cross() {
+        let mut output = Vec::new();
+        let parse = |value: &str| {
+            value
+                .parse::<u8>()
+                .map_err(|_| anyhow::anyhow!("请输入有效数字"))
+        };
+        let read = read_value(
+            &mut Cursor::new("x\n 0 \n"),
+            &mut output,
+            "  配额 [0]: ",
+            parse,
+        );
+        assert_eq!(read.unwrap(), 0);
+        assert!(!returned_to_parent());
+        let output = String::from_utf8(output).unwrap();
+        assert_eq!(output.matches("  配额 [0]: ").count(), 2);
+        assert!(output.contains("  ✗ 请输入有效数字"));
     }
 
     #[test]

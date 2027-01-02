@@ -25,6 +25,7 @@ pub(crate) mod input;
 mod install;
 mod system;
 pub(crate) mod ui;
+mod users;
 mod view;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -353,6 +354,10 @@ pub async fn run() -> Result<()> {
                     delete_config_menu().await?;
                     Ok(MenuControl::Continue)
                 }
+                home::Action::Users => {
+                    users::menu().await?;
+                    Ok(MenuControl::Continue)
+                }
                 home::Action::View => view_config_menu(),
                 home::Action::Change => {
                     change_config_menu().await?;
@@ -553,8 +558,12 @@ async fn change_config_menu() -> Result<()> {
     }
     loop {
         // 选节点页照 5) 查看协议配置 的列表：先选协议，多个节点再选端口。
-        let Some(selected) =
-            view::pick_profile("更改协议配置", view::Purpose::Change, &state.profiles)?
+        let Some(selected) = view::pick_profile(
+            "更改协议配置",
+            view::Purpose::Change,
+            &state.profiles,
+            &crate::users::node_names(),
+        )?
         else {
             return Ok(());
         };
@@ -1136,10 +1145,11 @@ fn view_config_menu() -> Result<MenuControl> {
     }
     let profiles = &state.profiles;
     let groups = view::groups(profiles);
+    let users = crate::users::node_names();
     loop {
         ui::header("已安装协议配置")?;
         ui::line();
-        view::draw_groups(profiles, &groups, true);
+        view::draw_groups(profiles, &groups, &users, true);
         ui::line();
         ui::note("输入序号查看详细配置/链接/二维码");
         ui::item("a", "一键展示所有分享链接");
@@ -1151,7 +1161,7 @@ fn view_config_menu() -> Result<MenuControl> {
         match input::choice(&prompt, |value| parse_view_choice(value, count))? {
             ViewChoice::Back => return Ok(MenuControl::Continue),
             ViewChoice::Profile(group) => {
-                match view::select_port(profiles, &groups[group], view::Purpose::View)? {
+                match view::select_port(profiles, &groups[group], &users, view::Purpose::View)? {
                     view::PortPick::One(index) => {
                         // 原版 show_single_protocol_info：只画横幅，标题是“X 配置详情”。
                         ui::banner()?;
@@ -1229,10 +1239,11 @@ async fn delete_config_menu() -> Result<()> {
     }
     let profiles = &state.profiles;
     let groups = view::groups(profiles);
+    let users = crate::users::node_names();
     loop {
         ui::header("卸载指定协议")?;
         ui::line();
-        view::draw_groups(profiles, &groups, false);
+        view::draw_groups(profiles, &groups, &users, false);
         ui::item(0, "返回");
         ui::line();
         let prompt = format!("  选择要卸载的协议 [0-{}]: ", groups.len());
@@ -1241,7 +1252,8 @@ async fn delete_config_menu() -> Result<()> {
             return Ok(());
         };
         let group = &groups[group];
-        let (targets, label) = match view::select_port(profiles, group, view::Purpose::Uninstall)? {
+        let picked = view::select_port(profiles, group, &users, view::Purpose::Uninstall)?;
+        let (targets, label) = match picked {
             view::PortPick::Back => continue,
             view::PortPick::One(index) => (
                 vec![index],
@@ -1253,6 +1265,14 @@ async fn delete_config_menu() -> Result<()> {
             ),
         };
         println!("  将卸载: {}", label.red());
+        let affected: Vec<&str> = targets
+            .iter()
+            .filter_map(|index| users.get(&profiles[*index].id))
+            .map(String::as_str)
+            .collect();
+        if !affected.is_empty() {
+            ui::warn(format!("会同时删除用户: {}", affected.join(", ")));
+        }
         if !input::confirm("确认卸载?", false)? {
             return Ok(());
         }
@@ -1309,8 +1329,12 @@ fn export_menu() -> Result<()> {
         ui::warn("没有可导出的配置");
         return Ok(());
     }
-    let Some(selected) =
-        view::pick_profile("导出客户端配置", view::Purpose::Export, &state.profiles)?
+    let Some(selected) = view::pick_profile(
+        "导出客户端配置",
+        view::Purpose::Export,
+        &state.profiles,
+        &crate::users::node_names(),
+    )?
     else {
         return Ok(());
     };
@@ -3022,12 +3046,12 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let missing = directory.path().join("ping-rust-state.json");
         let state = summary_state(&missing, || anyhow::bail!("读取管理状态失败"));
-        let lines = home::status_lines(&state, home::Service::Running);
+        let lines = home::status_lines(&state, home::Service::Running, &Default::default());
         assert_eq!(lines.len(), 1);
         assert!(lines[0].contains("○ 未安装"), "{lines:?}");
         std::fs::write(&missing, "{").unwrap();
         let state = summary_state(&missing, || anyhow::bail!("管理状态 JSON 已损坏"));
-        let lines = home::status_lines(&state, home::Service::Running);
+        let lines = home::status_lines(&state, home::Service::Running, &Default::default());
         assert_eq!(lines.len(), 1);
         assert!(
             lines[0].contains("无法读取（管理状态 JSON 已损坏）"),

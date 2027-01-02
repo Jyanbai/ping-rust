@@ -20,7 +20,7 @@ pub(crate) fn line() {
     println!("{}", "─".repeat(WIDTH).dimmed());
 }
 
-/// 双线 `═`×45（青色），只用在横幅上下。
+/// 双线 `═`×45（青色）：横幅上下，以及用户管理各页的标题下面。
 pub(crate) fn double_line() {
     println!("{}", "═".repeat(WIDTH).cyan());
 }

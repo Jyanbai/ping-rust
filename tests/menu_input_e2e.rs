@@ -5,6 +5,7 @@
 //! 当前版本受管配置（使用专用测试机），含一个绑定 IPv4 通配地址的 SOCKS5 节点。
 //! 取消和加固回归逐字节比较聚合配置、state 和节点文件；加固回归要求 shoes 停止。
 //! CSV 重试回归需要外网和 systemd，会添加 Reality 节点并启动 shoes。
+//! 用户管理实操需要 nftables 和 systemd：添加、修改再删除两个测试用户，结束后清掉用户数据、定时器和规则。
 //! 最后的六页实操需要外网和 systemd：更新 shoes、启停服务、备份恢复、开关 BBR，最后真的卸载 shoes
 //! （/etc/shoes 保留并逐字节不变，恢复备份会多出一个 /etc/shoes.pre-restore-*）。
 #![cfg(target_os = "linux")]
@@ -259,7 +260,7 @@ fn check_main_screens(directory: &Path, original: &BTreeMap<std::path::PathBuf, 
     };
     let full = run("主界面（有节点）");
     assert!(full.contains("12) 完全卸载"), "{full}");
-    assert!(!full.contains("4) 用户管理"), "{full}");
+    assert!(full.contains("4) 用户管理 (多用户/流量)"), "{full}");
     let backup = directory.with_file_name("shoes.main-screens-backup");
     assert!(!backup.exists(), "{} 已存在", backup.display());
     fs::rename(directory, &backup).expect("挪开测试配置目录");
@@ -268,6 +269,7 @@ fn check_main_screens(directory: &Path, original: &BTreeMap<std::path::PathBuf, 
         let short = run("主界面（无节点）");
         assert!(short.contains("12) 完全卸载"), "{short}");
         assert!(short.contains("7) 管理协议服务"), "{short}");
+        assert!(!short.contains("4) 用户管理"), "{short}");
         assert!(!short.contains("5) 查看协议配置"), "{short}");
     }
     assert!(snapshot(directory) == *original, "主界面截屏改动了配置");
@@ -557,6 +559,90 @@ fn check_bbr_failure_is_rolled_back() {
     assert!(!Path::new("/etc/sysctl.d/99-ping-rust-bbr.conf").exists());
 }
 
+/// 主菜单 4) 用户管理 的每一项真的操作一遍，画面带颜色码打进 CI 日志。`ports` 是两个 VLESS-REALITY
+/// 节点的端口。先给测试节点补上公网地址（测试数据），分享链接页才有链接。走完时添加的用户都已删除，
+/// shoes 配置和走之前逐字节相同；再清掉用户数据、定时器和规则，后面的实操仍从没用过用户管理开始。
+fn check_users_menu(directory: &Path, ports: [u64; 2]) {
+    let state_path = directory.join("ping-rust-state.json");
+    let users_path = directory.join("ping-rust-users.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    for profile in state["profiles"].as_array_mut().unwrap() {
+        profile["server_address"] = Value::from("203.0.113.10");
+    }
+    fs::write(&state_path, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
+    let config = fs::read(directory.join("config.yaml")).unwrap();
+
+    let run = |arguments: &[&str], path: Option<&str>| {
+        let mut command = Command::new("expect");
+        command
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/users_menu.exp"))
+            .arg(env!("CARGO_BIN_EXE_ping-rust"))
+            .args(arguments)
+            .env_remove("NO_COLOR");
+        if let Some(path) = path {
+            command.env("PATH", path);
+        }
+        let output = command.output().expect("运行 users_menu.exp");
+        println!("{}", String::from_utf8_lossy(&output.stdout));
+        assert!(
+            output.status.success(),
+            "users_menu.exp {arguments:?} 失败：{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    // nft 在 /usr/sbin，systemctl 在 /usr/bin：去掉 sbin 就是没装 nftables 的样子。
+    assert!(Path::new("/usr/sbin/nft").exists(), "请先安装 nftables");
+    run(&["no-nft"], Some("/usr/bin:/bin"));
+    assert!(!users_path.exists(), "没有装 nftables 时写了用户数据");
+    let ports = ports.map(|port| port.to_string());
+    run(&["walk", &ports[0], &ports[1]], None);
+
+    let mode = std::os::unix::fs::PermissionsExt::mode(
+        &fs::metadata(&users_path).expect("用户数据").permissions(),
+    );
+    assert_eq!(mode & 0o777, 0o600, "用户数据文件的权限");
+    let users: Value = serde_json::from_slice(&fs::read(&users_path).unwrap()).unwrap();
+    assert!(
+        users["users"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|user| user["name"] == "default"),
+        "删除用户后还留着用户记录"
+    );
+    assert!(
+        fs::read(directory.join("config.yaml")).unwrap() == config,
+        "添加再删除用户改动了原有节点的 shoes 配置"
+    );
+    remove_user_management(&users_path);
+    assert!(systemctl(&["stop", "shoes.service"]));
+}
+
+/// 恢复备份时会按用户数据重新同步并改写它，六页实操要核对配置逐字节不变，所以先清掉。
+fn remove_user_management(users_path: &Path) {
+    let units = [
+        "ping-rust-users.timer",
+        "ping-rust-users.service",
+        "ping-rust-users-restore.service",
+    ];
+    assert!(systemctl(&[
+        "--quiet", "disable", "--now", units[0], units[2]
+    ]));
+    for unit in units {
+        fs::remove_file(Path::new("/etc/systemd/system").join(unit)).expect("删除用户管理 unit");
+    }
+    assert!(systemctl(&["daemon-reload"]));
+    for table in ["ping_rust_traffic", "ping_rust_control"] {
+        let status = Command::new("nft")
+            .args(["delete", "table", "inet", table])
+            .status()
+            .unwrap();
+        assert!(status.success(), "删除 nftables 表 {table} 失败");
+    }
+    fs::remove_file(users_path).expect("删除用户数据");
+}
+
 /// 真的操作一遍：更新 shoes、启停服务、开关自启、备份恢复、跟踪日志、开关 BBR、卸载。
 /// 会删掉 shoes 和 unit，所以放在整个回归的最后；节点配置保留并逐字节不变。
 fn check_system_actions(directory: &Path) {
@@ -713,11 +799,7 @@ fn menu_input_returns_retries_defaults_to_no_and_handles_eof() {
         output.status,
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(Command::new("systemctl")
-        .args(["stop", "shoes.service"])
-        .status()
-        .expect("停止测试 shoes 服务")
-        .success());
+    assert!(systemctl(&["stop", "shoes.service"]));
     let state: Value =
         serde_json::from_slice(&fs::read(directory.join("ping-rust-state.json")).unwrap()).unwrap();
     assert!(
@@ -727,6 +809,10 @@ fn menu_input_returns_retries_defaults_to_no_and_handles_eof() {
             .iter()
             .any(|profile| profile["name"] == "menu-sni-retry" && profile["port"] == port),
         "CSV 失败后改选默认名单没有添加节点"
+    );
+    check_users_menu(
+        directory,
+        [profiles[0]["port"].as_u64().unwrap(), u64::from(port)],
     );
     check_system_actions(directory);
 }

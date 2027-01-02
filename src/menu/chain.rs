@@ -12,6 +12,7 @@ use crate::chain_proxy::{
     self, routing_presets::routing_presets, ChainDefinition, ChainHop, ChainNode, ChainPool,
     ChainProxyChange, ChainProxyState, ProbeFailure, RouteTarget,
 };
+use crate::users::UserRoute;
 
 mod plan;
 use plan::{Exit, Probe, RouteRef, RuleType};
@@ -69,6 +70,73 @@ fn load() -> Result<ChainProxyState> {
 /// 用户管理保存的单用户路由（用户节点 → 出口）。
 fn user_routes() -> Result<std::collections::BTreeMap<Uuid, config::ProfileRoute>> {
     crate::users::profile_routes(std::path::Path::new(crate::utils::CONFIG_DIR))
+}
+
+/// 用户路由对应的出口；使用全局规则时没有单独的出口。
+fn user_exit(route: &UserRoute) -> Option<Exit> {
+    match route {
+        UserRoute::Global => None,
+        UserRoute::Direct => Some(Exit::Direct),
+        UserRoute::Node { id } => Some(Exit::Node(*id)),
+        UserRoute::Pool { id } => Some(Exit::Group(*id)),
+        UserRoute::Chain { id } => Some(Exit::Chain(*id)),
+    }
+}
+
+/// 用户路由在 4) 用户管理 里的写法，和分流规则的出口一致（原版 `_format_user_routing`）。
+pub(super) fn user_route_text(state: &ChainProxyState, route: &UserRoute) -> String {
+    user_exit(route).map_or_else(
+        || "全局规则".to_owned(),
+        |exit| plan::exit_text(state, exit),
+    )
+}
+
+pub(super) fn user_route_supports_udp(state: &ChainProxyState, route: &UserRoute) -> bool {
+    user_exit(route).is_none_or(|exit| plan::exit_supports_udp(state, exit))
+}
+
+/// 原版 `_select_user_routing` 的选项：全局规则、直连、链式代理节点、负载均衡组，多跳链路排最后。
+/// 每组第一项前面带分组标题。
+pub(super) fn user_route_options(
+    state: &ChainProxyState,
+) -> Vec<(Option<&'static str>, UserRoute, String)> {
+    let multi_hops = multi_hops(state);
+    let groups: [(&'static str, Vec<UserRoute>); 3] = [
+        (
+            "──链式代理节点──",
+            state
+                .nodes
+                .iter()
+                .map(|node| UserRoute::Node { id: node.id })
+                .collect(),
+        ),
+        (
+            "──负载均衡组──",
+            state
+                .pools
+                .iter()
+                .map(|pool| UserRoute::Pool { id: pool.id })
+                .collect(),
+        ),
+        (
+            "──多跳链路──",
+            multi_hops
+                .iter()
+                .map(|chain| UserRoute::Chain { id: chain.id })
+                .collect(),
+        ),
+    ];
+    let mut options = vec![
+        (None, UserRoute::Global, "使用全局规则 (默认)".to_owned()),
+        (None, UserRoute::Direct, "直连".to_owned()),
+    ];
+    for (heading, routes) in groups {
+        for (index, route) in routes.into_iter().enumerate() {
+            let label = user_route_text(state, &route);
+            options.push(((index == 0).then_some(heading), route, label));
+        }
+    }
+    options
 }
 
 /// 三级页面：照原版先 `_header` 清屏重画，再写标题和一条线。`system` 里的页面也用它。
@@ -1438,6 +1506,64 @@ mod tests {
             plan::preset_menu_label(presets[0].name),
             "AI 服务 (含 ChatGPT)"
         );
+    }
+
+    #[test]
+    fn user_routes_offer_the_same_exits_as_routing_rules() {
+        let labels = |state: &ChainProxyState| {
+            user_route_options(state)
+                .into_iter()
+                .map(|(heading, route, label)| {
+                    assert_eq!(
+                        label.starts_with("使用全局规则"),
+                        route == UserRoute::Global
+                    );
+                    (heading, label)
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut state = ChainProxyState::default();
+        let fixed = [
+            (None, "使用全局规则 (默认)".to_owned()),
+            (None, "直连".to_owned()),
+        ];
+        assert_eq!(labels(&state), fixed);
+
+        state.nodes = ["socks5://203.0.113.1:1080#hk", "http://203.0.113.2:8080#jp"]
+            .map(|uri| chain_proxy::parse_share_uri(uri).unwrap())
+            .to_vec();
+        let ids = [state.nodes[0].id, state.nodes[1].id];
+        let pool = Uuid::new_v4();
+        let chain = Uuid::new_v4();
+        state.pools.push(ChainPool {
+            id: pool,
+            name: "轮询组".to_owned(),
+            members: ids.to_vec(),
+        });
+        state.chains.push(ChainDefinition {
+            id: chain,
+            name: "两跳".to_owned(),
+            hops: ids.map(ChainHop::Node).to_vec(),
+        });
+        let mut expected = fixed.to_vec();
+        expected.extend([
+            (Some("──链式代理节点──"), "链路→hk".to_owned()),
+            (None, "链路→jp".to_owned()),
+            (Some("──负载均衡组──"), "负载→轮询组".to_owned()),
+            (Some("──多跳链路──"), "多跳→hk → jp".to_owned()),
+        ]);
+        assert_eq!(labels(&state), expected);
+
+        assert_eq!(user_route_text(&state, &UserRoute::Global), "全局规则");
+        // 全局规则和直连不用提醒 UDP；HTTP 节点不能转发 UDP。
+        for (route, udp) in [
+            (UserRoute::Global, true),
+            (UserRoute::Direct, true),
+            (UserRoute::Node { id: ids[1] }, false),
+            (UserRoute::Pool { id: pool }, false),
+        ] {
+            assert_eq!(user_route_supports_udp(&state, &route), udp, "{route:?}");
+        }
     }
 
     #[test]
