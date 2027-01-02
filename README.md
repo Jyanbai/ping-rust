@@ -76,7 +76,7 @@ bash <(curl --proto '=https' --tlsv1.2 -fsSL \
 
 ### VLESS-ENC（v0.3.0）
 
-`1) 安装新协议` 里选 **1) VLESS + Reality → 2) VLESS + Encryption**（高级安装第 **5) VLESS-ENC** 项），或运行 `sudo prs add vless-enc`。默认使用 x25519、native、0rtt、600s，Vision 默认关闭。密钥由已安装的 shoes 生成。
+`1) 安装新协议` 里选 **1) VLESS + Reality → 2) VLESS + Encryption**（高级安装相同），或运行 `sudo prs add vless-enc`。默认使用 x25519、native、0rtt、600s，Vision 默认关闭。密钥由已安装的 shoes 生成。
 
 **此预设不套 TLS 或 Reality；安全性完全依赖 VLESS Encryption。** 服务端为原生 TCP，客户端为 `security=none&type=tcp`。decryption 只写入权限 0600 的节点 profile 和聚合运行配置；state、分享链接及客户端导出仅保存客户端 encryption。
 
@@ -441,7 +441,7 @@ VMess WebSocket TLS、非 Vision VLESS WebSocket TLS 和 Trojan TLS 可在 `6) �
 
 sing-box 导出会携带 `multiplex.protocol=h2mux`；固定 shoes 上的 VMess/VLESS WebSocket TLS 和 Trojan TLS 已通过本地 TCP、并发流、half-close 与大 payload 验证，sing-box 1.14.2 已通过导出配置检查及 Trojan H2MUX 数据面测试。Mihomo H2MUX 存在已知兼容问题，开启偏好时拒绝 Mihomo 导出；NekoBox、普通分享 URI 与 QR 仍可用于普通连接，但不携带 H2MUX 设置。VLESS Vision、Shadowsocks、SS2022 + ShadowTLS、Snell v3 及其它协议不提供 H2MUX 开关。H2MUX UDP 尚未验证或启用；Pool、Chain 和路由语义不受该偏好影响。
 
-链式节点使用最大 streams 模式时，配置只写 `max_streams` 和 `padding`。shoes v0.4.0 之前，H2MUX 的连接数和 streams 限制都不生效，只有 padding 生效；默认安装的 v0.3.8 也是如此。
+链式节点使用最大 streams 模式时，配置只写 `max_streams` 和 `padding`。shoes v0.4.0 之前（包括 v0.3.8），H2MUX 的连接数和 streams 限制都不生效，只有 padding 生效；现在默认安装的 v0.4.0 会按设置的限制工作。
 
 **降级限制：**链式节点使用最大 streams 模式后，如果降回 v0.3.7 或更早的 ping-rust，旧版会提示“链式代理状态与 shoes 配置不一致”：节点照常运行，但不能修改。降级前先把该节点的 H2MUX 关闭，或改成连接数模式。
 
