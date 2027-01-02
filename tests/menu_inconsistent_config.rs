@@ -126,11 +126,11 @@ fn inconsistent_config_still_opens_main_menu_without_writing() {
         "缺少不一致原因\nstderr:\n{stderr}"
     );
     assert!(
-        stderr.contains("9) 工具 → 8) 恢复配置"),
+        stderr.contains("7) 管理协议服务 → 8) 恢复配置"),
         "缺少恢复入口提示\nstderr:\n{stderr}"
     );
     assert!(
-        stdout.contains("请选择 [0-10]: "),
+        stdout.contains("服务端管理"),
         "没有进入主菜单\nstdout:\n{stdout}"
     );
     assert!(
@@ -152,7 +152,7 @@ fn inconsistent_config_still_opens_main_menu_without_writing() {
 set timeout 60
 spawn -noecho $env(PING_RUST_BIN)
 expect {
-    -re {请选择 \[0-10\]} {}
+    -re {服务端管理.*?  请选择: } {}
     timeout { exit 3 }
     eof { exit 4 }
 }
@@ -185,9 +185,7 @@ exit $status"#,
         pty.status,
         String::from_utf8_lossy(&pty.stderr)
     );
-    let prompt = transcript
-        .find("请选择 [0-10]")
-        .expect("PTY 下没有进入主菜单");
+    let prompt = transcript.find("  请选择: ").expect("PTY 下没有进入主菜单");
     let before_prompt = &transcript[..prompt];
     let last_clear = ["\x1b[2J", "\x1b[J", "\x1b[0J", "\x1bc"]
         .iter()
@@ -200,7 +198,7 @@ exit $status"#,
         "首次清屏后主界面没有保留启动检查错误"
     );
     assert!(
-        main_screen.contains("9) 工具 → 8) 恢复配置"),
+        main_screen.contains("7) 管理协议服务 → 8) 恢复配置"),
         "首次清屏后主界面没有保留恢复配置指引"
     );
 }

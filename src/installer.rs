@@ -122,6 +122,14 @@ fn release_version(tag: &str) -> Option<Version> {
     Version::parse(tag.trim().strip_prefix('v').unwrap_or(tag.trim())).ok()
 }
 
+/// 已安装的 shoes 版本是否低于 ping-rust 内置的已验证版本；版本号读不懂时不算。
+pub(crate) fn is_older_than_pin(current: &str) -> bool {
+    match (release_version(current), release_version(SHOES_RELEASE_TAG)) {
+        (Some(current), Some(pin)) => current < pin,
+        _ => false,
+    }
+}
+
 pub fn downgrade_allowed(current: Option<&str>, target: Option<&str>, allow: bool) -> bool {
     if allow {
         return true;

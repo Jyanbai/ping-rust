@@ -1,5 +1,5 @@
 use std::{
-    io::{self, IsTerminal, Write},
+    io::{self, IsTerminal},
     path::PathBuf,
 };
 
@@ -22,50 +22,29 @@ use crate::{
 };
 
 mod chain;
+mod home;
 pub(crate) mod input;
+mod install;
 pub(crate) mod ui;
+mod view;
 
-const MAIN_MENU_ITEMS: &[(usize, &str)] = &[
-    (1, "添加配置"),
-    (2, "更改配置"),
-    (3, "查看配置"),
-    (4, "删除配置"),
-    (5, "运行管理"),
-    (6, "更新"),
-    (7, "卸载"),
-    (8, "分流管理"),
-    (9, "工具"),
-    (10, "帮助与关于"),
-    (0, "退出"),
-];
-
-const OPERATIONS_MENU_ITEMS: [&str; 8] = [
-    "导出客户端配置",
-    "高级添加配置",
-    "SNI 检测",
-    "SNI 扫描",
-    "端口检查",
-    "开启 BBR",
-    "备份配置",
-    "恢复配置",
-];
-
-const SERVICE_MENU_ITEMS: [&str; 7] = [
+/// 7) 管理协议服务；查看日志搬到主菜单 10，原“工具”里的备份 / 恢复配置接在开机自启两项后面。
+const SERVICE_MENU_ITEMS: [&str; 8] = [
     "启动",
     "停止",
     "重启",
     "状态",
     "启用并启动",
     "禁用",
-    "查看日志",
+    "备份配置",
+    "恢复配置",
 ];
 
-const UPDATE_CENTER_ITEMS: [&str; 3] =
-    ["更新 ping-rust（推荐）", "更新 shoes 内核", "检查更新状态"];
-
-const SHOES_UPDATE_ITEMS: [&str; 2] = [
+/// 2) 核心版本管理：原“更新”里 shoes 的两项和检查更新状态；更新 ping-rust 搬到主菜单 11。
+const CORE_MENU_ITEMS: [&str; 3] = [
     "安装 ping-rust 已验证版本（推荐）",
     "安装 shoes 最新 GitHub Release（高级）",
+    "检查更新状态",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -149,7 +128,7 @@ fn control_after_bootstrap(result: Result<bool>) -> Result<MenuControl> {
         Err(error) if control_after_error(&error) == MenuControl::Exit => Ok(MenuControl::Exit),
         Err(error) => {
             eprintln!("{}", format!("首次默认部署失败：{error:#}").red());
-            eprintln!("已跳过默认部署并进入主菜单；可在菜单 1 中添加配置，或在菜单 9 中使用工具。");
+            eprintln!("已跳过默认部署并进入主菜单；可在菜单 1 中安装协议，或在菜单 7 中恢复备份。");
             Ok(MenuControl::Continue)
         }
     }
@@ -173,7 +152,7 @@ fn bootstrap_result_needs_pause(result: &Result<bool>, terminal: bool) -> bool {
 
 /// 启动时的节点文件检查（含旧版本迁移）失败——聚合配置被手动改过、与管理状态不一致、
 /// 缺失或未通过 shoes 校验——时提示原因并照常进入主菜单，否则 `sudo prs` 直接退出，
-/// 连 9) 工具 → 8) 恢复配置 都用不了。检查失败时不写入（提交失败会自行回滚）；
+/// 连 7) 管理协议服务 → 8) 恢复配置 都用不了。检查失败时不写入（提交失败会自行回滚）；
 /// 之后添加、更改、删除节点和修改链式代理在提交前都会再次检查一致性并单独报错。
 /// Ctrl+C 中断仍交给 main 恢复光标后退出。
 /// 启动检查失败时返回诊断与恢复指引，由主界面每次清屏后重新显示，避免被清屏抹掉。
@@ -184,7 +163,7 @@ fn continue_after_profile_check(result: Result<bool>) -> Result<Option<(String, 
         Err(error) => Ok(Some((
             format!("检查受管配置失败：{error:#}"),
             format!(
-                "已进入主菜单，但添加、更改、删除节点和修改链式代理会继续报错；可在 9) 工具 → 8) 恢复配置 中恢复备份，或把 {} 改回与 ping-rust 管理状态一致。",
+                "已进入主菜单，但添加、更改、删除节点和修改链式代理会继续报错；可在 7) 管理协议服务 → 8) 恢复配置 中恢复备份，或把 {} 改回与 ping-rust 管理状态一致。",
                 crate::utils::CONFIG_FILE
             ),
         ))),
@@ -199,19 +178,11 @@ fn parse_port_change(input: &str) -> Option<PortChoice> {
     }
 }
 
-fn parse_shadowsocks_mode(input: &str) -> Option<Option<config::ShadowsocksMode>> {
-    match input.trim().parse::<usize>().ok()? {
-        1 => Some(Some(config::ShadowsocksMode::Plain)),
-        2 => Some(Some(config::ShadowsocksMode::ShadowTlsV3)),
-        0 => Some(None),
-        _ => None,
-    }
-}
-
 fn control_after_success(_main_menu_choice: usize) -> MenuControl {
     MenuControl::Continue
 }
 
+#[cfg(test)]
 fn protocol_menu_items() -> Vec<(usize, &'static str)> {
     Protocol::all()
         .map(|protocol| (protocol.menu_number(), protocol.menu_label()))
@@ -254,11 +225,16 @@ fn select_numbered<T: AsRef<str>>(prompt: &str, items: &[T]) -> Result<Option<us
     if items.is_empty() {
         anyhow::bail!("菜单没有可选项");
     }
-    println!("\n{prompt}:\n");
+    // 原版的二级页画法：空行、线、标题、线、两格缩进的绿色编号、0) 返回、空行，再问“  请选择 [0-N]: ”。
+    println!();
+    ui::line();
+    ui::title(prompt);
+    ui::line();
     for (index, item) in items.iter().enumerate() {
-        println!("{}) {}", index + 1, item.as_ref());
+        ui::item(index + 1, item.as_ref());
     }
-    println!("0) 返回\n");
+    ui::item(0, "返回");
+    println!();
     read_numbered_selection(items.len())
 }
 
@@ -274,10 +250,13 @@ fn read_numbered_selection(count: usize) -> Result<Option<usize>> {
 
 pub(crate) fn select_keyed(prompt: &str, items: &[(usize, &str)]) -> Result<usize> {
     if !prompt.is_empty() {
-        println!("\n{prompt}:\n");
+        println!();
+        ui::line();
+        ui::title(prompt);
+        ui::line();
     }
     for (key, label) in items {
-        println!("{key}) {label}");
+        ui::item(key, label);
     }
     println!();
     let max = items.iter().map(|(key, _)| *key).max().unwrap_or(0);
@@ -288,17 +267,6 @@ pub(crate) fn select_keyed(prompt: &str, items: &[(usize, &str)]) -> Result<usiz
         }
         println!("{}", input::INVALID_CHOICE);
     }
-}
-
-fn select_profile(profiles: &[config::ManagedProfile]) -> Result<Option<usize>> {
-    if profiles.len() == 1 {
-        return Ok(Some(0));
-    }
-    let labels = profiles
-        .iter()
-        .map(config::ManagedProfile::config_file_name)
-        .collect::<Vec<_>>();
-    select_numbered("请选择配置", &labels)
 }
 
 /// 菜单里的首次默认部署要先确认（回车 = 部署），放在公网地址探测和 shoes 下载之前：
@@ -355,33 +323,6 @@ fn summary_state(
     }
 }
 
-fn node_summary(state: Result<config::ManagedState>) -> String {
-    let state = match state {
-        Ok(state) => state,
-        Err(error) => {
-            let reason = error.to_string().lines().collect::<Vec<_>>().join(" ");
-            return format!("节点：无法读取（{reason}）");
-        }
-    };
-    if state.profiles.is_empty() {
-        return "节点 (0):\n暂无节点".to_owned();
-    }
-    let count = state.profiles.len();
-    let mut lines = vec![format!("节点 ({count}):")];
-    for profile in &state.profiles {
-        // 与查看配置、分享信息使用同一个协议名，不另起一套显示名。
-        lines.push(format!(
-            "• {} - 端口: {}",
-            profile.protocol_name(),
-            profile.port
-        ));
-        if let Some(warning) = profile.socks5_risk_warning() {
-            lines.push(warning);
-        }
-    }
-    lines.join("\n")
-}
-
 pub async fn run() -> Result<()> {
     let bootstrap = cli::bootstrap_default_reality_for_menu().await;
     let pause = bootstrap_result_needs_pause(&bootstrap, std::io::stdin().is_terminal());
@@ -399,34 +340,17 @@ pub async fn run() -> Result<()> {
         None
     };
     loop {
-        input::clear_screen()?;
-        println!(
-            "------------- ping-rust v{} -------------",
-            env!("CARGO_PKG_VERSION")
-        );
-        println!("https://github.com/Jyanbai/ping-rust\n");
-        let shoes_status = if service::is_active().unwrap_or(false) {
-            "running"
-        } else if std::path::Path::new(crate::utils::SHOES_BIN).is_file() {
-            "stopped"
+        let service = if service::is_active().unwrap_or(false) {
+            home::Service::Running
         } else {
-            "not installed"
+            home::Service::Stopped
         };
-        if shoes_status == "running" {
-            println!("shoes: {}\n", "• running".green());
-        } else {
-            println!("shoes: • {shoes_status}\n");
-        }
         let state = summary_state(
             std::path::Path::new(crate::utils::STATE_FILE),
             config::load_state,
         );
-        println!("{}\n", node_summary(state));
-        if let Some((failure, guidance)) = &profile_check {
-            eprintln!("{}", failure.red());
-            eprintln!("{guidance}\n");
-        }
-        let selected = match select_keyed("", MAIN_MENU_ITEMS) {
+        let menu = home::draw(&state, service, profile_check.as_ref())?;
+        let selected = match home::read(menu) {
             Err(error) if control_after_error(&error) == MenuControl::Exit => return Ok(()),
             result => result?,
         };
@@ -434,52 +358,45 @@ pub async fn run() -> Result<()> {
         input::clear_screen()?;
         let result = async {
             match selected {
-                0 => {
+                home::Action::Exit => {
                     println!("{}", "已退出。".green());
                     Ok(MenuControl::Exit)
                 }
-                1 => fast_add_config_menu().await,
-                2 => {
-                    change_config_menu().await?;
+                home::Action::Install => fast_add_config_menu().await,
+                home::Action::Core => {
+                    core_menu().await?;
                     Ok(MenuControl::Continue)
                 }
-                3 => view_config_menu(),
-                4 => {
+                home::Action::RemoveNode => {
                     delete_config_menu().await?;
                     Ok(MenuControl::Continue)
                 }
-                5 => {
-                    service_menu()?;
+                home::Action::View => view_config_menu(),
+                home::Action::Change => {
+                    change_config_menu().await?;
                     Ok(MenuControl::Continue)
                 }
-                6 => update_menu().await,
-                7 => {
-                    uninstall_menu()?;
+                home::Action::Services => {
+                    service_menu().await?;
                     Ok(MenuControl::Continue)
                 }
-                8 => {
+                home::Action::Routing => {
                     chain_proxy_menu().await?;
                     Ok(MenuControl::Continue)
                 }
-                9 => operations_menu().await,
-                10 => {
-                    println!("ping-rust {}", env!("CARGO_PKG_VERSION"));
-                    println!("Rust 实现的 shoes 菜单式安装与管理工具");
-                    println!("https://github.com/Jyanbai/ping-rust");
-                    println!("常用命令：");
-                    println!("  prs add reality / prs add ss  添加配置");
-                    println!("  prs info / prs url / prs qr  查看配置、链接和二维码");
-                    println!(
-                        "  prs sni check [域名...]  检测 SNI（省略域名使用默认名单和现有节点）"
-                    );
-                    println!("  prs sni scan  扫描 SNI");
-                    println!(
-                        "分流管理：prs → 8) 分流管理（链式代理节点、负载均衡组、分流规则和测试）"
-                    );
-                    println!("高级帮助：ping-rust --help");
+                home::Action::Bbr => {
+                    bbr_menu()?;
                     Ok(MenuControl::Continue)
                 }
-                _ => anyhow::bail!("菜单返回了无效选项"),
+                home::Action::Logs => {
+                    service::logs(100)?;
+                    Ok(MenuControl::Continue)
+                }
+                home::Action::SelfUpdate => self_update_menu().await,
+                home::Action::Uninstall => {
+                    uninstall_menu()?;
+                    Ok(MenuControl::Continue)
+                }
             }
         }
         .await;
@@ -514,41 +431,37 @@ pub async fn run() -> Result<()> {
     }
 }
 
-async fn prompt_probed_sni(label: &str, mode: crate::sni::Mode) -> Result<String> {
+/// 原版“SNI 配置”：1 随机 SNI（回车默认），2 自定义 SNI（回车改用随机），
+/// 3 检测与推荐（ping-rust 独有）。随机和自定义的域名都会先探测一次。
+async fn prompt_probed_sni(mode: crate::sni::Mode) -> Result<String> {
     let mut redraw = false;
     loop {
         if redraw {
             input::clear_screen()?;
         }
         redraw = true;
-        let choice = select_keyed(
-            "选择 SNI 方式",
-            &[
-                (1, "自动选择"),
-                (2, "检测与推荐"),
-                (3, "手动输入"),
-                (0, "返回"),
-            ],
-        )?;
-        let result = match choice {
-            0 => return Err(input::back()),
-            1 => crate::sni_probe::resolve_for_menu(None).await,
-            2 => match recommend_sni(mode).await {
+        let result = match install::select_sni()? {
+            install::SniChoice::Random => crate::sni_probe::resolve_for_menu(None).await,
+            install::SniChoice::Recommend => match recommend_sni(mode).await {
                 Ok(Some(domain)) => return Ok(domain),
                 Ok(None) => continue,
                 Err(error) if input::is_back(&error) => continue,
                 Err(error) => return Err(error),
             },
-            _ => {
-                let domain = input::checked_text(label, None, false, config::validate_server_name)?;
-                crate::sni_probe::resolve_for_menu(Some(domain)).await
-            }
+            install::SniChoice::Custom => match install::ask_custom_sni() {
+                Err(error) if input::is_back(&error) => {
+                    redraw = false;
+                    continue;
+                }
+                domain => crate::sni_probe::resolve_for_menu(domain?).await,
+            },
         };
         match result {
             Ok(domain) => return Ok(domain),
             Err(error) if is_step_exit(&error) => return Err(error),
             Err(error) => {
-                eprintln!("错误：{error:#}\n请检查域名及网络，或改选其他 SNI 方式。");
+                ui::err(format!("{error:#}"));
+                ui::warn("请检查域名及网络，或改选其他 SNI 方式。");
                 input::pause_before_redraw()?;
             }
         }
@@ -572,9 +485,9 @@ async fn recommend_sni(mode: crate::sni::Mode) -> Result<Option<String>> {
     ];
     let choose_source = |redraw| {
         if redraw {
-            input::clear_screen()?;
+            ui::header("检测与推荐 SNI")?;
         }
-        select_numbered("检测与推荐 SNI：选择候选来源", &sources)
+        select_numbered("选择候选来源", &sources)
     };
     recommend_sni_with(choose_source, |source| async move {
         let candidates = match source {
@@ -606,17 +519,19 @@ async fn recommend_sni(mode: crate::sni::Mode) -> Result<Option<String>> {
         let reports = sni::check(candidates).await;
         sni::print_reports(&reports);
         if !reports.iter().any(|report| report.passed) {
-            eprintln!("错误：没有候选通过检测，请检查网络或选择其他来源");
+            ui::err("没有候选通过检测，请检查网络或选择其他来源");
             input::pause_before_redraw()?;
             return Ok(None);
         }
-        println!("输入通过条目的编号选择 SNI，输入 0 返回上一步。");
+        println!();
+        ui::item(0, "返回");
+        println!();
         loop {
             let choice = read_menu_choice(reports.len())?;
             match parse_numbered_choice(&choice, reports.len()) {
                 Some(Some(index)) => match sni::selected(&reports, index) {
                     Ok(domain) => return Ok(Some(domain)),
-                    Err(error) => println!("{error}"),
+                    Err(error) => ui::err(error),
                 },
                 Some(None) => return Ok(None),
                 None => println!("{}", input::INVALID_CHOICE),
@@ -640,7 +555,7 @@ where
             Ok(None) => redraw = true,
             Err(error) if is_step_exit(&error) => return Err(error),
             Err(error) => {
-                eprintln!("错误：{error:#}");
+                ui::err(format!("{error:#}"));
                 redraw = false;
             }
         }
@@ -651,21 +566,21 @@ where
 async fn change_config_menu() -> Result<()> {
     let state = config::load_state()?;
     if state.profiles.is_empty() {
-        println!("没有可更改的配置。");
+        ui::warn("未安装任何协议");
         return Ok(());
     }
     loop {
-        if state.profiles.len() > 1 {
-            input::clear_screen()?;
-        }
-        let Some(selected) = select_profile(&state.profiles)? else {
+        // 选节点页照 5) 查看协议配置 的列表：先选协议，多个节点再选端口。
+        let Some(selected) =
+            view::pick_profile("更改协议配置", view::Purpose::Change, &state.profiles)?
+        else {
             return Ok(());
         };
         let profile = state.profiles[selected].clone();
         loop {
             match change_profile_menu(&profile).await {
                 Err(error) if input::is_back(&error) => continue,
-                Ok(()) if input::returned_to_parent() && state.profiles.len() > 1 => break,
+                Ok(()) if input::returned_to_parent() => break,
                 result => return result,
             }
         }
@@ -808,13 +723,14 @@ fn change_actions(profile: &config::ManagedProfile) -> Vec<(ChangeAction, &'stat
 async fn change_profile_menu(profile: &config::ManagedProfile) -> Result<()> {
     let actions = change_actions(profile);
     let action_labels = actions.iter().map(|(_, label)| *label).collect::<Vec<_>>();
-    input::clear_screen()?;
-    println!(
-        "当前节点：{}（{}，端口：{}）",
-        profile.name,
-        profile.protocol_name(),
-        profile.port
-    );
+    ui::header("更改协议配置")?;
+    ui::line();
+    ui::text(format!(
+        "当前节点: {} - 端口: {} ({})",
+        view::protocol_name(profile),
+        profile.port,
+        profile.name
+    ));
     let Some(action_index) = select_numbered("选择更改项目", &action_labels)? else {
         return Ok(());
     };
@@ -902,7 +818,7 @@ async fn change_profile_menu(profile: &config::ManagedProfile) -> Result<()> {
             )?;
             let requested = match parse_port_change(&value).expect("端口输入已验证") {
                 PortChoice::Back => {
-                    println!("端口未更改。");
+                    ui::info("端口未更改");
                     return Ok(());
                 }
                 PortChoice::Random => None,
@@ -981,7 +897,7 @@ async fn change_profile_menu(profile: &config::ManagedProfile) -> Result<()> {
                 "/var/backups/ping-rust-sni-{}.tar.gz",
                 uuid::Uuid::new_v4()
             ))))?;
-            println!("配置备份：{}", backup.display());
+            ui::info(format!("配置备份：{}", backup.display()));
             if shadowtls {
                 ProfileChange::ShadowTlsServerName(domain)
             } else {
@@ -1202,10 +1118,32 @@ async fn change_profile_menu(profile: &config::ManagedProfile) -> Result<()> {
     };
 
     let result = deployment::update_and_activate(profile.id, change).await?;
-    input::clear_screen()?;
-    println!("{}", "配置更改成功。".green());
+    ui::banner()?;
+    ui::ok("配置更改成功");
     print_menu_profile_details(&result.profile);
     Ok(())
+}
+
+/// 主菜单 5) 查看协议配置的列表页，照原版 `show_all_protocols_info`：序号看详情，
+/// a 一键展示所有分享链接，b 导出客户端配置（原 9) 工具 → 1)）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ViewChoice {
+    Back,
+    Profile(usize),
+    AllLinks,
+    Export,
+}
+
+fn parse_view_choice(value: &str, count: usize) -> Option<ViewChoice> {
+    match value {
+        "a" | "A" => Some(ViewChoice::AllLinks),
+        "b" | "B" => Some(ViewChoice::Export),
+        _ => match value.parse::<usize>().ok()? {
+            0 => Some(ViewChoice::Back),
+            number if number <= count => Some(ViewChoice::Profile(number - 1)),
+            _ => None,
+        },
+    }
 }
 
 fn view_config_menu() -> Result<MenuControl> {
@@ -1214,21 +1152,75 @@ fn view_config_menu() -> Result<MenuControl> {
         println!("没有配置。");
         return Ok(MenuControl::Continue);
     }
-    let Some(selected) = select_profile(&state.profiles)? else {
-        return Ok(MenuControl::Continue);
-    };
-    let profile = &state.profiles[selected];
-    input::clear_screen()?;
-    print_menu_profile_details(profile);
-    Ok(control_after_success(3))
+    let profiles = &state.profiles;
+    let groups = view::groups(profiles);
+    loop {
+        ui::header("已安装协议配置")?;
+        ui::line();
+        view::draw_groups(profiles, &groups, true);
+        ui::line();
+        ui::note("输入序号查看详细配置/链接/二维码");
+        ui::item("a", "一键展示所有分享链接");
+        ui::item("b", "导出客户端配置 (Clash Meta/sing-box/NekoBox)");
+        ui::item(0, "返回");
+        ui::line();
+        let count = groups.len();
+        let prompt = format!("  请选择 [0-{count}/a/b]: ");
+        match input::choice(&prompt, |value| parse_view_choice(value, count))? {
+            ViewChoice::Back => return Ok(MenuControl::Continue),
+            ViewChoice::Profile(group) => {
+                match view::select_port(profiles, &groups[group], view::Purpose::View)? {
+                    view::PortPick::One(index) => {
+                        // 原版 show_single_protocol_info：只画横幅，标题是“X 配置详情”。
+                        ui::banner()?;
+                        print_menu_profile_details(&profiles[index]);
+                        ui::pause()?;
+                    }
+                    view::PortPick::Back | view::PortPick::All => {}
+                }
+            }
+            ViewChoice::AllLinks => {
+                ui::header("所有协议分享链接")?;
+                ui::line();
+                for group in &groups {
+                    println!("  {}", group.name.yellow());
+                    for index in &group.members {
+                        match share_uri_for_view(&profiles[*index]) {
+                            (Some(uri), _) => println!("  {}", uri.green()),
+                            (None, Some(warning)) => {
+                                ui::warn(format!("未生成标准分享链接：{warning}"))
+                            }
+                            (None, None) => ui::note("没有保存公网地址，未生成分享链接"),
+                        }
+                    }
+                    println!();
+                }
+                ui::line();
+                ui::pause()?;
+            }
+            ViewChoice::Export => {
+                export_menu()?;
+                if !input::returned_to_parent() {
+                    ui::pause()?;
+                }
+            }
+        }
+    }
 }
 
+/// 照原版 `show_single_protocol_info` 画配置详情（查看、安装完成、更改后都用它）。
 fn print_menu_profile_details(profile: &config::ManagedProfile) {
-    let (share_uri, share_warning) = share_uri_for_view(profile);
-    cli::print_profile_details_with_qr(profile, share_uri.as_deref());
-    if let Some(warning) = share_warning {
-        let _ = writeln!(io::stdout(), "未生成标准分享链接：{warning}");
-    }
+    let share = share_uri_for_view(profile);
+    let pin = share
+        .0
+        .as_deref()
+        .and_then(|uri| client::share_uri_pin(profile, uri));
+    // 客户端配置行用已保存的连接地址；没有保存时写占位文字（页面上方已提示手动填写）。
+    let server = view::address_field(profile)
+        .map(|(_, address)| address)
+        .unwrap_or_else(|| "<服务器地址>".to_owned());
+    let clients = client::menu_client_blocks(profile, &server);
+    view::print_details(profile, share, pin, &clients, cli::menu_qr);
 }
 
 fn share_uri_for_view(profile: &config::ManagedProfile) -> (Option<String>, Option<String>) {
@@ -1246,101 +1238,59 @@ fn share_uri_for_view(profile: &config::ManagedProfile) -> (Option<String>, Opti
     }
 }
 
+/// 3) 卸载指定协议：照原版先选协议，同一协议多个节点再选端口（末项“卸载所有端口”），确认默认不卸载。
 async fn delete_config_menu() -> Result<()> {
     let state = config::load_state()?;
     if state.profiles.is_empty() {
-        println!("没有可删除的配置。");
+        ui::warn("未安装任何协议");
         return Ok(());
     }
-    let Some(selected) = select_profile(&state.profiles)? else {
-        return Ok(());
-    };
-    let profile = &state.profiles[selected];
-    if !input::confirm(format!("确认删除 {}？", profile.config_file_name()), false)? {
-        return Ok(());
-    }
-    deployment::delete_and_activate(profile.id).await?;
-    input::clear_screen()?;
-    println!("{}", "配置删除成功。".green());
-    Ok(())
-}
-
-async fn operations_menu() -> Result<MenuControl> {
+    let profiles = &state.profiles;
+    let groups = view::groups(profiles);
     loop {
-        input::clear_screen()?;
-        match operations_menu_once().await {
-            Err(error) if input::is_back(&error) => continue,
-            Ok(MenuControl::Back) => return Ok(MenuControl::Continue),
-            Ok(MenuControl::Continue) if input::returned_to_parent() => continue,
-            result => return result,
+        ui::header("卸载指定协议")?;
+        ui::line();
+        view::draw_groups(profiles, &groups, false);
+        ui::item(0, "返回");
+        ui::line();
+        let prompt = format!("  选择要卸载的协议 [0-{}]: ", groups.len());
+        let Some(group) = input::choice(&prompt, |value| view::parse_group(value, groups.len()))?
+        else {
+            return Ok(());
+        };
+        let group = &groups[group];
+        let (targets, label) = match view::select_port(profiles, group, view::Purpose::Uninstall)? {
+            view::PortPick::Back => continue,
+            view::PortPick::One(index) => (
+                vec![index],
+                format!("{} (端口 {})", group.name, profiles[index].port),
+            ),
+            view::PortPick::All => (
+                group.members.clone(),
+                format!("{} (全部 {} 个端口)", group.name, group.members.len()),
+            ),
+        };
+        println!("  将卸载: {}", label.red());
+        if !input::confirm("确认卸载?", false)? {
+            return Ok(());
         }
+        for index in targets {
+            let profile = &profiles[index];
+            ui::info(format!("卸载 {} 端口 {}...", group.name, profile.port));
+            deployment::delete_and_activate(profile.id).await?;
+        }
+        ui::ok(format!("已卸载: {label}"));
+        return Ok(());
     }
 }
 
-async fn operations_menu_once() -> Result<MenuControl> {
-    let Some(selected) = select_numbered("工具", &OPERATIONS_MENU_ITEMS)? else {
-        return Ok(MenuControl::Back);
-    };
-    match selected {
-        0 => export_menu(),
-        1 => advanced_add_config_menu().await,
-        2 => {
-            let command = input::validated_text(
-                "输入 SNI 域名，空格分隔 (直接回车使用默认名单和现有节点)",
-                None,
-                true,
-                sni_check_command,
-            )?;
-            crate::sni::run(command).await
-        }
-        3 => {
-            crate::sni::run(crate::sni::Command::Scan {
-                yes: false,
-                protocol: crate::sni::Mode::Reality,
-            })
-            .await
-        }
-        4 => {
-            let port = input::port("检查端口", Some(443))?;
-            cli::print_port_status(port, operations::check_port(port, true, true));
-            Ok(())
-        }
-        5 => {
-            if input::confirm("写入 sysctl 配置并启用 BBR？", false)? {
-                operations::enable_bbr()?;
-                println!("{}", "BBR 已启用。".green());
-            }
-            Ok(())
-        }
-        6 => {
-            let path = operations::backup(None)?;
-            println!("备份已创建：{}", path.display());
-            Ok(())
-        }
-        7 => {
-            let archive = input::file_path("备份文件路径")?;
-            if input::confirm("恢复会替换当前配置，继续？", false)? {
-                let rollback = operations::restore(std::path::Path::new(&archive)).await?;
-                println!("{}", "恢复成功。".green());
-                if let Some(path) = rollback {
-                    println!("原配置保留于：{}", path.display());
-                }
-            }
-            Ok(())
-        }
-        _ => unreachable!("工具菜单编号已验证"),
-    }?;
-    Ok(MenuControl::Continue)
-}
-
-fn sni_check_command(domains: &str) -> Result<crate::sni::Command> {
-    crate::sni::manual(domains, crate::sni::Mode::Reality)?;
-    Ok(crate::sni::Command::Check {
-        domains: domains.split_whitespace().map(str::to_owned).collect(),
-        csv: None,
-        subnet: None,
-        protocol: None,
-    })
+/// 9) BBR 网络优化（原 9) 工具 → 6) 开启 BBR，流程不变）。
+fn bbr_menu() -> Result<()> {
+    if input::confirm("写入 sysctl 配置并启用 BBR？", false)? {
+        operations::enable_bbr()?;
+        println!("{}", "BBR 已启用。".green());
+    }
+    Ok(())
 }
 
 async fn chain_proxy_menu() -> Result<()> {
@@ -1383,13 +1333,23 @@ fn prompt_h2mux_options(current: &H2MuxOptions) -> Result<Option<H2MuxOptions>> 
 fn export_menu() -> Result<()> {
     let state = config::load_state()?;
     if state.profiles.is_empty() {
-        println!("没有可导出的配置。");
+        ui::warn("没有可导出的配置");
         return Ok(());
     }
-    let Some(selected) = select_profile(&state.profiles)? else {
+    let Some(selected) =
+        view::pick_profile("导出客户端配置", view::Purpose::Export, &state.profiles)?
+    else {
         return Ok(());
     };
+    let profile = &state.profiles[selected];
     let formats = ["Clash Meta", "sing-box", "Nekobox 分享链接"];
+    ui::header("导出客户端配置")?;
+    ui::line();
+    ui::text(format!(
+        "节点: {} - 端口: {}",
+        view::protocol_name(profile),
+        profile.port
+    ));
     let Some(format_index) = select_numbered("客户端格式", &formats)? else {
         return Ok(());
     };
@@ -1398,13 +1358,18 @@ fn export_menu() -> Result<()> {
         1 => ClientFormat::SingBox,
         _ => ClientFormat::Nekobox,
     };
-    let server = input::checked_text("VPS 公网域名或 IP", None, false, |value| {
+    // 已保存连接地址时作为默认值，回车直接用。
+    let saved = view::address_field(profile).map(|(_, address)| address);
+    let server = input::checked_text("VPS 公网域名或 IP", saved.as_deref(), false, |value| {
         client::normalize_server_address(value).map(|_| ())
     })?;
-    println!(
-        "{}",
-        export_menu_output(&state.profiles[selected], format, &server)?
-    );
+    let output = export_menu_output(profile, format, &server)?;
+    println!();
+    ui::line();
+    ui::title(&format!("{} 配置", formats[format_index]));
+    ui::line();
+    println!("{}", output.trim_matches('\n'));
+    ui::line();
     Ok(())
 }
 
@@ -1424,7 +1389,6 @@ fn export_menu_output(
 
 async fn fast_add_config_menu() -> Result<MenuControl> {
     loop {
-        input::clear_screen()?;
         match fast_add_config_menu_once().await {
             Err(error) if input::is_back(&error) => continue,
             Ok(MenuControl::Back) => return Ok(MenuControl::Continue),
@@ -1434,31 +1398,57 @@ async fn fast_add_config_menu() -> Result<MenuControl> {
     }
 }
 
+/// 主菜单 1) 安装新协议：照原版 `do_install_server` 的步骤。协议列表、VLESS 模式、Shadowsocks 版本、
+/// ShadowTLS 插件、端口、证书、SNI、配置摘要的画法都在 `install` 里。
 async fn fast_add_config_menu_once() -> Result<MenuControl> {
-    let protocol_items = protocol_menu_items();
-    let protocol_number = select_keyed("选择协议", &protocol_items)?;
-    if protocol_number == 0 {
-        return Ok(MenuControl::Back);
-    }
-    let protocol = Protocol::from_menu_number(protocol_number)
-        .with_context(|| format!("协议编号无效：{protocol_number}"))?;
+    let pick = match install::select()? {
+        install::Choice::Back => return Ok(MenuControl::Back),
+        install::Choice::Advanced => {
+            advanced_add_config_menu().await?;
+            return Ok(MenuControl::Continue);
+        }
+        install::Choice::Pick(pick) => pick,
+    };
+    // 子页面（VLESS 模式、Shadowsocks 版本、AnyTLS 模式）按 0 回到协议列表；
+    // 之后的步骤按 0 回到子页面，回来时重画向导。
+    let has_sub_page = |protocol: Protocol| {
+        matches!(pick, install::Pick::Vless | install::Pick::Shadowsocks)
+            || protocol == Protocol::AnyTls
+    };
+    let mut redraw = false;
     'options: loop {
-        let shadowsocks_mode = if protocol == Protocol::Shadowsocks {
-            input::clear_screen()?;
-            println!("\nShadowsocks 模式:\n\n1) Shadowsocks 2022\n2) Shadowsocks 2022 + ShadowTLS v3\n0) 返回\n");
-            loop {
-                match parse_shadowsocks_mode(&read_menu_choice(2)?) {
-                    Some(Some(mode)) => break mode,
-                    Some(None) => return Ok(MenuControl::Continue),
-                    None => println!("{}", input::INVALID_CHOICE),
-                }
+        if redraw {
+            install::wizard_header()?;
+        }
+        redraw = true;
+        let (protocol, ss_version, shadowtls) = match pick {
+            install::Pick::Vless => match install::select_vless_mode()? {
+                Some(protocol) => (protocol, None, false),
+                None => return Ok(MenuControl::Continue),
+            },
+            install::Pick::Shadowsocks => {
+                let Some(version) = install::select_ss_version()? else {
+                    return Ok(MenuControl::Continue);
+                };
+                let shadowtls = if version == install::SsVersion::Ss2022 {
+                    match install::ask_shadowtls() {
+                        Err(error) if input::is_back(&error) => continue 'options,
+                        result => result?,
+                    }
+                } else {
+                    false
+                };
+                (Protocol::Shadowsocks, Some(version), shadowtls)
             }
+            install::Pick::Protocol(protocol) => (protocol, None, false),
+        };
+        let shadowsocks_mode = if shadowtls {
+            config::ShadowsocksMode::ShadowTlsV3
         } else {
             config::ShadowsocksMode::Plain
         };
         let anytls_mode = if protocol == Protocol::AnyTls {
-            input::clear_screen()?;
-            let Some(mode) = select_anytls_mode()? else {
+            let Some(mode) = install::select_anytls_mode()? else {
                 return Ok(MenuControl::Continue);
             };
             mode
@@ -1466,22 +1456,12 @@ async fn fast_add_config_menu_once() -> Result<MenuControl> {
             AnyTlsMode::default()
         };
         let (port, acme_domain) = 'port: loop {
+            let recommended = fast_add::select_port(protocol, None)?;
             let port =
-                match input::validated_text("请输入端口", Some("随机"), true, |value| {
-                    match if value == "随机" {
-                        PortChoice::Random
-                    } else {
-                        parse_port_choice(value).context("请输入 1 到 65535 的端口")?
-                    } {
-                        PortChoice::Back => Err(input::back()),
-                        PortChoice::Random => fast_add::select_port(protocol, None),
-                        PortChoice::Fixed(port) => fast_add::select_port(protocol, Some(port)),
-                    }
+                match install::ask_port(protocol, anytls_mode, shadowtls, recommended, |port| {
+                    fast_add::select_port(protocol, Some(port))
                 }) {
-                    Err(error)
-                        if input::is_back(&error)
-                            && matches!(protocol, Protocol::Shadowsocks | Protocol::AnyTls) =>
-                    {
+                    Err(error) if input::is_back(&error) && has_sub_page(protocol) => {
                         continue 'options
                     }
                     result => result?,
@@ -1489,20 +1469,10 @@ async fn fast_add_config_menu_once() -> Result<MenuControl> {
             if protocol == Protocol::NaiveProxy || !protocol.requires_certificate(anytls_mode) {
                 break (port, None);
             }
-            // 需要 TLS 证书的协议多问一步证书来源；返回回到端口。
-            loop {
-                let Some(source) =
-                    select_certificate_source("证书来源", &FAST_CERTIFICATE_SOURCES)?
-                else {
-                    continue 'port;
-                };
-                if source != CertificateSource::Automatic {
-                    break 'port (port, None);
-                }
-                match prompt_certificate_domain() {
-                    Err(error) if input::is_back(&error) => continue,
-                    domain => break 'port (port, Some(domain?)),
-                }
+            // 需要 TLS 证书的协议接着问证书配置模式；输入 0 回到端口。
+            match install::ask_cert_config() {
+                Err(error) if input::is_back(&error) => continue 'port,
+                domain => break 'port (port, domain?),
             }
         };
         let port = Some(port);
@@ -1527,8 +1497,22 @@ async fn fast_add_config_menu_once() -> Result<MenuControl> {
             } else {
                 server_name
             };
-            ensure_menu_shoes().await?;
             let server_address = resolve_menu_server_address().await?;
+            let summary = install::Summary {
+                protocol,
+                port,
+                ss_version: None,
+                shadowtls: false,
+                anytls_mode,
+                cipher: None,
+                server_name: None,
+                domain: Some(&server_name),
+            };
+            if !install::confirm_summary(&summary)? {
+                return Ok(MenuControl::Continue);
+            }
+            ensure_menu_shoes().await?;
+            ui::info("生成配置...");
             let result = fast_add::execute(fast_add::AddRequest {
                 interactive: true,
                 vless_enc: Default::default(),
@@ -1554,13 +1538,13 @@ async fn fast_add_config_menu_once() -> Result<MenuControl> {
                 acme: automatic.then_some(MENU_ACME_OPTIONS),
             })
             .await?;
-            input::clear_screen()?;
-            println!("{}", "配置添加成功。".green());
-            print_menu_profile_details(&result.generation.profile);
+            let profile = &result.generation.profile;
+            install::finished(protocol, profile.port);
+            print_menu_profile_details(profile);
             return Ok(control_after_success(1));
         }
-        let (shadowsocks_cipher, shadowsocks_password) = if protocol == Protocol::Shadowsocks {
-            let Some(cipher) = select_shadowsocks_cipher(shadowsocks_mode)? else {
+        let (shadowsocks_cipher, shadowsocks_password) = if let Some(version) = ss_version {
+            let Some(cipher) = install::select_cipher(version)? else {
                 continue 'options;
             };
             let entered_password = input::password("请设置密码 (直接回车自动生成)", true)?;
@@ -1569,12 +1553,11 @@ async fn fast_add_config_menu_once() -> Result<MenuControl> {
             }
             let (password, warning) = prepare_shadowsocks_password(cipher, entered_password);
             if let Some(warning) = warning {
-                println!(
-                    "\n警告! Shadowsocks 协议 ({}) 不支持使用该密码。",
+                ui::warn(format!(
+                    "Shadowsocks 协议 ({}) 不支持使用该密码: {warning}",
                     cipher.as_str()
-                );
-                println!("原因：{warning}");
-                println!("脚本将自动创建可用密码。\n");
+                ));
+                ui::note("将自动生成可用密码。");
             }
             (Some(cipher), Some(password))
         } else {
@@ -1586,6 +1569,7 @@ async fn fast_add_config_menu_once() -> Result<MenuControl> {
             shadowsocks_cipher,
             shadowsocks_password,
             shadowsocks_mode,
+            ss_version,
             anytls_mode,
             acme_domain,
         )
@@ -1604,12 +1588,6 @@ enum CertificateSource {
 const SELF_SIGNED_CERTIFICATE_LABEL: &str = "自签名证书（客户端需跳过证书校验）";
 const AUTOMATIC_CERTIFICATE_LABEL: &str =
     "自动申请 Let's Encrypt 证书（域名需已解析到本机，申请时临时使用 80 端口）";
-
-/// 快速添加新增的一步：原来的自签名排第一。
-const FAST_CERTIFICATE_SOURCES: [(CertificateSource, &str); 2] = [
-    (CertificateSource::SelfSigned, SELF_SIGNED_CERTIFICATE_LABEL),
-    (CertificateSource::Automatic, AUTOMATIC_CERTIFICATE_LABEL),
-];
 
 /// 高级添加：原来的“使用已有 PEM 证书和私钥？”改成三选一，新选项排最后。
 const ADVANCED_CERTIFICATE_SOURCES: [(CertificateSource, &str); 3] = [
@@ -1663,40 +1641,6 @@ const ANYTLS_MODE_LABELS: [&str; 2] = ["TLS", "REALITY"];
 fn select_anytls_mode() -> Result<Option<AnyTlsMode>> {
     Ok(select_numbered("AnyTLS 外层安全模式", &ANYTLS_MODE_LABELS)?
         .map(|index| [AnyTlsMode::Tls, AnyTlsMode::Reality][index]))
-}
-
-fn select_shadowsocks_cipher(mode: config::ShadowsocksMode) -> Result<Option<ShadowsocksCipher>> {
-    let ciphers = if mode == config::ShadowsocksMode::ShadowTlsV3 {
-        vec![
-            ShadowsocksCipher::Aes128Gcm2022,
-            ShadowsocksCipher::Aes256Gcm2022,
-            ShadowsocksCipher::Chacha20IetfPoly13052022,
-        ]
-    } else {
-        vec![
-            ShadowsocksCipher::Aes128Gcm,
-            ShadowsocksCipher::Aes256Gcm,
-            ShadowsocksCipher::Chacha20IetfPoly1305,
-            ShadowsocksCipher::Aes128Gcm2022,
-            ShadowsocksCipher::Aes256Gcm2022,
-            ShadowsocksCipher::Chacha20IetfPoly13052022,
-        ]
-    };
-    println!("\n请选择加密方式:\n");
-    for (index, cipher) in ciphers.iter().enumerate() {
-        println!("{}) {}", index + 1, cipher.as_str());
-    }
-    println!("0) 返回");
-    println!();
-    loop {
-        let value = read_menu_choice(ciphers.len())?;
-        match parse_numbered_choice(&value, ciphers.len()) {
-            Some(Some(index)) => return Ok(Some(ciphers[index])),
-            Some(None) => return Ok(None),
-            None => {}
-        }
-        println!("{}", input::INVALID_CHOICE);
-    }
 }
 
 const SNELL_CIPHERS: [SnellCipher; 3] = [
@@ -1877,12 +1821,15 @@ fn prompt_vless_enc_options_with(
     }
 }
 
+/// 快速安装的最后几步：选 SNI、确定地址，画配置摘要并确认，再部署，最后是“✓ 服务端安装完成!”和配置详情。
+#[allow(clippy::too_many_arguments)]
 async fn deploy_fast_config(
     protocol: Protocol,
     port: Option<u16>,
     shadowsocks_cipher: Option<ShadowsocksCipher>,
     shadowsocks_password: Option<String>,
     shadowsocks_mode: config::ShadowsocksMode,
+    ss_version: Option<install::SsVersion>,
     anytls_mode: AnyTlsMode,
     acme_domain: Option<String>,
 ) -> Result<MenuControl> {
@@ -1894,15 +1841,31 @@ async fn deploy_fast_config(
     } else {
         Default::default()
     };
-    ensure_menu_shoes().await?;
     let server_name = if protocol.uses_reality(anytls_mode) {
-        Some(prompt_probed_sni("Reality SNI", crate::sni::Mode::Reality).await?)
+        Some(prompt_probed_sni(crate::sni::Mode::Reality).await?)
     } else if shadowsocks_mode == config::ShadowsocksMode::ShadowTlsV3 {
-        Some(prompt_probed_sni("ShadowTLS SNI", crate::sni::Mode::ShadowTls).await?)
+        Some(prompt_probed_sni(crate::sni::Mode::ShadowTls).await?)
     } else {
         None
     };
     let server_address = resolve_menu_server_address().await?;
+    let shadowtls = shadowsocks_mode == config::ShadowsocksMode::ShadowTlsV3;
+    let summary = install::Summary {
+        protocol,
+        port,
+        ss_version,
+        shadowtls,
+        anytls_mode,
+        cipher: shadowsocks_cipher.map(|cipher| cipher.as_str()),
+        server_name: server_name.as_deref(),
+        domain: acme_domain.as_deref(),
+    };
+    if !install::confirm_summary(&summary)? {
+        return Ok(MenuControl::Continue);
+    }
+    // 确认安装之后才装 shoes，选 n 时不改动系统。
+    ensure_menu_shoes().await?;
+    ui::info("生成配置...");
     let request = fast_add::AddRequest {
         interactive: true,
         vless_enc,
@@ -1932,9 +1895,9 @@ async fn deploy_fast_config(
     } else {
         fast_add::execute(request).await?
     };
-    input::clear_screen()?;
-    println!("{}", "配置添加成功。".green());
-    print_menu_profile_details(&result.generation.profile);
+    let profile = &result.generation.profile;
+    install::finished(protocol, profile.port);
+    print_menu_profile_details(profile);
     Ok(control_after_success(1))
 }
 
@@ -1975,15 +1938,18 @@ async fn resolve_menu_server_address() -> Result<String> {
 
 async fn advanced_add_config_menu() -> Result<()> {
     loop {
-        input::clear_screen()?;
-        let choices = Protocol::all()
-            .map(Protocol::advanced_label)
-            .collect::<Vec<_>>();
-        let Some(selected) = select_numbered("选择协议", &choices)? else {
+        // 协议列表和 1) 安装新协议 同一套名称和顺序；1 再选 VLESS 模式，9 在后面选 Shadowsocks 模式。
+        let Some(pick) = install::select_advanced()? else {
             return Ok(());
         };
-        let protocol =
-            Protocol::from_menu_number(selected + 1).context("协议菜单与中央注册表不一致")?;
+        let protocol = match pick {
+            install::Pick::Vless => match install::select_vless_mode()? {
+                Some(protocol) => protocol,
+                None => continue,
+            },
+            install::Pick::Shadowsocks => Protocol::Shadowsocks,
+            install::Pick::Protocol(protocol) => protocol,
+        };
         match advanced_add_protocol(protocol).await {
             Err(error) if input::is_back(&error) => continue,
             Ok(()) if input::returned_to_parent() => continue,
@@ -2073,7 +2039,6 @@ async fn advanced_add_protocol(protocol: Protocol) -> Result<()> {
     let mut shadowtls_server_name = None;
     if matches!(protocol, Protocol::Shadowsocks) {
         loop {
-            input::clear_screen()?;
             let Some(mode) = select_numbered(
                 "Shadowsocks 模式",
                 &["普通 SS2022", "SS2022 + ShadowTLS v3"],
@@ -2125,7 +2090,7 @@ async fn advanced_add_protocol(protocol: Protocol) -> Result<()> {
                 })?;
                 options.shadowtls_password =
                     prompt_optional_password("ShadowTLS 密码", validate_password_text)?;
-                let sni = prompt_probed_sni("ShadowTLS SNI", crate::sni::Mode::ShadowTls).await?;
+                let sni = prompt_probed_sni(crate::sni::Mode::ShadowTls).await?;
                 shadowtls_server_name = Some(sni.clone());
                 let handshake = input::checked_text(
                     "Handshake destination（host:port）",
@@ -2244,7 +2209,7 @@ async fn advanced_add_protocol(protocol: Protocol) -> Result<()> {
     ) {
         config::DEFAULT_SNI.to_owned()
     } else if reality_outer {
-        prompt_probed_sni("Reality SNI", crate::sni::Mode::Reality).await?
+        prompt_probed_sni(crate::sni::Mode::Reality).await?
     } else if automatic {
         prompt_certificate_domain()?
     } else {
@@ -2310,8 +2275,7 @@ async fn advanced_add_protocol(protocol: Protocol) -> Result<()> {
         options,
     })
     .await?;
-    input::clear_screen()?;
-    println!("{}", "配置添加成功。".green());
+    install::finished(protocol, result.profile.port);
     print_menu_profile_details(&result.profile);
     Ok(())
 }
@@ -2355,38 +2319,32 @@ fn exec_updated_menu(executable_before_update: io::Result<PathBuf>) -> Result<()
     }
 }
 
-async fn update_menu() -> Result<MenuControl> {
-    loop {
-        input::clear_screen()?;
-        let Some(selected) = select_numbered("更新中心", &UPDATE_CENTER_ITEMS)? else {
-            return Ok(MenuControl::Continue);
-        };
-        match selected {
-            0 => {
-                let executable_before_update = std::env::current_exe();
-                let updated = cli::run_self_update(None, false, false).await?;
-                if updated && !io::stdin().is_terminal() {
-                    println!("已更新到新版本；请手动重新运行 sudo prs");
-                    return Ok(MenuControl::Exit);
-                }
-                return control_after_self_update(updated, input::pause_enter_updated_menu, || {
-                    exec_updated_menu(executable_before_update)
-                });
-            }
-            1 => shoes_update_menu().await?,
-            2 => cli::print_update_status().await?,
-            _ => unreachable!("更新中心编号已验证"),
-        }
-        if !input::returned_to_parent() {
-            return Ok(MenuControl::Continue);
-        }
+/// 11) 检查脚本更新（原 6) 更新 → 1) 更新 ping-rust，流程不变）。
+async fn self_update_menu() -> Result<MenuControl> {
+    let executable_before_update = std::env::current_exe();
+    let updated = cli::run_self_update(None, false, false).await?;
+    if updated && !io::stdin().is_terminal() {
+        println!("已更新到新版本；请手动重新运行 sudo prs");
+        return Ok(MenuControl::Exit);
+    }
+    control_after_self_update(updated, input::pause_enter_updated_menu, || {
+        exec_updated_menu(executable_before_update)
+    })
+}
+
+/// 2) 核心版本管理（原 6) 更新 里 shoes 的两项和检查更新状态）。
+async fn core_menu() -> Result<()> {
+    let Some(selected) = select_numbered("核心版本管理 (shoes)", &CORE_MENU_ITEMS)? else {
+        return Ok(());
+    };
+    match selected {
+        0 | 1 => shoes_update(selected).await,
+        2 => cli::print_update_status().await,
+        _ => unreachable!("核心版本管理编号已验证"),
     }
 }
 
-async fn shoes_update_menu() -> Result<()> {
-    let Some(selected) = select_numbered("shoes 内核", &SHOES_UPDATE_ITEMS)? else {
-        return Ok(());
-    };
+async fn shoes_update(selected: usize) -> Result<()> {
     let report = match selected {
         0 => cli::update_shoes(InstallMethod::Cargo).await?,
         1 => {
@@ -2413,12 +2371,28 @@ async fn shoes_update_menu() -> Result<()> {
     Ok(())
 }
 
-fn service_menu() -> Result<()> {
+async fn service_menu() -> Result<()> {
     let Some(selected) = select_numbered("服务管理", &SERVICE_MENU_ITEMS)? else {
         return Ok(());
     };
-    if selected == 6 {
-        return service::logs(100);
+    match selected {
+        6 => {
+            let path = operations::backup(None)?;
+            println!("备份已创建：{}", path.display());
+            return Ok(());
+        }
+        7 => {
+            let archive = input::file_path("备份文件路径")?;
+            if input::confirm("恢复会替换当前配置，继续？", false)? {
+                let rollback = operations::restore(std::path::Path::new(&archive)).await?;
+                println!("{}", "恢复成功。".green());
+                if let Some(path) = rollback {
+                    println!("原配置保留于：{}", path.display());
+                }
+            }
+            return Ok(());
+        }
+        _ => {}
     }
     let action = match selected {
         0 => ServiceAction::Start,
@@ -2505,7 +2479,6 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         use CertificateSource::{Automatic, Existing, SelfSigned};
-        assert_eq!(labels(&FAST_CERTIFICATE_SOURCES), [SelfSigned, Automatic]);
         assert_eq!(
             labels(&ADVANCED_CERTIFICATE_SOURCES),
             [SelfSigned, Existing, Automatic]
@@ -2518,7 +2491,6 @@ mod tests {
         assert_eq!(NAIVE_CERTIFICATE_SOURCES[0].1, "已有受信任证书");
         assert_eq!(NAIVE_CERTIFICATE_SOURCES[1].1, "自签名测试模式（仅供测试）");
         for sources in [
-            &FAST_CERTIFICATE_SOURCES[..],
             &ADVANCED_CERTIFICATE_SOURCES[..],
             &NAIVE_CERTIFICATE_SOURCES[..],
         ] {
@@ -2762,7 +2734,10 @@ mod tests {
                 .unwrap()
                 .expect("启动检查失败必须返回供主界面重新显示的诊断");
             assert_eq!(message, format!("检查受管配置失败：{reason}"));
-            assert!(guidance.contains("9) 工具 → 8) 恢复配置"), "{guidance}");
+            assert!(
+                guidance.contains("7) 管理协议服务 → 8) 恢复配置"),
+                "{guidance}"
+            );
         }
         let interrupted = anyhow::Error::new(io::Error::from(io::ErrorKind::Interrupted))
             .context("等待 shoes 校验");
@@ -2818,10 +2793,6 @@ mod tests {
         )
         .unwrap()
         .is_none());
-        assert_eq!(parse_shadowsocks_mode("3"), None);
-        assert_eq!(parse_shadowsocks_mode("bad"), None);
-        assert_eq!(parse_shadowsocks_mode("0"), Some(None));
-        assert_eq!(parse_shadowsocks_mode(""), None);
     }
 
     #[test]
@@ -3000,15 +2971,22 @@ mod tests {
     }
 
     #[test]
-    fn update_center_numbers_are_stable_and_explicit() {
+    fn core_menu_keeps_both_shoes_sources_and_update_status() {
         assert_eq!(
-            UPDATE_CENTER_ITEMS,
-            ["更新 ping-rust（推荐）", "更新 shoes 内核", "检查更新状态",]
+            CORE_MENU_ITEMS,
+            [
+                "安装 ping-rust 已验证版本（推荐）",
+                "安装 shoes 最新 GitHub Release（高级）",
+                "检查更新状态",
+            ]
         );
-        assert_eq!(SHOES_UPDATE_ITEMS[0], "安装 ping-rust 已验证版本（推荐）");
         assert_eq!(
-            SHOES_UPDATE_ITEMS[1],
-            "安装 shoes 最新 GitHub Release（高级）"
+            home::full_menu_label(home::Action::SelfUpdate),
+            "11) 检查脚本更新"
+        );
+        assert_eq!(
+            home::full_menu_label(home::Action::Core),
+            "2) 核心版本管理 (shoes)"
         );
     }
 
@@ -3062,8 +3040,11 @@ mod tests {
     #[test]
     fn uses_zero_for_exit_and_sequential_protocol_numbers() {
         let protocol_items = protocol_menu_items();
-        assert_eq!(MAIN_MENU_ITEMS.first().unwrap().0, 1);
-        assert_eq!(MAIN_MENU_ITEMS.last(), Some(&(0, "退出")));
+        assert_eq!(home::parse(home::FULL_MENU, "0"), Some(home::Action::Exit));
+        assert_eq!(
+            home::parse(home::FULL_MENU, "1"),
+            Some(home::Action::Install)
+        );
         assert_eq!(protocol_items.last(), Some(&(0, "返回")));
         for protocol in Protocol::all() {
             assert!(protocol_items.iter().any(|item| {
@@ -3104,60 +3085,7 @@ mod tests {
     }
 
     #[test]
-    fn main_menu_numbers_and_labels_match_issue_76() {
-        assert_eq!(
-            MAIN_MENU_ITEMS,
-            &[
-                (1, "添加配置"),
-                (2, "更改配置"),
-                (3, "查看配置"),
-                (4, "删除配置"),
-                (5, "运行管理"),
-                (6, "更新"),
-                (7, "卸载"),
-                (8, "分流管理"),
-                (9, "工具"),
-                (10, "帮助与关于"),
-                (0, "退出"),
-            ]
-        );
-        let numbers: std::collections::HashSet<_> =
-            MAIN_MENU_ITEMS.iter().map(|(number, _)| number).collect();
-        let labels: std::collections::HashSet<_> =
-            MAIN_MENU_ITEMS.iter().map(|(_, label)| label).collect();
-        assert_eq!(numbers.len(), MAIN_MENU_ITEMS.len());
-        assert_eq!(labels.len(), MAIN_MENU_ITEMS.len());
-    }
-
-    #[test]
-    fn tools_menu_order_and_self_update_entry_are_explicit() {
-        assert_eq!(
-            OPERATIONS_MENU_ITEMS.as_slice(),
-            [
-                "导出客户端配置",
-                "高级添加配置",
-                "SNI 检测",
-                "SNI 扫描",
-                "端口检查",
-                "开启 BBR",
-                "备份配置",
-                "恢复配置",
-            ]
-        );
-        assert!(!OPERATIONS_MENU_ITEMS
-            .iter()
-            .any(|item| item.contains("更新 ping-rust")));
-        assert_eq!(
-            UPDATE_CENTER_ITEMS
-                .iter()
-                .filter(|item| item.contains("更新 ping-rust"))
-                .count(),
-            1
-        );
-    }
-
-    #[test]
-    fn service_menu_keeps_six_actions_and_appends_logs() {
+    fn service_menu_keeps_six_actions_then_backup_and_restore() {
         assert_eq!(
             SERVICE_MENU_ITEMS,
             [
@@ -3167,9 +3095,29 @@ mod tests {
                 "状态",
                 "启用并启动",
                 "禁用",
-                "查看日志"
+                "备份配置",
+                "恢复配置"
             ]
         );
+        assert!(!CORE_MENU_ITEMS
+            .iter()
+            .any(|item| item.contains("更新 ping-rust")));
+        assert_eq!(
+            home::full_menu_label(home::Action::Logs),
+            "10) 查看运行日志"
+        );
+        assert_eq!(home::full_menu_label(home::Action::Bbr), "9) BBR 网络优化");
+    }
+
+    #[test]
+    fn view_list_accepts_numbers_all_links_and_export() {
+        assert_eq!(parse_view_choice("0", 2), Some(ViewChoice::Back));
+        assert_eq!(parse_view_choice("2", 2), Some(ViewChoice::Profile(1)));
+        assert_eq!(parse_view_choice("a", 2), Some(ViewChoice::AllLinks));
+        assert_eq!(parse_view_choice("b", 2), Some(ViewChoice::Export));
+        for invalid in ["", "3", "c", "-1"] {
+            assert_eq!(parse_view_choice(invalid, 2), None);
+        }
     }
 
     fn summary_profiles() -> Vec<config::ManagedProfile> {
@@ -3212,7 +3160,7 @@ mod tests {
     }
 
     #[test]
-    fn node_summary_warns_about_public_anonymous_socks5_without_secrets() {
+    fn socks5_warning_points_to_change_menu_without_secrets() {
         let mut profile = summary_profiles().remove(0);
         profile.name = "old-socks5".to_owned();
         profile.credentials = Credentials::Socks5 {
@@ -3225,7 +3173,7 @@ mod tests {
             profiles: vec![profile.clone()],
             ..Default::default()
         };
-        let text = node_summary(Ok(state));
+        let text = state.profiles[0].socks5_risk_warning().unwrap();
         assert!(text.contains("开放代理风险"));
         assert!(text.contains("old-socks5"));
         assert!(text.contains("20443"));
@@ -3236,11 +3184,7 @@ mod tests {
             .split_whitespace();
         let cli = <cli::Cli as clap::Parser>::try_parse_from(args).unwrap();
         assert!(matches!(cli.command, Some(cli::Command::Menu)));
-        let (number, label) = MAIN_MENU_ITEMS
-            .iter()
-            .find(|(_, label)| *label == "更改配置")
-            .unwrap();
-        assert!(text.contains(&format!("{number}) {label}")));
+        assert!(text.contains(&home::full_menu_label(home::Action::Change)));
         let actions = change_actions(&profile);
         let (_, label) = actions
             .iter()
@@ -3269,118 +3213,21 @@ mod tests {
     }
 
     #[test]
-    fn node_summary_handles_empty_three_and_six_profiles_without_secrets() {
-        assert_eq!(
-            node_summary(Ok(config::ManagedState::default())),
-            "节点 (0):\n暂无节点"
-        );
-        let mut state = config::ManagedState {
-            profiles: summary_profiles(),
-            ..Default::default()
-        };
-        let three = node_summary(Ok(state.clone()));
-        assert_eq!(
-            three,
-            format!(
-                "节点 (3):\n• {} - 端口: 20443\n• {} - 端口: 31002\n• {} - 端口: 40001",
-                state.profiles[0].protocol_name(),
-                state.profiles[1].protocol_name(),
-                state.profiles[2].protocol_name(),
-            )
-        );
-        for index in 4..=6 {
-            let mut profile = state.profiles[0].clone();
-            profile.name = format!("node-{index}");
-            profile.port = 20440 + index;
-            state.profiles.push(profile);
-        }
-        let six = node_summary(Ok(state));
-        assert!(six.starts_with("节点 (6):\n"));
-        assert_eq!(
-            six.lines()
-                .filter(|line| line.trim_start().starts_with('•'))
-                .count(),
-            6
-        );
-        assert!(six.contains("• VLESS-Reality-Vision - 端口: 20445"));
-        assert!(six.contains("• VLESS-Reality-Vision - 端口: 20446"));
-        assert!(!six.contains("node-"));
-        for summary in [three, six] {
-            for line in summary.lines() {
-                assert!(!line.trim_start().starts_with(|c: char| c.is_ascii_digit()));
-            }
-            for secret in [
-                "00000000-0000-0000-0000-000000000000",
-                "test-private-key",
-                "test-public-key",
-                "test-short-id",
-                "test-password",
-                "sni.example.com",
-                "203.0.113.1",
-                "vless://",
-                "ss://",
-            ] {
-                assert!(!summary.contains(secret), "节点摘要泄露了测试凭据");
-            }
-        }
-    }
-
-    #[test]
     fn missing_state_file_means_no_nodes_not_read_failure() {
         let directory = tempfile::tempdir().unwrap();
         let missing = directory.path().join("ping-rust-state.json");
         let state = summary_state(&missing, || anyhow::bail!("读取管理状态失败"));
-        assert_eq!(node_summary(state), "节点 (0):\n暂无节点");
+        let lines = home::status_lines(&state, home::Service::Running);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("○ 未安装"), "{lines:?}");
         std::fs::write(&missing, "{").unwrap();
         let state = summary_state(&missing, || anyhow::bail!("管理状态 JSON 已损坏"));
-        assert_eq!(
-            node_summary(state),
-            "节点：无法读取（管理状态 JSON 已损坏）"
+        let lines = home::status_lines(&state, home::Service::Running);
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].contains("无法读取（管理状态 JSON 已损坏）"),
+            "{lines:?}"
         );
-    }
-
-    #[test]
-    fn node_summary_read_failure_is_a_single_notice_line() {
-        let output = node_summary(Err(anyhow::anyhow!("管理状态 JSON 已损坏\n请恢复备份")));
-        assert_eq!(output, "节点：无法读取（管理状态 JSON 已损坏 请恢复备份）");
-        assert_eq!(output.lines().count(), 1);
-    }
-
-    #[test]
-    fn sni_tool_check_uses_cli_defaults_and_accepts_return() {
-        for (text, expected) in [
-            ("", vec![]),
-            (
-                "a.example.com b.example.com",
-                vec!["a.example.com", "b.example.com"],
-            ),
-        ] {
-            let crate::sni::Command::Check {
-                domains,
-                csv,
-                subnet,
-                protocol,
-            } = sni_check_command(text).unwrap()
-            else {
-                panic!("SNI 检测必须使用命令行 Check");
-            };
-            assert_eq!(domains, expected);
-            assert!(csv.is_none());
-            assert!(subnet.is_none());
-            assert!(protocol.is_none());
-        }
-        assert!(sni_check_command("https://example.com").is_err());
-        let error = input::read_text(
-            &mut io::Cursor::new(b"0\n"),
-            &mut Vec::new(),
-            "SNI 域名",
-            None,
-            true,
-            sni_check_command,
-        )
-        .unwrap_err();
-        assert!(input::is_back(&error));
-        assert_eq!(control_after_error(&error), MenuControl::Continue);
     }
 
     #[test]
@@ -3388,9 +3235,9 @@ mod tests {
         assert_eq!(parse_numbered_choice("0", 5), Some(None));
         assert_eq!(parse_numbered_choice("", 5), None);
         assert_eq!(parse_numbered_choice("6", 5), None);
-        assert_eq!(parse_keyed_choice("0", MAIN_MENU_ITEMS), Some(0));
+        assert_eq!(home::parse(home::FULL_MENU, "0"), Some(home::Action::Exit));
         assert_eq!(parse_keyed_choice("0", &protocol_menu_items()), Some(0));
-        assert_eq!(parse_keyed_choice("", MAIN_MENU_ITEMS), None);
+        assert_eq!(home::parse(home::FULL_MENU, ""), None);
         assert_eq!(parse_port_choice("0"), Some(PortChoice::Back));
         assert_eq!(parse_port_choice(""), Some(PortChoice::Random));
         assert_eq!(parse_port_choice("443"), Some(PortChoice::Fixed(443)));
@@ -3403,30 +3250,6 @@ mod tests {
         assert_eq!(control_after_success(3), MenuControl::Continue);
         assert_eq!(control_after_success(2), MenuControl::Continue);
         assert_eq!(control_after_success(4), MenuControl::Continue);
-    }
-
-    #[test]
-    fn single_profile_is_selected_without_showing_a_choice_menu() {
-        let profile = config::ManagedProfile {
-            h2mux: Default::default(),
-            id: uuid::Uuid::new_v4(),
-            name: "only-profile".to_owned(),
-            port: 443,
-            server_address: None,
-            credentials: Credentials::Reality {
-                user_id: uuid::Uuid::new_v4(),
-                private_key: "private".to_owned(),
-                public_key: "public".to_owned(),
-                short_id: "0123456789abcdef".to_owned(),
-                server_name: config::DEFAULT_SNI.to_owned(),
-            },
-            certificate_path: None,
-            certificate_key_path: None,
-            self_signed_certificate: false,
-            naive_certificate_validity: None,
-        };
-
-        assert_eq!(select_profile(&[profile]).unwrap(), Some(0));
     }
 
     #[test]

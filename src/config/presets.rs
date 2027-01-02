@@ -27,8 +27,10 @@ type Generator = fn(&GenerationRequest, &Path, Uuid) -> Result<GeneratedPreset>;
 
 pub(super) struct PresetDescriptor {
     pub protocol: Protocol,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub menu_number: usize,
     pub menu_label: &'static str,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub advanced_label: &'static str,
     pub slug: &'static str,
     pub display_prefix: &'static str,
@@ -224,6 +226,7 @@ const PRESETS: &[PresetDescriptor] = &[
     },
 ];
 
+#[cfg(test)]
 pub(super) fn all() -> &'static [PresetDescriptor] {
     PRESETS
 }
@@ -235,6 +238,7 @@ pub(super) fn descriptor(protocol: Protocol) -> &'static PresetDescriptor {
         .expect("every Protocol variant must have one preset descriptor")
 }
 
+#[cfg(test)]
 pub(super) fn from_menu_number(number: usize) -> Option<Protocol> {
     PRESETS
         .iter()

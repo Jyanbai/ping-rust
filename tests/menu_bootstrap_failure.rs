@@ -71,7 +71,7 @@ fn bootstrap_failure_still_opens_main_menu() {
         "缺少部署失败提示\nstderr:\n{stderr}"
     );
     assert!(
-        stdout.contains("请选择 [0-10]: "),
+        stdout.contains("服务端管理"),
         "没有进入主菜单\nstdout:\n{stdout}"
     );
     assert!(

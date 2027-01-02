@@ -38,16 +38,24 @@ spawn env \
     -a -o $resource_report \
     $binary
 
-expect_or_fail {请选择 \[0-10\]} "main menu"
-send_choice 2
-expect_or_fail {选择更改项目} "change menu"
+expect_or_fail {服务端管理.*?  请选择: } "main menu"
+send_choice 6
+expect_or_fail {更改协议配置} "profile list"
+expect_or_fail {  请选择 \[0-[0-9]+\]: } "profile prompt"
+send_choice 1
+expect {
+    -re {请选择要更改的端口 \[0-[0-9]+\]: } { send_choice 1; exp_continue }
+    -re {选择更改项目} {}
+    eof { puts stderr "performance change ended during change menu"; exit 1 }
+    timeout { puts stderr "performance change timed out during change menu"; exit 1 }
+}
 send_choice 1
 expect_or_fail {输入新端口} "port prompt"
 send_choice ""
 expect_or_fail {配置更改成功} "change result"
 expect_or_fail {按回车继续} "result page"
 send_choice ""
-expect_or_fail {请选择 \[0-10\]} "return to main menu"
+expect_or_fail {服务端管理.*?  请选择: } "return to main menu"
 send_choice 0
 expect_or_fail {已退出} "program exit"
 expect eof

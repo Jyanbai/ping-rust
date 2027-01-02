@@ -75,7 +75,7 @@ bash <(curl --proto '=https' --tlsv1.2 -fsSL \
 
 ### VLESS-ENC（v0.3.0）
 
-快速和高级添加菜单第 **5) VLESS-ENC** 项，或运行 `sudo prs add vless-enc`。默认使用 x25519、native、0rtt、600s，Vision 默认关闭。密钥由已安装的 shoes 生成。
+`1) 安装新协议` 里选 **1) VLESS + Reality → 2) VLESS + Encryption**（高级安装第 **5) VLESS-ENC** 项），或运行 `sudo prs add vless-enc`。默认使用 x25519、native、0rtt、600s，Vision 默认关闭。密钥由已安装的 shoes 生成。
 
 **此预设不套 TLS 或 Reality；安全性完全依赖 VLESS Encryption。** 服务端为原生 TCP，客户端为 `security=none&type=tcp`。decryption 只写入权限 0600 的节点 profile 和聚合运行配置；state、分享链接及客户端导出仅保存客户端 encryption。
 
@@ -112,7 +112,7 @@ Sudoku 是混淆，不是加密或认证，传输安全仍由 VLESS Encryption �
 
 客户端需要 **Xray ≥ v26.3.27** 或 v2rayN 等基于它的客户端。分享链接以 URL 编码的紧凑 JSON `fm=` 携带整个 `streamSettings.finalmask` 对象，二维码内容与链接相同。开启后拒绝 Clash Meta / Mihomo、sing-box 和 NekoBox 导出，并提示：“该客户端导出不支持 Xray FinalMask Sudoku，请用分享链接导入 v2rayN 或 Xray ≥ v26.3.27”。关闭时保持原导出行为。
 
-在“2 更改配置”中可开启或关闭 Sudoku，或重新生成 Sudoku 密码。重新生成密码不再额外确认；变更沿用 dry-run、原子提交和失败回滚流程。`prs info` 显示 ASCII 模式和 padding 范围，不额外显示服务端 decryption。
+在“6) 更改协议配置”中可开启或关闭 Sudoku，或重新生成 Sudoku 密码。重新生成密码不再额外确认；变更沿用 dry-run、原子提交和失败回滚流程。`prs info` 显示 ASCII 模式和 padding 范围，不额外显示服务端 decryption。
 
 格式参考：[shoes v0.3.7 文档](https://github.com/cfal/shoes/blob/v0.3.7/docs/src/content/docs/zh-cn/protocols/sudoku.md)、[shoes 与 Xray 互通测试](https://github.com/cfal/shoes/blob/v0.3.7/tests/cases/optional_peer/vless_encryption/sudoku_mask.rs)、[v2rayN 分享链接处理](https://github.com/2dust/v2rayN/blob/master/v2rayN/ServiceLib/Handler/Fmt/BaseFmt.cs)。
 
@@ -129,7 +129,7 @@ sudo prs add vless-sudoku --sudoku-ascii ascii --sudoku-padding-min 0 --sudoku-p
 
 无需 `--sudoku`；密码、ascii、padding 参数与 VLESS-ENC Sudoku 相同。上行约 4 倍（无 padding），10% padding 约 4.5 倍，单次写入最多约 9 倍；下行约 1.33 倍。关闭原始 TCP splice，每条连接多占约 64 KiB 缓冲。只支持 TCP，没有 UDP/QUIC 掩码；TCP 内转发的 UDP 仍可用。客户端需要 **Xray ≥ v26.3.27** 或基于它的 v2rayN。
 
-链接使用 `encryption=none&security=none&type=tcp&fm=`（URL 编码的紧凑 FinalMask JSON），二维码内容相同。`prs info` 显示连接参数和 ascii、padding 范围，不重复输出协议说明。Clash Meta / Mihomo、sing-box、NekoBox 导出均明确拒绝。菜单“2 更改配置”支持端口、ascii、padding 和重新生成 Sudoku 密码；重置密码不再额外确认。配置修改沿用 dry-run、原子提交和失败回滚。
+链接使用 `encryption=none&security=none&type=tcp&fm=`（URL 编码的紧凑 FinalMask JSON），二维码内容相同。`prs info` 显示连接参数和 ascii、padding 范围，不重复输出协议说明。Clash Meta / Mihomo、sing-box、NekoBox 导出均明确拒绝。菜单“6) 更改协议配置”支持端口、ascii、padding 和重新生成 Sudoku 密码；重置密码不再额外确认。配置修改沿用 dry-run、原子提交和失败回滚。
 
 state 将新节点放在顶层 `sudoku_profiles` 扩展，v0.2.1 可忽略并读取原有节点；已有协议的 state 输出不变。旧版不支持管理该节点，降级操作前请先用新版删除并备份配置。详见 [VLESS-Sudoku wiki](docs/wiki/VLESS-Sudoku.md)。
 
@@ -210,93 +210,103 @@ vless://...security=reality...pbk=...&sid=...#VLESS-REALITY-30060
 
 安装脚本只在配置文件和管理状态都不存在时触发默认部署。Rust `bootstrap` 会自动下载 shoes、选择随机可用端口、生成 UUID/X25519 密钥/short ID、执行 `shoes --dry-run`、启动并确认 systemd 服务，然后输出可直接导入 v2rayN 的链接；检测到任何已有配置时绝不覆盖。通过 cargo 安装的用户第一次运行 `sudo prs` 时也会执行同一安全入口；在终端里会先确认一次（直接回车即部署，输入 `n` 跳过并进入主菜单），避免连不上 GitHub 时每次进菜单都要等待下载重试。
 
-部署完成后的常规菜单如下：
+部署完成后的常规菜单如下（画法、文字和编号照 [vless-all-in-one](https://github.com/Jyanbai/vless-all-in-one)，ping-rust 没有的功能删掉）：
 
 ```text
 $ sudo prs
 
-------------- ping-rust v0.3.8 -------------
-https://github.com/Jyanbai/ping-rust
+═════════════════════════════════════════════
+      多协议代理 一键部署 v0.3.8 [服务端]
+      作者: Jyanbai  快捷命令: prs
+      https://github.com/Jyanbai/ping-rust
+═════════════════════════════════════════════
+  服务端管理
+  系统: debian 12 | 6.1.0-28-amd64
+  核心: shoes v0.4.0
 
-shoes: • running
-
-节点 (3):
-• VLESS-Reality-Vision - 端口: 20443
-• Shadowsocks 2022 - 端口: 31002
-• Hysteria2 - 端口: 40001
-
-1) 添加配置
-2) 更改配置
-3) 查看配置
-4) 删除配置
-5) 运行管理
-6) 更新
-7) 卸载
-8) 分流管理
-9) 工具
-10) 帮助与关于
-0) 退出
-
-请选择 [0-10]: 1
-
-选择协议:
-
-1) VLESS-REALITY
-2) Hysteria2
-3) Shadowsocks
-4) VLESS-XHTTP-REALITY
-5) VLESS-ENC
-6) NaiveProxy
-7) AnyTLS
-8) TUIC
-9) VLESS-TLS-Vision
-10) Trojan-TLS
-11) VLESS-WS-TLS
-12) Trojan-REALITY
-13) Snell v3
-14) VMess-WS-TLS
-15) SOCKS5
-16) VLESS-Sudoku
-0) 返回
-
-请选择 [0-16]: 1
-  请输入端口 [随机]: 
-
-配置添加成功。
-
-（此处显示当前配置的连接参数、分享链接和终端二维码）
-
-  按回车继续...
+  状态: ● 运行中
+  协议: 已安装 (3个)
+    • VLESS-Reality-Vision - 端口: 20443
+    • Shadowsocks 2022 - 端口: 31002
+    • Hysteria2 - 端口: 40001
+─────────────────────────────────────────────
+  1) 安装新协议 (多协议共存)
+  2) 核心版本管理 (shoes)
+  3) 卸载指定协议
+  ───────────────────────────────────────────
+  5) 查看协议配置
+  6) 更改协议配置
+  7) 管理协议服务
+  8) 分流管理
+  ───────────────────────────────────────────
+  9) BBR 网络优化
+  10) 查看运行日志
+  ───────────────────────────────────────────
+  11) 检查脚本更新
+  12) 完全卸载
+  0) 退出
+─────────────────────────────────────────────
+  请选择: 
 ```
 
-主菜单 1–7 保持原位置和功能，8–10 调整如下，方便老用户查找：
+原版 6 订阅服务 ping-rust 没有，这个位置放 6 更改协议配置；原版 9 CF Tunnel、10 端口转发也没有，删掉后后面的编号依次前移；4 留给用户管理。“核心”一行只和 ping-rust 内置的已验证 shoes 版本比较，较旧时显示“[可更新]”，不联网。有分流规则时多一行“分流: N条规则→出口”。没有节点时照原版换成短菜单：`1) 安装协议`、`7) 管理协议服务`（可恢复备份）、`9) BBR 网络优化`、`11) 检查脚本更新`、`12) 完全卸载`、`0) 退出`，编号和完整菜单一致。
 
-| 原位置 | 新位置 |
+新旧编号对照（v0.3.8 → 现在）：
+
+| v0.3.8 | 现在 |
 |---|---|
-| 1–4 | 不变 |
-| 5) 运行管理 | 不变，末尾新增“查看日志” |
-| 6) 更新 | 不变，统一提供 ping-rust 更新入口 |
-| 7) 卸载 | 不变 |
-| 8) 帮助 | 10) 帮助与关于 |
-| 9) 其他 → 链式代理 | 8) 分流管理 |
-| 9) 其他 → 查看日志 | 5) 运行管理 → 7) 查看日志 |
-| 9) 其他 → 其余工具 | 9) 工具（顺序见下） |
-| 9) 其他 → 更新 ping-rust | 删除重复入口，使用 6) 更新 |
-| 10) 关于 | 10) 帮助与关于 |
+| 1) 添加配置 | 1) 安装新协议 (多协议共存) |
+| 2) 更改配置 | 6) 更改协议配置 |
+| 3) 查看配置 | 5) 查看协议配置 |
+| 4) 删除配置 | 3) 卸载指定协议 |
+| 5) 运行管理（1–6 项） | 7) 管理协议服务 |
+| 5) 运行管理 → 7) 查看日志 | 10) 查看运行日志 |
+| 6) 更新 → 1) 更新 ping-rust | 11) 检查脚本更新 |
+| 6) 更新 → 2) 更新 shoes 内核、3) 检查更新状态 | 2) 核心版本管理 (shoes) |
+| 7) 卸载 | 12) 完全卸载 |
+| 8) 分流管理 | 8) 分流管理 |
+| 9) 工具 → 1) 导出客户端配置 | 5) 查看协议配置 → b) 导出客户端配置 |
+| 9) 工具 → 2) 高级添加配置 | 1) 安装新协议 → a) 高级安装 (自定义参数) |
+| 9) 工具 → 6) 开启 BBR | 9) BBR 网络优化 |
+| 9) 工具 → 7) 备份配置、8) 恢复配置 | 7) 管理协议服务 → 7) 备份配置、8) 恢复配置 |
+| 9) 工具 → 3) SNI 检测、4) SNI 扫描、5) 端口检查 | 菜单里不再单列，用 `prs sni check`、`prs sni scan`、`prs check-port`；安装和更改配置的 SNI 步骤自带检测与推荐 |
+| 10) 帮助与关于 | 去掉，用 `ping-rust --help` |
 
-快速添加与 `9) 工具 → 2) 高级添加配置` 的协议列表完全一致，末尾为 `0) 返回`。`3) Shadowsocks` 内选择 SS2022 / ShadowTLS v3，保留原有 cipher、密码校验与默认值；`5) VLESS-ENC` 内可选 Sudoku（默认 N），不占额外顶层编号；`7) AnyTLS` 内选择 TLS / REALITY。`16) VLESS-Sudoku` 直接进入参数输入，不追加协议说明和确认。
+`5) 查看协议配置` 先列出全部节点：输入序号看详细配置、链接和二维码，`a) 一键展示所有分享链接`，`b) 导出客户端配置 (Clash Meta/sing-box/NekoBox)`。`7) 管理协议服务` 在启动、停止、重启、状态、开机自启两项之后是 `7) 备份配置`、`8) 恢复配置`。
 
-`9) 工具` 按顺序提供：1) 导出客户端配置、2) 高级添加配置、3) SNI 检测、4) SNI 扫描、5) 端口检查、6) 开启 BBR、7) 备份配置、8) 恢复配置，输入 0 返回。SNI 检测可输入空格分隔的域名，直接回车则检测默认名单和现有节点；SNI 扫描复用 `prs sni scan` 的确认流程。两者只输出结果，不修改节点配置。
+`1) 安装新协议` 照 vless-all-in-one 的安装向导：先显示“服务端安装向导”和系统，协议列表照原版顺序和分组（ping-rust 没有的删掉，编号连续）：
 
-主界面保留节点数量，逐个以“• 协议 - 端口: 数字”显示，不显示节点名称；运行状态的“• running”为绿色，`shoes:` 为默认颜色。没有节点或读取 state 失败时显示提示，菜单仍可使用。`10) 帮助与关于` 汇总版本、项目链接和常用命令。
+```text
+  1) VLESS + Reality (推荐, 抗封锁)        → VLESS 模式选择：1) Reality（回车默认） 2) Encryption
+  2) VLESS + Reality + XHTTP (多路复用)
+  3) VLESS + WS + TLS (CDN友好)
+  4) VMess + WS + TLS
+  5) VLESS-XTLS-Vision
+  6) Trojan
+  7) Trojan + Reality
+  8) Hysteria2 (UDP高速)
+  9) Shadowsocks                          → 选择版本：1) SS2022 2) SS 传统版
+  10) SOCKS5
+  Surge 专属：11) Snell v3
+  其他协议：12) AnyTLS 13) TUIC v5 14) NaïveProxy 15) VLESS + Encryption + FinalMask (Sudoku 外观)
+  a) 高级安装 (自定义参数)
+  0) 返回
+  选择协议 [0-15/a]:
+```
 
-菜单 `2. 更改配置` 会先选择现有配置，再按协议提供端口、名称、公网地址、凭据、Reality SNI、Shadowsocks/Snell cipher、Snell/SOCKS5 UDP 开关或 AnyTLS 用户密码等修改项。新配置必须通过真实 `shoes --dry-run` 才会原子提交；应用失败时自动恢复修改前的配置与 systemd 状态。Snell v3 没有统一标准分享 URI，因此成功后显示完整手动连接参数，不生成伪 URI 或二维码。
+选好协议后依次是：SS2022 问“是否启用 ShadowTLS (v3) 插件? [y/N]”→“端口配置”（显示建议端口，`请输入端口 [回车使用 N]`，0 或 q 返回）→ 需要证书的协议到“证书配置模式”（`1) 使用真实域名`自动申请 Let's Encrypt 证书，`2) 无域名`用自签证书，回车用 2）→ Reality 和 ShadowTLS 到“SNI 配置”（`1) 使用随机SNI`回车默认，`2) 自定义SNI`，`3) 检测与推荐`）→ 配置摘要和“确认安装? [Y/n]”→“✓ 服务端安装完成! 快捷命令: prs”和配置详情。UUID、密码、密钥在部署时生成，摘要里不显示，装好后在配置详情里看。
+
+`a) 高级安装 (自定义参数)` 进入原来的 16 项协议列表（编号不变），可自定义名称、监听地址、端口等参数。`3) Shadowsocks` 内选择 SS2022 / ShadowTLS v3，保留原有 cipher、密码校验与默认值；`5) VLESS-ENC` 内可选 Sudoku（默认 N），不占额外顶层编号；`7) AnyTLS` 内选择 TLS / REALITY。`16) VLESS-Sudoku` 直接进入参数输入，不追加协议说明和确认。
+
+主界面逐个以“• 协议 - 端口: 数字”显示节点，不显示节点名称。读取 state 失败时“状态”一行写明原因，菜单仍可使用。
+
+菜单 `6) 更改协议配置` 会先选择现有配置，再按协议提供端口、名称、公网地址、凭据、Reality SNI、Shadowsocks/Snell cipher、Snell/SOCKS5 UDP 开关或 AnyTLS 用户密码等修改项。新配置必须通过真实 `shoes --dry-run` 才会原子提交；应用失败时自动恢复修改前的配置与 systemd 状态。Snell v3 没有统一标准分享 URI，因此成功后显示完整手动连接参数，不生成伪 URI 或二维码。
 
 ### Hot Reload
 
 热重载要求 shoes 来源为 `verified-pin`，revision 等于 `9ca63e8082c74b902dd521f8b4307ede962ceac1`（v0.4.0）、`7680938b96a245a21d9e481ad009205b956e4436`（v0.3.8）或 `ee44a397e6850193e86a1ae66639f037f963822d`（v0.3.7）。只更新 ping-rust 不会使已装的 v0.3.7 或 v0.3.8 源码构建失去热重载资格。热重载仍要求服务已运行、unit 内容与加载路径未被修改、没有 drop-in。默认一键安装使用 GitHub Release 来源，因此不启用 Verified Hot Reload。watcher 的行为以[固定 pin 的热重载验收](docs/SHOES_PIN_UPGRADE.md)为准。
 
-在 `prs → 6) 更新 → shoes 内核` 中选择已验证固定 pin，或执行：
+在 `prs → 2) 核心版本管理 (shoes)` 中选择已验证固定 pin，或执行：
 
 ```bash
 sudo ping-rust update --method cargo
@@ -380,7 +390,7 @@ sing-box 导出会携带 `multiplex.protocol=h2mux`；固定 shoes 上的 VMess/
 
 **降级限制：**链式节点使用最大 streams 模式后，如果降回 v0.3.7 或更早的 ping-rust，旧版会提示“链式代理状态与 shoes 配置不一致”：节点照常运行，但不能修改。降级前先把该节点的 H2MUX 关闭，或改成连接数模式。
 
-首次安装流程是：`install.sh → 自动安装 ping-rust/shoes → 自动随机端口部署 VLESS-REALITY → 复制 URL`，中间零输入。Reality 未指定 SNI 时会自动检测内置名单并选择可用目标（规则见下文）；客户端指纹固定为 `chrome`。后续日常流程是：`prs → 1 → 选择协议 → 输入端口/直接回车随机`；Shadowsocks 会额外选择加密方式和密码，SS 2022 密码不符合所选 cipher 的 Base64 密钥长度时会警告并自动替换。其余协议自动生成 UUID、密码、Reality 密钥、WebSocket 路径或证书；需要 TLS 证书的协议在端口之后多选一步证书来源：`1) 自签名证书` 或 `2) 自动申请 Let's Encrypt 证书`（见[自动申请证书](#自动申请证书lets-encrypt)）。SOCKS5 快速添加默认生成安全随机用户名和密码并启用 UDP ASSOCIATE；Snell v3 快速添加默认使用 `aes-128-gcm`，生成随机密码并启用 UDP-over-TCP。NaiveProxy 要求明确选择受信任证书、自签名测试模式或自动申请证书，不会静默生成生产自签名配置。常规操作成功后在“按回车继续...”处回车返回；主菜单输入 `0` 退出，子菜单输入 `0` 返回上一级。数字菜单空输入停留，无效编号仅提示“✗ 无效选择”；输入提示照 vless-all-in-one 原版写法，默认值写成 `[默认值]`，不再显示“（输入 0 返回）”，输入 0 仍返回上一级。自动端口从 `20000..=65535` 的高位范围选择；菜单协议选择固定使用连续编号 `1..=16`。信息只会在配置通过 `shoes --dry-run`、原子写入、systemd 启动且确认为 active 后输出；失败会恢复原配置和服务状态。
+首次安装流程是：`install.sh → 自动安装 ping-rust/shoes → 自动随机端口部署 VLESS-REALITY → 复制 URL`，中间零输入。Reality 未指定 SNI 时会自动检测内置名单并选择可用目标（规则见下文）；客户端指纹固定为 `chrome`。后续日常流程是：`prs → 1 → 选择协议 → 输入端口/直接回车用建议端口 → 确认安装`；Shadowsocks 会额外选择版本、加密方式和密码，SS 2022 密码不符合所选 cipher 的 Base64 密钥长度时会警告并自动替换。其余协议自动生成 UUID、密码、Reality 密钥、WebSocket 路径或证书；需要 TLS 证书的协议在端口之后多选一步证书配置模式：`1) 使用真实域名`（自动申请 Let's Encrypt 证书）或 `2) 无域名`（自签证书，回车默认）（见[自动申请证书](#自动申请证书lets-encrypt)）。SOCKS5 快速添加默认生成安全随机用户名和密码并启用 UDP ASSOCIATE；Snell v3 快速添加默认使用 `aes-128-gcm`，生成随机密码并启用 UDP-over-TCP。NaiveProxy 要求明确选择受信任证书、自签名测试模式或自动申请证书，不会静默生成生产自签名配置。常规操作成功后在“按回车继续...”处回车返回；主菜单输入 `0` 退出，子菜单输入 `0` 返回上一级。数字菜单空输入停留，无效编号仅提示“✗ 无效选择”；输入提示照 vless-all-in-one 原版写法，默认值写成 `[默认值]`，不再显示“（输入 0 返回）”，输入 0 仍返回上一级。自动端口从 `20000..=65535` 的高位范围选择；安装新协议的列表编号是连续的 `1..=15`，高级安装的协议列表是 `1..=16`。信息只会在配置通过 `shoes --dry-run`、原子写入、systemd 启动且确认为 active 后输出；失败会恢复原配置和服务状态。
 
 非交互方式：
 
@@ -398,9 +408,9 @@ sudo prs add reality --random-port --server-address 203.0.113.10
 
 新建 VLESS Reality、Trojan Reality、AnyTLS Reality 和 Shadowsocks + ShadowTLS v3 时，未指定 SNI 会并行检测编译时内置的 [`data/reality-sni-candidates.txt`](data/reality-sni-candidates.txt)。每个候选从系统 DNS 解析到 TLS 握手整体限时 3 秒；只提供 TLS 1.3 和 `h2`，要求协商 `h2`，并用内置公共根证书校验证书链和域名。检测不发送 HTTP 请求。通过后，从握手最快的 3 个候选中随机选 1 个；不足 3 个时从全部通过者中随机选。ShadowTLS 默认握手目标为 `<选中域名>:443`。
 
-菜单 SNI 一步可选“自动选择（默认）”“检测与推荐”“手动输入”。可选检测会额外验证 HTTPS 跳转、Cloudflare 和真实 shoes 本机数据面；`prs sni check [域名...]`、`prs sni scan` 只输出结果，不改配置。支持导入自己电脑上的 RealiTLScanner CSV；VPS 扫描需明确接受风险。操作及风险见 wiki [SNI 选择](docs/wiki/SNI-选择.md)。
+菜单的“SNI 配置”可选 `1) 使用随机SNI`（回车默认，即自动选择）、`2) 自定义SNI`（回车改用随机）、`3) 检测与推荐`。可选检测会额外验证 HTTPS 跳转、Cloudflare 和真实 shoes 本机数据面；`prs sni check [域名...]`、`prs sni scan` 只输出结果，不改配置。支持导入自己电脑上的 RealiTLScanner CSV；VPS 扫描需明确接受风险。操作及风险见 wiki [SNI 选择](docs/wiki/SNI-选择.md)。
 
-可用 `sudo prs add reality --server-name target.example.com` 或菜单手动输入覆盖 SNI。显式指定时只检测一次，失败在 stderr 警告，仍使用指定值；普通 TLS 证书名称不检测。菜单 `2. 更改配置` 支持三种 Reality 的“更改 SNI”，以及 ShadowTLS 的 SNI 修改；默认的 `<旧域名>:443` 目标会同步改名，自定义目标保留，修改仍走备份、原子提交、服务验证和失败回滚。升级不会自动修改已有节点的 SNI 或客户端配置。
+可用 `sudo prs add reality --server-name target.example.com` 或菜单手动输入覆盖 SNI。显式指定时只检测一次，失败在 stderr 警告，仍使用指定值；普通 TLS 证书名称不检测。菜单 `6) 更改协议配置` 支持三种 Reality 的“更改 SNI”，以及 ShadowTLS 的 SNI 修改；默认的 `<旧域名>:443` 目标会同步改名，自定义目标保留，修改仍走备份、原子提交、服务验证和失败回滚。升级不会自动修改已有节点的 SNI 或客户端配置。
 
 终端会显示逐个候选结果和选中域名；非交互时只在 stderr 输出一行选择摘要，`--plain` 的 stdout 仍只输出分享链接。全部候选失败时，终端允许输入经过格式校验的 SNI（失败仍只警告）或输入 `0` 取消；非终端及安装器的 `bootstrap` 不读 stdin，直接提示用 `prs add reality --server-name <域名>` 重试。`prs generate` 不进行连通性检测：未指定时从同一名单随机选，并在 stderr 提示“未做连通性检测”。AnyTLS Reality 的标准分享 URI/二维码和 Mihomo 导出、ShadowTLS 的标准分享 URI/二维码继续明确拒绝；这些组合请使用支持的客户端配置导出。
 
@@ -444,7 +454,7 @@ sudo prs url reality-main
 sudo prs qr reality-main
 ```
 
-添加配置、菜单更改成功的结果页、`qr` 与菜单中的 `3) 查看配置` 使用内置 Rust 编码器在终端生成二维码，不依赖 `qrencode`，也不会把含凭据的 URL 发送给第三方网站。`add --plain` 和 `url` 始终只输出一行链接，适合脚本调用。
+添加配置、菜单更改成功的结果页、`qr` 与菜单中的 `5) 查看协议配置` 使用内置 Rust 编码器在终端生成二维码，不依赖 `qrencode`，也不会把含凭据的 URL 发送给第三方网站。`add --plain` 和 `url` 始终只输出一行链接，适合脚本调用。
 
 扫码时请选择等宽字体、行距 **1.0**，并确保半块字符只占一列。终端按顺序选第一个放得下的方案：M 级纠错、每边留白 4 模块 → M 级、每边留白 2 模块 → L 级、每边留白 2 模块。宽度未知时使用 M 级和 4 模块留白。列数不足时不画二维码，请横屏、缩小字号，或复制分享链接。管道或重定向仍使用 M 级和 4 模块留白，不受 `COLUMNS` 影响。
 
@@ -487,7 +497,7 @@ Hysteria2、TUIC、VLESS-TLS-Vision、VLESS-WS-TLS、Trojan-TLS、VMess-WS-TLS�
 - 80 端口从外网能连上，且本机没有程序占用。ping-rust 只在申请和续期时临时监听 80 端口，完成后立即关闭；节点本身不能用 TCP 80 端口。云服务器要在安全组里放行 TCP 80。
 - 80 端口已被网站占用的机器暂时用不了自动申请，可以继续用 `--cert/--key` 指定已有证书。
 
-菜单里选好协议和端口后，在“证书来源”里选 `2) 自动申请 Let's Encrypt 证书`，再填域名。高级添加的证书来源是三选一：`1) 自签名证书`、`2) 使用已有 PEM 证书和私钥`、`3) 自动申请 Let's Encrypt 证书`。NaiveProxy 的“TLS 证书模式”保留原来的 `1) 已有受信任证书` 和 `2) 自签名测试模式`，`3)` 是自动申请。命令行写法：
+菜单里选好协议和端口后，在“证书配置模式”里选 `1) 使用真实域名`，再在“请输入你的域名”处填域名。高级添加的证书来源是三选一：`1) 自签名证书`、`2) 使用已有 PEM 证书和私钥`、`3) 自动申请 Let's Encrypt 证书`。NaiveProxy 的“TLS 证书模式”保留原来的 `1) 已有受信任证书` 和 `2) 自签名测试模式`，`3)` 是自动申请。命令行写法：
 
 ```bash
 sudo prs add hysteria2 --acme --server-name proxy.example.com
@@ -586,7 +596,7 @@ sudo ping-rust generate anytls \
   --fallback 127.0.0.1:80
 ```
 
-快速添加 `7) AnyTLS` 内可选择 TLS / REALITY，高级添加同样提供这两种模式。CLI `add anytls` 默认继续使用 TLS；不指定 `--cert/--key` 时会生成自签名证书。REALITY 不需要证书，复用 SNI 预检与激活流程；没有标准分享 URI 或普通二维码，请使用 sing-box 导出，Mihomo / NekoBox 明确不支持。`generate` 的 Reality+AnyTLS 组合使用：
+`1) 安装新协议` 里 `12) AnyTLS` 先选 TLS / REALITY（回车 TLS），高级安装的 `7) AnyTLS` 同样提供这两种模式。CLI `add anytls` 默认继续使用 TLS；不指定 `--cert/--key` 时会生成自签名证书。REALITY 不需要证书，复用 SNI 预检与激活流程；没有标准分享 URI 或普通二维码，请使用 sing-box 导出，Mihomo / NekoBox 明确不支持。`generate` 的 Reality+AnyTLS 组合使用：
 
 ```bash
 sudo ping-rust generate anytls \
@@ -616,7 +626,7 @@ sudo ping-rust update --method release
 sudo ping-rust self-update
 ```
 
-主菜单 `6) 更新` 打开统一更新中心：可以更新 ping-rust、安装 ping-rust 已验证的 shoes 固定版本，或检查 ping-rust、shoes 与 upstream 状态。推荐使用验证过的固定提交；GitHub Release 是高级选项。
+主菜单 `11) 检查脚本更新` 更新 ping-rust；`2) 核心版本管理 (shoes)` 安装 ping-rust 已验证的 shoes 固定版本或 GitHub Release，也可检查 ping-rust、shoes 与 upstream 状态。推荐使用验证过的固定提交；GitHub Release 是高级选项。
 
 `update` 只更新 shoes 内核；`self-update` 更新 ping-rust 本身。两者的 `--allow-downgrade` 都表示明确允许降级：`update` 安装已知较低的 shoes GitHub Release 时需要它；`self-update` 在有节点使用自动申请的证书（`--acme`）时，换到没有证书续期功能的 v0.3.7 及更早版本需要它，否则会拒绝，因为降级后续期定时器会一直失败，证书到期后这些节点在客户端会校验失败。有 Hysteria2 链式节点时换到 v0.3.7 及更早版本，有 TUIC、AnyTLS 或 WireGuard 链式节点时换到 v0.3.8 及更早版本，同样需要它，原因见[链式节点降级限制](#分流管理与链式代理)。`--force` 只表示重新安装同一版本，不会放行这类降级。
 
@@ -631,7 +641,7 @@ sudo ping-rust update --method release --allow-downgrade
 
 菜单内自更新完成后按回车继续，重新运行 ping-rust 可使用新版本。shoes 安装来源记录在 `/var/lib/ping-rust/shoes-install.json`；legacy 安装没有来源记录时显示为 unknown。定期运行的 `shoes-upstream-drift` workflow 会构建并验证 cfal/shoes master，但不会自动修改生产 pin。
 
-从 v0.1.x 安装、之后只做过 `self-update` 的实例没有来源记录，执行 `sudo ping-rust update --method release` 时会提示无法确认安装来源。如确认没有手动替换过 `/usr/local/bin/shoes`，可执行 `sudo ping-rust update --method release --allow-downgrade`；安装成功后会记录来源，之后的更新不再需要该参数。也可以在菜单 `6) 更新` 中确认后继续。
+从 v0.1.x 安装、之后只做过 `self-update` 的实例没有来源记录，执行 `sudo ping-rust update --method release` 时会提示无法确认安装来源。如确认没有手动替换过 `/usr/local/bin/shoes`，可执行 `sudo ping-rust update --method release --allow-downgrade`；安装成功后会记录来源，之后的更新不再需要该参数。也可以在菜单 `2) 核心版本管理 (shoes)` 中确认后继续。
 
 自更新支持 Linux x86_64/aarch64，下载对应 musl 静态包，校验 GitHub API digest 与 `SHA256SUMS`，确认新二进制版本后才替换当前程序。程序位于 `/usr/local/bin` 时通常需要 `sudo`；用户目录内可写的 cargo 安装则不需要。
 

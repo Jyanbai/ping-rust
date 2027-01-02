@@ -47,6 +47,13 @@ pub(crate) fn banner_lines() -> [String; 5] {
 
 /// 原版 `_header`：清屏、空一行、画横幅，再写页面标题。
 pub(crate) fn header(title: &str) -> Result<()> {
+    banner()?;
+    self::title(title);
+    Ok(())
+}
+
+/// 原版 `_header`：清屏后只画横幅，不带页面标题（配置详情页自己画“X 配置详情”）。
+pub(crate) fn banner() -> Result<()> {
     input::clear_screen()?;
     println!();
     double_line();
@@ -60,7 +67,6 @@ pub(crate) fn header(title: &str) -> Result<()> {
     println!("      {}", BANNER_AUTHOR.dimmed());
     println!("      {}", BANNER_REPO.dimmed());
     double_line();
-    self::title(title);
     Ok(())
 }
 

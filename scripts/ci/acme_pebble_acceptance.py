@@ -365,8 +365,13 @@ def finish_menu(child, stage):
     assert child.exitstatus == 0 and child.signalstatus is None, (stage, child.exitstatus)
 
 
-MAIN_MENU = r"请选择 \[0-10\]"
-PROTOCOL_MENU = r"请选择 \[0-16\]"
+# 主菜单照 vless-all-in-one：标题“服务端管理”，提示符“  请选择: ”不带范围。
+MAIN_MENU = r"服务端管理[\s\S]*?  请选择: "
+# 1) 安装新协议 照原版分组（Trojan 是 6，Hysteria2 是 8，NaïveProxy 是 14）；高级安装在列表末尾的 a，
+# 协议列表和编号同 1)。
+INSTALL_MENU = r"选择协议 \[0-15/a\]"
+ADVANCED_MENU = r"选择协议 \[0-15\]"
+CONFIRM_INSTALL = r"确认安装\? \[Y/n\]"
 DNS_CONFIRM = "仍要继续申请证书吗"
 TOS_CONFIRM = "是否同意这份用户协议"
 ADDRESS_PROMPT = "请输入 VPS 公网域名或 IP"
@@ -375,20 +380,18 @@ ADDRESS_PROMPT = "请输入 VPS 公网域名或 IP"
 def menu_choose_automatic(child, number, port, domain, advanced=False):
     """从主菜单进入添加，选到自动申请证书并填好域名。"""
     step(child, MAIN_MENU, "main menu")
+    child.sendline("1")
+    step(child, INSTALL_MENU, "install menu")
     if advanced:
-        child.sendline("9")
-        step(child, r"请选择 \[0-8\]", "tools menu")
-        child.sendline("2")
-    else:
-        child.sendline("1")
-    step(child, PROTOCOL_MENU, "protocol menu")
+        child.sendline("a")
+        step(child, ADVANCED_MENU, "advanced protocol menu")
     child.sendline(number)
     if advanced:
         step(child, "配置名称", "advanced name")
         child.sendline(f"menu-acme-{domain.split('.')[0]}")
         step(child, "监听端口", "advanced port")
         child.sendline(str(port))
-        step(child, "证书来源:", "advanced certificate sources")
+        step(child, "证书来源", "advanced certificate sources")
         step(child, r"请选择 \[0-3\]", "advanced certificate prompt")
         child.sendline("3")
         step(child, "已解析到本机的证书域名", "advanced certificate domain")
@@ -396,28 +399,31 @@ def menu_choose_automatic(child, number, port, domain, advanced=False):
         return
     step(child, "请输入端口", "port")
     child.sendline(str(port))
-    if number == "6":
+    if number == "14":
         step(child, "请输入域名/SNI", "NaiveProxy domain")
         child.sendline(domain)
-        step(child, "TLS 证书模式:", "NaiveProxy certificate modes")
+        step(child, "TLS 证书模式", "NaiveProxy certificate modes")
         step(child, r"请选择 \[0-3\]", "NaiveProxy certificate prompt")
         child.sendline("3")
         return
-    step(child, "证书来源:", "certificate sources")
-    step(child, r"请选择 \[0-2\]", "certificate prompt")
-    child.sendline("2")
-    step(child, "已解析到本机的证书域名", "certificate domain")
+    step(child, "证书配置模式", "certificate modes")
+    step(child, r"请选择 \[1-2，默认 2\]", "certificate prompt")
+    child.sendline("1")
+    step(child, "请输入你的域名", "certificate domain")
     child.sendline(domain)
 
 
 def menu_until_terms(child):
     """域名解析不到本机时菜单会先警告并询问；测试域名只在 Pebble 的 DNS 里。"""
     while True:
-        index = step(child, [DNS_CONFIRM, ADDRESS_PROMPT, TOS_CONFIRM], "before terms")
+        index = step(child, [DNS_CONFIRM, ADDRESS_PROMPT, CONFIRM_INSTALL, TOS_CONFIRM],
+                     "before terms")
         if index == 0:
             child.sendline("y")
         elif index == 1:
             child.sendline(SERVER)
+        elif index == 2:
+            child.sendline("")
         else:
             return
 
@@ -425,8 +431,8 @@ def menu_until_terms(child):
 def menu_until_added(child):
     seen_success = False
     while True:
-        index = step(child, [DNS_CONFIRM, ADDRESS_PROMPT, TOS_CONFIRM, "配置添加成功。",
-                             "按回车继续", MAIN_MENU], "adding")
+        index = step(child, [DNS_CONFIRM, ADDRESS_PROMPT, TOS_CONFIRM, "服务端安装完成",
+                             "按回车继续", MAIN_MENU, CONFIRM_INSTALL], "adding")
         if index == 0:
             child.sendline("y")
         elif index == 1:
@@ -435,6 +441,8 @@ def menu_until_added(child):
             raise AssertionError("terms asked again after the account exists")
         elif index == 3:
             seen_success = True
+        elif index == 6:
+            child.sendline("")
         elif index == 4:
             assert seen_success, "result page without success"
             child.sendline("")
@@ -458,7 +466,7 @@ def verify_menu():
     try:
         before = snapshot()
         child = menu()
-        menu_choose_automatic(child, "10", PORTS["d"], DOMAIN_D)
+        menu_choose_automatic(child, "6", PORTS["d"], DOMAIN_D)
         menu_until_terms(child)
         child.sendline("n")
         step(child, "没有同意用户协议", "refusal error")
@@ -472,7 +480,7 @@ def verify_menu():
 
         section("menu: Ctrl-D at the CA terms exits normally and changes nothing")
         child = menu()
-        menu_choose_automatic(child, "10", PORTS["d"], DOMAIN_D)
+        menu_choose_automatic(child, "6", PORTS["d"], DOMAIN_D)
         menu_until_terms(child)
         child.sendeof()
         finish_menu(child, "exit on Ctrl-D")
@@ -485,7 +493,7 @@ def verify_menu():
 
     section("menu: quick add Trojan-TLS with an automatic certificate")
     child = menu()
-    menu_choose_automatic(child, "10", PORTS["d"], DOMAIN_D)
+    menu_choose_automatic(child, "6", PORTS["d"], DOMAIN_D)
     menu_until_added(child)
     root = WORK / "pebble-root.pem"
     check_menu_node(PORTS["d"], DOMAIN_D)
@@ -493,14 +501,14 @@ def verify_menu():
 
     section("menu: NaiveProxy third certificate mode issues a certificate")
     child = menu()
-    menu_choose_automatic(child, "6", PORTS["e"], DOMAIN_E)
+    menu_choose_automatic(child, "14", PORTS["e"], DOMAIN_E)
     menu_until_added(child)
     check_menu_node(PORTS["e"], DOMAIN_E)
     tls(PORTS["e"], DOMAIN_E, root).close()
 
     section("menu: advanced add Hysteria2 with an automatic certificate")
     child = menu()
-    menu_choose_automatic(child, "2", PORTS["f"], DOMAIN_F, advanced=True)
+    menu_choose_automatic(child, "8", PORTS["f"], DOMAIN_F, advanced=True)
     menu_until_added(child)
     check_menu_node(PORTS["f"], DOMAIN_F)
 

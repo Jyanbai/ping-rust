@@ -12,11 +12,14 @@ from pathlib import Path
 
 import pexpect
 from acceptance_diagnostics import failure_summary, preserve_failure_stderr
+from menu_pick import menu_profiles, pick as menu_pick
 
 spec = importlib.util.spec_from_file_location("h2mux_fixture", Path(__file__).with_name("validate-h2mux.py"))
 h2 = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(h2)
 STATE = Path("/etc/shoes/ping-rust-state.json")
+# 主菜单照 vless-all-in-one：标题“服务端管理”，提示符“  请选择: ”不带范围。
+MAIN_MENU = r"服务端管理[\s\S]*?  请选择: "
 BIN = os.environ["PING_RUST_BIN"]
 INSTALLER_SOURCE = Path(__file__).resolve().parents[2] / "src" / "installer.rs"
 
@@ -66,33 +69,71 @@ def notice(output):
 
 
 def assert_connection_result(output, port=None, sudoku=False, share=True):
-    """Check private PTY output without including credentials in assertion errors."""
-    assert re.search(r"地址(?: \(address\)[^\r\n]*=|：)", output), "result missing address"
+    """Check private PTY output without including credentials in assertion errors.
+
+    菜单详情照 vless-all-in-one 排版：IPv4/IPv6/域名、端口、各字段，再是“分享链接:”和“二维码:”。
+    """
+    output = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", output)
+    if share:
+        assert re.search(r"(?:IPv4|IPv6|域名): ", output), "result missing address"
     if port is not None:
-        assert re.search(rf"端口(?: \(port\)[^\r\n]*= |：){port}(?:\r?\n)", output), "result missing current port"
+        assert re.search(rf"端口: {port}(?:\r?\n)", output), "result missing current port"
     if not share:
-        assert "链接 (URL)" not in output and "二维码 (QR)" not in output, "result invented unsaved server address"
+        assert "分享链接:" not in output and "二维码:" not in output, "result invented unsaved server address"
         return
-    assert "链接 (URL)" in output, "result missing share heading"
+    assert "分享链接:" in output, "result missing share heading"
     assert re.search(r"(?:vless|socks5|trojan)://", output), "result missing share URI"
-    assert "二维码 (QR)" in output and any(c in output for c in "▀▄█"), "result missing QR"
+    assert "二维码:" in output and any(c in output for c in "▀▄█"), "result missing QR"
     if sudoku:
-        assert "UUID：" in output and "外观：Sudoku（prefer_entropy、padding 0–0%）" in output, "result missing Sudoku fields"
+        assert "UUID: " in output and "ascii: prefer_entropy  padding: 0-0" in output, "result missing Sudoku fields"
         assert "fm=" in output, "result URI missing Sudoku"
+
+
+def choose_menu_profile(child, port):
+    """协议列表按协议分组：先选协议，同一协议多个节点时再在端口页选端口。"""
+    group, index = menu_pick(menu_profiles(state()), port)
+    child.sendline(str(group))
+    if index:
+        child.expect("端口实例")
+        child.expect(r"请选择要[^\[]*\[")
+        child.sendline(str(index))
+
+
+def finish_menu_add(child):
+    """Answer the address fallback and the install summary, then wait for the finish banner."""
+    while True:
+        index = child.expect(["请输入 VPS 公网域名或 IP", r"确认安装\? \[Y/n\]", "服务端安装完成"])
+        if index == 0:
+            child.sendline("203.0.113.10")
+        elif index == 1:
+            child.sendline("")
+        else:
+            return
 
 
 def menu_add_sudoku(flow, protocol, port):
     child = pexpect.spawn(BIN, encoding="utf-8", timeout=180, dimensions=(24, 160))
     try:
-        child.expect(r"请选择 \[0-10\]")
+        child.expect(MAIN_MENU)
+        # 1) 安装新协议 照原版分组：Sudoku 是 15，VLESS-ENC 在 1 的 VLESS 模式选择里选 2；
+        # 高级安装在列表末尾的 a，协议列表同 1)：Sudoku 是 15，VLESS-ENC 选 1 后在模式页选 2。
+        child.sendline("1")
+        child.expect(r"选择协议 \[0-15/a\]")
         if flow == "advanced":
-            child.sendline("9")
-            child.expect(r"请选择 \[0-8\]")
-            child.sendline("2")
+            child.sendline("a")
+            child.expect(r"选择协议 \[0-15\]")
+            if protocol == "vless-sudoku":
+                child.sendline("15")
+            else:
+                child.sendline("1")
+                child.expect(r"请选择 \[1\]")
+                child.sendline("2")
+        elif protocol == "vless-sudoku":
+            child.sendline("15")
         else:
             child.sendline("1")
-        child.expect(r"请选择 \[0-16\]")
-        child.sendline("16" if protocol == "vless-sudoku" else "5")
+            child.expect(r"请选择 \[1\]")
+            child.sendline("2")
         if flow == "advanced":
             child.expect("配置名称")
             child.sendline(f"result-{flow}-{protocol}")
@@ -108,16 +149,13 @@ def menu_add_sudoku(flow, protocol, port):
             child.expect("启用 Sudoku 外观？")
             child.sendline("y")
         # Public-address discovery may fall back to explicit input on this runner.
-        index = child.expect(["请输入 VPS 公网域名或 IP", "配置添加成功。"])
-        if index == 0:
-            child.sendline("203.0.113.10")
-            child.expect("配置添加成功。")
+        finish_menu_add(child)
         child.expect("按回车继续...")
         assert_connection_result(child.before, port, sudoku=True)
         if protocol == "vless-enc":
-            assert "Encryption：" in child.before and "模式：native / x25519 / Vision=false" in child.before
+            assert "Encryption: " in child.before and "VLESS+Encryption (native / x25519 / Vision=false)" in child.before
         child.sendline("")
-        child.expect(r"请选择 \[0-10\]")
+        child.expect(MAIN_MENU)
         child.sendline("0")
         child.expect(pexpect.EOF)
         child.close()
@@ -132,14 +170,14 @@ def menu_edit(profile_index, h2mux=False, port=None, sudoku=False):
     child = pexpect.spawn(BIN, encoding="utf-8", timeout=120, dimensions=(24, 160))
     transcript = []
     try:
-        child.expect(r"请选择 \[0-10\]")
-        child.sendline("2")
-        child.expect("请选择配置")
+        child.expect(MAIN_MENU)
+        child.sendline("6")
+        child.expect("更改协议配置")
         child.expect(r"请选择 \[")
-        child.sendline(str(profile_index + 1))
+        choose_menu_profile(child, menu_profiles(state())[profile_index]["port"])
         child.expect("选择更改项目")
         child.expect(r"请选择 \[")
-        choices = child.before
+        choices = re.sub(r"\x1b\[[0-9;]*m", "", child.before)
         if h2mux:
             match = re.search(r"(\d+)\) 配置 H2MUX 客户端偏好", choices)
             assert match, "H2MUX edit option missing"
@@ -162,7 +200,7 @@ def menu_edit(profile_index, h2mux=False, port=None, sudoku=False):
         # The generate-only H2MUX fixture has no saved server address.
         assert_connection_result(child.before, port, sudoku=sudoku, share=not h2mux)
         child.sendline("")
-        child.expect(r"请选择 \[0-10\]")
+        child.expect(MAIN_MENU)
         child.sendline("0")
         child.expect(pexpect.EOF)
         child.close()
@@ -177,18 +215,18 @@ def menu_edit(profile_index, h2mux=False, port=None, sudoku=False):
 def menu_add_socks(port):
     child = pexpect.spawn(BIN, encoding="utf-8", timeout=120, dimensions=(24, 160))
     try:
-        child.expect(r"请选择 \[0-10\]")
+        child.expect(MAIN_MENU)
         child.sendline("1")
-        child.expect(r"请选择 \[0-16\]")
-        child.sendline("15")
+        child.expect(r"选择协议 \[0-15/a\]")
+        child.sendline("10")
         child.expect("请输入端口")
         child.sendline(str(port))
-        child.expect("配置添加成功。")
+        finish_menu_add(child)
         notice(child.before)
         child.expect("按回车继续...")
         assert_connection_result(child.before, port)
         child.sendline("")
-        child.expect(r"请选择 \[0-10\]")
+        child.expect(MAIN_MENU)
         child.sendline("0")
         child.expect(pexpect.EOF)
         child.close()
@@ -202,18 +240,18 @@ def menu_add_socks(port):
 def menu_delete(profile_index):
     child = pexpect.spawn(BIN, encoding="utf-8", timeout=120)
     try:
-        child.expect(r"请选择 \[0-10\]")
-        child.sendline("4")
-        child.expect("请选择配置")
-        child.expect(r"请选择 \[")
-        child.sendline(str(profile_index + 1))
-        child.expect("确认删除")
+        child.expect(MAIN_MENU)
+        child.sendline("3")
+        child.expect("卸载指定协议")
+        child.expect(r"选择要卸载的协议 \[")
+        choose_menu_profile(child, menu_profiles(state())[profile_index]["port"])
+        child.expect(r"确认卸载\? \[y/N\]")
         child.sendline("y")
-        child.expect("配置删除成功。")
+        child.expect("已卸载")
         notice(child.before)
         child.expect("按回车继续...")
         child.sendline("")
-        child.expect(r"请选择 \[0-10\]")
+        child.expect(MAIN_MENU)
         child.sendline("0")
         child.expect(pexpect.EOF)
         child.close()

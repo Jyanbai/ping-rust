@@ -1,0 +1,36 @@
+#!/usr/bin/expect -f
+# 把主界面原样打进 CI 日志，用于对照 vless-all-in-one 逐屏核对界面文字
+# （menu_input_e2e 调用，NO_COLOR=1）。用法：main_menu_screens.exp <ping-rust> <标题>
+# 只看不改：遇到首次默认部署的确认就回答 n，看完主界面输入 0 退出。
+
+set timeout 60
+log_user 0
+lassign $argv binary label
+
+proc fail {message} {
+    puts stderr "\nmain menu screens: $message"
+    exit 1
+}
+
+puts "\n===== $label ====="
+spawn $binary
+expect {
+    -re {现在部署？[^\r\n]*\]: } { send -- "n\r"; exp_continue }
+    -re {服务端管理.*?  请选择: } { set screen $expect_out(buffer) }
+    eof { fail "ended before the main menu" }
+    timeout { fail "timed out before the main menu" }
+}
+# 只打印最后一次清屏之后的主界面。
+set start [string last "\x1b\[2J" $screen]
+if {$start >= 0} { set screen [string range $screen [expr {$start + 4}] end] }
+regsub -all {\x1b\[[0-9;?]*[A-Za-z]} $screen {} screen
+puts [string map {"\r" ""} $screen]
+send -- "0\r"
+expect {
+    -re {已退出} {}
+    eof {}
+    timeout { fail "menu did not exit" }
+}
+expect eof
+set result [wait]
+if {[lindex $result 2] != 0 || [lindex $result 3] != 0} { fail "menu exited unsuccessfully: $result" }

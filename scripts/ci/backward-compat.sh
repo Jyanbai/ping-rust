@@ -207,9 +207,8 @@ diff -u "$WORK/hash-socks5-before" "$WORK/hash-socks5-after"
 echo 'v0.2.1: anonymous SOCKS5 URL/QR/info preserve loopback address: PASS'
 
 # Exercise the same address-edit menu used by owners before reading with v0.2.1.
-# This node was appended last; include extension profiles in the menu count.
-socks5_index="$(jq '[.profiles[], .xhttp_profiles[]?.profile, .sudoku_profiles[]?.profile] |
-  length' /etc/shoes/ping-rust-state.json)"
+# 菜单按协议分组：menu_pick.py 给出这个节点的“协议序号 端口序号”（含扩展节点，顺序同菜单）。
+socks5_index="$(python3 "$(dirname "${BASH_SOURCE[0]}")/menu_pick.py" name:compat-socks5-no-auth)"
 edit_socks5() {
   # Inline Expect reads stdin and environment values using the process locale.
   # Debian's default C locale would misdecode the UTF-8 Chinese menu patterns.
@@ -226,15 +225,20 @@ proc expect_or_fail {pattern} {
     }
 }
 spawn $env(SOCKS5_EDIT_BINARY)
-expect_or_fail {请选择 \[0-10\]: }
-send -- "2\r"
-expect_or_fail {请选择配置:}
-expect_or_fail {请选择 \[0-[0-9]+\]: }
-send -- "$env(SOCKS5_EDIT_INDEX)\r"
+expect_or_fail {服务端管理.*?  请选择: }
+send -- "6\r"
+expect_or_fail {更改协议配置}
+expect_or_fail {  请选择 \[0-[0-9]+\]: }
+lassign $env(SOCKS5_EDIT_INDEX) group port_index
+send -- "$group\r"
+if {$port_index} {
+    expect_or_fail {请选择要更改的端口 \[0-[0-9]+\]: }
+    send -- "$port_index\r"
+}
 if {$env(SOCKS5_EDIT_ACTION) eq "authentication"} {
-    regexp {^([0-9]+)} [expect_or_fail {[0-9]+\) 更改认证模式}] unused action
+    regexp {^([0-9]+)} [expect_or_fail {[0-9]+(?:\x1b\[[0-9;]*m)*\) 更改认证模式}] unused action
 } else {
-    expect_or_fail {3\) 更改客户端公网地址}
+    expect_or_fail {3(?:\x1b\[[0-9;]*m)*\) 更改客户端公网地址}
     set action 3
 }
 expect_or_fail {请选择 \[0-[0-9]+\]: }
@@ -248,7 +252,7 @@ send -- "$env(SOCKS5_EDIT_INPUT)\r"
 expect_or_fail $env(SOCKS5_EDIT_RESULT)
 expect_or_fail {按回车继续}
 send -- "\r"
-expect_or_fail {请选择 \[0-10\]: }
+expect_or_fail {服务端管理.*?  请选择: }
 send -- "0\r"
 expect_or_fail {已退出}
 expect eof
@@ -262,7 +266,7 @@ TCL
 edit_socks5 address "$SERVER" '安全加固流程'
 find /etc/shoes -type f -exec sha256sum {} + | sort -k2 >"$WORK/hash-socks5-rejected"
 diff -u "$WORK/hash-socks5-after" "$WORK/hash-socks5-rejected"
-edit_socks5 address 127.0.0.2 '配置更改成功。'
+edit_socks5 address 127.0.0.2 '配置更改成功'
 python3 - <<'PY'
 import json
 import yaml
@@ -287,12 +291,12 @@ echo 'v0.2.1: edited anonymous SOCKS5 URL matches loopback listener: PASS'
 
 # Enabling authentication must not allow a loopback listener to advertise a
 # public client address, including when rolling back to v0.2.1.
-edit_socks5 authentication y '配置更改成功。'
+edit_socks5 authentication y '配置更改成功'
 find /etc/shoes -type f -exec sha256sum {} + | sort -k2 >"$WORK/hash-socks5-auth-before"
 edit_socks5 address "$SERVER" '安全加固流程'
 find /etc/shoes -type f -exec sha256sum {} + | sort -k2 >"$WORK/hash-socks5-auth-rejected"
 diff -u "$WORK/hash-socks5-auth-before" "$WORK/hash-socks5-auth-rejected"
-edit_socks5 address 127.0.0.3 '配置更改成功。'
+edit_socks5 address 127.0.0.3 '配置更改成功'
 jq -e '.profiles[] | select(.name == "compat-socks5-no-auth") |
   .server_address == "127.0.0.3" and
   .credentials.Socks5.listen.address == "127.0.0.3" and

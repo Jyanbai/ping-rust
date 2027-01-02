@@ -17,7 +17,7 @@ proc wait_for {pattern stage} {
 proc choice {value} { send -- "$value\r" }
 
 spawn $binary
-wait_for {请选择 \[0-10\]} "main menu"
+wait_for {服务端管理.*?  请选择: } "main menu"
 choice 8
 wait_for "═\r?\n  分流管理\r?\n" "routing menu"
 wait_for {  请选择: } "routing prompt"
@@ -42,7 +42,7 @@ choice ""
 wait_for "═\r?\n  分流管理\r?\n" "routing menu after probes"
 wait_for {  请选择: } "routing prompt after probes"
 choice 0
-wait_for {请选择 \[0-10\]} "main menu after probes"
+wait_for {服务端管理.*?  请选择: } "main menu after probes"
 choice 0
 wait_for {已退出} "exit"
 expect eof

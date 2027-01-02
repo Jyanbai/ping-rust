@@ -6,7 +6,7 @@ set binary [lindex $argv 0]
 set profiles [lindex $argv 1]
 set port 25464
 set clear "\x1b\[2J"
-set main {------------- ping-rust v}
+set main {服务端管理}
 # 分流管理照原版：横幅下两格缩进的标题（可能带颜色），子菜单提示符是“  请选择: ”。
 proc title {name} { return "═(?:\x1b\\\[0m)?\r?\n  (?:\x1b\\\[\[0-9;\]*m)*$name" }
 set routing [title 分流管理]
@@ -16,8 +16,8 @@ set advanced [title 高级]
 set multi [title 多跳链路]
 set share {链接: }
 set pause {按回车继续\.\.\.}
-set sources {选择候选来源:}
-set source_items {1\) 默认名单\r?\n2\) 现有节点的 SNI\r?\n3\) 输入域名（空格分隔）\r?\n4\) 在自己电脑上扫描并导入 CSV（推荐）\r?\n5\) 在 VPS 上扫描（需确认风险）\r?\n0\) 返回}
+set sources {选择候选来源}
+set source_items {  1\) 默认名单\r?\n  2\) 现有节点的 SNI\r?\n  3\) 输入域名（空格分隔）\r?\n  4\) 在自己电脑上扫描并导入 CSV（推荐）\r?\n  5\) 在 VPS 上扫描（需确认风险）\r?\n  0\) 返回}
 
 proc fail {stage} {
     puts stderr "子菜单清屏回归：$stage"
@@ -35,8 +35,16 @@ proc read_until {pattern} {
 }
 
 proc choose {value} { send -- "$value\r" }
+# 主菜单和分流管理照原版提示“  请选择: ”，不带范围；其余菜单暂时仍带范围。
 proc prompt {max} {
-    if {$max eq ""} { return [read_until {  请选择: }] }
+    if {$max eq "" || $max eq "main"} { return [read_until {  请选择: }] }
+    # 1) 安装新协议 照原版：协议列表、模式页、版本页、SNI 配置各有自己的提示符。
+    if {$max eq "install"} { return [read_until {  选择协议 \[0-15/a\]: }] }
+    if {$max eq "one"} { return [read_until {  请选择 \[1\]: }] }
+    if {$max eq "version"} { return [read_until {  选择版本 \[0-2\]: }] }
+    if {$max eq "sni"} { return [read_until {  请选择 \[1-3，默认 1\]: }] }
+    # a) 高级安装：协议列表同 1)，没有 a)。
+    if {$max eq "advanced"} { return [read_until {  选择协议 \[0-15\]: }] }
     read_until [format {请选择 \[0-%s\]: } $max]
 }
 
@@ -73,7 +81,7 @@ proc result_page {message} {
     without_clear $message
     without_clear $pause
     wait_for_enter
-    redrawn $main 10
+    redrawn $main main
 }
 
 # 分流管理的操作做完停在当前子菜单：结果页按回车后重画该子菜单。
@@ -86,7 +94,7 @@ proc submenu_result {message title max} {
 
 spawn $binary
 match_max 65536
-redrawn $main 10
+redrawn $main main
 choose 8
 read_until $routing
 prompt ""
@@ -147,84 +155,88 @@ without_clear {按回车继续\.\.\.}
 wait_for_enter
 redrawn $routing ""
 choose 0
-redrawn $main 10
+redrawn $main main
 
-choose 2
-if {$profiles > 1} {
-    read_until {请选择配置:}
-    prompt $profiles
-    choose 1
-}
-read_until {选择更改项目:}
+# 6) 更改协议配置 的选节点页照 5 的列表：先选协议，同一协议多个节点再选端口。
+choose 6
+redrawn {更改协议配置} {[0-9]+}
+choose 1
+read_until {选择更改项目}
 prompt {[0-9]+}
 choose 2
 read_until {新配置名称}
 choose 0
-redrawn {选择更改项目:} {[0-9]+}
+redrawn {选择更改项目} {[0-9]+}
 choose 0
-if {$profiles > 1} {
-    redrawn {请选择配置:} $profiles
-    choose 0
-}
-redrawn $main 10
+redrawn {更改协议配置} {[0-9]+}
+choose 0
+redrawn $main main
 
 foreach {name selected_port} [lrange $argv 2 end] {
-    choose 2
-    read_until {请选择配置:}
-    set listing [prompt $profiles]
-    if {![regexp [format {(?m)^([0-9]+)\) SOCKS5-%s\.yaml\r?$} $selected_port] $listing -> node]} {
-        fail "配置列表缺少 SOCKS5 测试节点"
+    choose 6
+    set listing [redrawn {更改协议配置} {[0-9]+}]
+    if {![regexp {(?m)^    ([0-9]+)\) SOCKS5 - 端口: [0-9,]+\r?$} $listing -> group]} {
+        fail "协议列表缺少 SOCKS5"
+    }
+    choose $group
+    set ports [read_until {请选择要更改的端口 \[0-[0-9]+\]: }]
+    if {![regexp [format {(?m)^  ([0-9]+)\) 端口 %s\r?$} $selected_port] $ports -> node]} {
+        fail "端口页缺少 SOCKS5 测试节点"
     }
     choose $node
-    set summary "当前节点：$name（SOCKS5，端口：$selected_port）"
+    set summary "  当前节点: SOCKS5 - 端口: $selected_port ($name)"
     foreach stage {initial return} {
         if {$stage eq "return"} {
             choose 2
             read_until {新配置名称}
             choose 0
         }
-        set page [redrawn {选择更改项目:} {[0-9]+}]
+        set page [redrawn {选择更改项目} {[0-9]+}]
         set screen [string range $page [string last $clear $page] end]
-        if {[string first "$summary\r\n" $screen] < 0 || [regexp -all {当前节点：} $screen] != 1} {
+        if {[string first "$summary\r\n" $screen] < 0 || [regexp -all {当前节点: } $screen] != 1} {
             fail "更改菜单清屏后应只显示所选 SOCKS5 节点"
         }
     }
     choose 0
-    redrawn {请选择配置:} $profiles
+    redrawn {更改协议配置} {[0-9]+}
     choose 0
-    redrawn $main 10
+    redrawn $main main
 }
 
 choose 1
-read_until {选择协议:}
-prompt 16
-choose 7
-read_until {AnyTLS 外层安全模式:}
-prompt 2
+redrawn {选择代理协议} install
+choose 12
+read_until {AnyTLS 外层安全模式}
+prompt one
 choose 1
 read_until {请输入端口}
 choose 0
-redrawn {AnyTLS 外层安全模式:} 2
+redrawn {AnyTLS 外层安全模式} one
 choose 0
-redrawn {选择协议:} 16
-choose 3
-read_until {Shadowsocks 模式:}
-prompt 2
+redrawn {选择代理协议} install
+choose 9
+read_until {选择 Shadowsocks 版本}
+prompt version
+choose 1
+read_until {是否启用 ShadowTLS}
+choose y
+read_until {请输入端口}
+choose $port
+read_until {选择加密 \[1-3\]: }
+choose 0
+redrawn {选择 Shadowsocks 版本} version
+choose 0
+redrawn {选择代理协议} install
+choose 1
+read_until {VLESS 模式选择}
+prompt one
 choose 2
 read_until {请输入端口}
 choose $port
-prompt 3
-choose 0
-redrawn {Shadowsocks 模式:} 2
-choose 0
-redrawn {选择协议:} 16
-choose 5
-read_until {请输入端口}
-choose $port
-read_until {VLESS Encryption 外观:}
+read_until {VLESS Encryption 外观}
 prompt 3
 choose 1
-read_until {VLESS Encryption 认证:}
+read_until {VLESS Encryption 认证}
 prompt 2
 choose 1
 read_until {开启 Vision？}
@@ -233,48 +245,53 @@ read_until {启用 Sudoku 外观？}
 choose 0
 if {[string first $clear [read_until {开启 Vision？}]] < 0} { fail "Vision 前未清屏" }
 choose 0
-redrawn {VLESS Encryption 认证:} 2
+redrawn {VLESS Encryption 认证} 2
 choose 0
-redrawn {VLESS Encryption 外观:} 3
+redrawn {VLESS Encryption 外观} 3
 choose 0
-redrawn {选择协议:} 16
+redrawn {选择代理协议} install
 choose 0
-redrawn $main 10
+redrawn $main main
 
+# 高级安装在 1) 安装新协议 列表末尾的 a。
+choose 1
+read_until {选择代理协议}
+prompt install
+choose a
+redrawn {高级安装 \(自定义参数\)} advanced
 choose 9
-read_until {工具:}
-prompt 8
-choose 2
-read_until {选择协议:}
-prompt 16
-choose 3
 read_until {配置名称}
 choose menu-redraw
 read_until {监听端口}
 choose $port
-read_until {Shadowsocks 模式:}
+read_until {Shadowsocks 模式}
 prompt 2
 choose 2
-read_until {选择加密方式:}
+read_until {选择加密方式}
 prompt 3
 choose 0
-redrawn {Shadowsocks 模式:} 2
+# 高级安装的子页照 1) 的画法接着往下画，不清屏。
+without_clear {Shadowsocks 模式}
+prompt 2
 choose 0
-redrawn {选择协议:} 16
+redrawn {高级安装 \(自定义参数\)} advanced
+choose 1
+read_until {VLESS 模式选择}
+prompt one
 choose 1
 read_until {配置名称}
 choose menu-redraw
 read_until {监听端口}
 choose $port
-read_until {选择 SNI 方式:}
-prompt 3
-choose 2
+read_until {SNI 配置}
+prompt sni
+choose 3
 redrawn $sources 5
 choose 3
 read_until {输入 SNI 域名}
 choose "invalid/domain"
-without_clear {错误：SNI/服务器名称无效\r?\n}
-without_clear [format {%s\r?\n\r?\n%s\r?\n\r?\n请选择 \[0-5\]: } $sources $source_items]
+without_clear {✗ SNI/服务器名称无效\r?\n}
+without_clear [format {%s\r?\n[^\r\n]*\r?\n%s\r?\n\r?\n  请选择 \[0-5\]: } $sources $source_items]
 foreach refusal {n {}} {
     choose 5
     without_clear {确认在 VPS 上扫描？}
@@ -287,28 +304,23 @@ choose 3
 read_until {输入 SNI 域名}
 choose menu-redraw.invalid
 without_clear {menu-redraw\.invalid\t用户输入\t[^\r\n]*\t不推荐\t}
-without_clear {错误：没有候选通过检测}
+without_clear {✗ 没有候选通过检测}
 without_clear {按回车继续\.\.\.}
 wait_for_enter
 redrawn $sources 5
 choose 0
-redrawn {选择 SNI 方式:} 3
+redrawn {SNI 配置} sni
 choose 0
-redrawn {选择协议:} 16
+redrawn {高级安装 \(自定义参数\)} advanced
 choose 0
-redrawn {工具:} 8
+redrawn {选择代理协议} install
 choose 0
-redrawn $main 10
+redrawn $main main
 
-choose 6
-read_until {更新中心:}
-prompt 3
 choose 2
-prompt 2
+redrawn {核心版本管理 \(shoes\)\r?\n} 3
 choose 0
-redrawn {更新中心:} 3
-choose 0
-redrawn $main 10
+redrawn $main main
 choose 0
 read_until {已退出}
 expect {

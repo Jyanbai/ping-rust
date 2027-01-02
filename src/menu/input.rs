@@ -231,7 +231,7 @@ pub(crate) fn read_menu_choice(
     max: usize,
 ) -> Result<String> {
     loop {
-        write!(writer, "请选择 [0-{max}]: ")?;
+        write!(writer, "  请选择 [0-{max}]: ")?;
         writer.flush().context("输出菜单提示失败")?;
         let value = line(reader)?;
         if value.trim().is_empty() {
@@ -378,17 +378,6 @@ where
         prompt.as_ref(),
         current,
     )
-}
-
-pub(crate) fn port(prompt: impl AsRef<str>, default: Option<u16>) -> Result<u16> {
-    let default = default.map(|v| v.to_string());
-    validated_text(prompt, default.as_deref(), false, |v| {
-        v.trim()
-            .parse::<u16>()
-            .ok()
-            .filter(|port| *port > 0)
-            .context("请输入 1 到 65535 的端口")
-    })
 }
 
 /// 注入的 reader 在终端环境由 SecureReader 提供不回显的整行输入。
@@ -565,7 +554,7 @@ mod tests {
         );
         let output = String::from_utf8(output).unwrap();
         assert_eq!(output.matches("✗ 无效选择").count(), 3);
-        assert_eq!(output.matches("请选择 [0-10]: ").count(), 6);
+        assert_eq!(output.matches("  请选择 [0-10]: ").count(), 6);
         assert!(!output.contains("可选"));
         assert!(!returned_to_parent());
         for zero in ["0\n", "00\n", "+0\n"] {
@@ -618,7 +607,7 @@ mod tests {
             read_menu_choice(&mut Cursor::new("2\n"), &mut output, 10).unwrap(),
             "2"
         );
-        assert_eq!(String::from_utf8(output).unwrap(), "请选择 [0-10]: ");
+        assert_eq!(String::from_utf8(output).unwrap(), "  请选择 [0-10]: ");
         assert!(read_menu_choice(&mut Cursor::new(""), &mut Vec::new(), 10)
             .unwrap_err()
             .is::<MenuEof>());

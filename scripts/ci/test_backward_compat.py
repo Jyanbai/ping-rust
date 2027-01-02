@@ -19,7 +19,7 @@ proc log_user {args} {}
 proc spawn {args} {}
 proc expect {args} {
     set pattern [uplevel 1 {set pattern}]
-    set prompt "\u8bf7\u9009\u62e9 \u005b0-10\u005d: "
+    set prompt "\u670d\u52a1\u7aef\u7ba1\u7406\n  \u8bf7\u9009\u62e9: "
     if {![regexp -- $pattern $prompt]} {
         puts stderr "inline driver did not decode the Chinese menu prompt as UTF-8"
         exit 1
@@ -48,7 +48,7 @@ edit_socks5 address "$ADDRESS" "$RESULT"
             for locale in ("C", "C.UTF-8"):
                 for address, expected in (
                     ("203.0.113.10", "安全加固流程"),
-                    ("127.0.0.2", "配置更改成功。"),
+                    ("127.0.0.2", "配置更改成功"),
                 ):
                     with self.subTest(locale=locale, result=expected):
                         result = subprocess.run(

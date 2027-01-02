@@ -25,6 +25,9 @@ use crate::{
     utils,
 };
 
+mod menu_lines;
+pub(crate) use menu_lines::{menu_client_blocks, ClientBlock};
+
 pub(crate) const VMESS_WS_TLS_CIPHER: &str = "aes-128-gcm";
 
 #[derive(Clone, Copy, Debug, ValueEnum)]

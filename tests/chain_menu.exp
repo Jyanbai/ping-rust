@@ -86,8 +86,8 @@ proc open_rules {} {
 # 子菜单逐级输入 0，直到回到主菜单。
 proc back_to_main {} {
     expect {
-        -re {请选择 \[0-10\]} { return }
-        -re {  请选择: } { send_choice 0; exp_continue }
+        -re {服务端管理.*?  请选择: } { return }
+        -re {  请选择: |请选择 \[0-[0-9]\]: } { send_choice 0; exp_continue }
         eof { fail "routing menu ended before returning to the main menu" }
         timeout { fail "routing menu timed out before returning to the main menu" }
     }
@@ -187,7 +187,7 @@ proc add_node_saved {link} {
 set result_page 1
 set added_output ""
 spawn $binary
-expect_or_fail {请选择 \[0-10\]} "main menu"
+expect_or_fail {服务端管理.*?  请选择: } "main menu"
 
 switch -- $action {
     add - import_wireguard {

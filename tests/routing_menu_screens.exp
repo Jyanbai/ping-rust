@@ -45,7 +45,7 @@ proc number_of {buffer label stage} {
 }
 
 spawn $binary
-wait_for {请选择 \[0-10\]} "main menu"
+wait_for {服务端管理.*?  请选择: } "main menu"
 
 if {$link eq "user_route_block"} {
     set node [lindex $argv 2]
@@ -62,7 +62,7 @@ if {$link eq "user_route_block"} {
     choice 0
     at 分流管理 "routing menu after block"
     choice 0
-    wait_for {请选择 \[0-10\]} "main menu after block"
+    wait_for {服务端管理.*?  请选择: } "main menu after block"
     choice 0
     wait_for {已退出} "exit"
     expect eof
@@ -202,7 +202,7 @@ pause_then 链式代理管理 "delete group"
 choice 0
 at 分流管理 "routing menu at the end"
 choice 0
-wait_for {请选择 \[0-10\]} "main menu at the end"
+wait_for {服务端管理.*?  请选择: } "main menu at the end"
 choice 0
 wait_for {已退出} "exit"
 expect eof

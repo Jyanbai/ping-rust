@@ -613,7 +613,7 @@ fn check_quic_rejection_menu(expect_script: &Path) -> TestResult {
     let menu = directory.path().join("fake-menu");
     test_executable::write_test_script(
         &menu,
-        r#"printf '%s\n' '请选择 [0-10]'
+        r#"printf '%s\n' '服务端管理' '  请选择: '
 IFS= read -r choice && [ "$choice" = 8 ] || exit 2
 printf '%s\n' '═════' '  分流管理' '  请选择: '
 IFS= read -r choice && [ "$choice" = 2 ] || exit 2
@@ -630,7 +630,7 @@ printf '%s\n' '  请选择: '
 IFS= read -r choice && [ "$choice" = 0 ] || exit 2
 printf '%s\n' '  请选择: '
 IFS= read -r choice && [ "$choice" = 0 ] || exit 2
-printf '%s\n' '请选择 [0-10]'
+printf '%s\n' '服务端管理' '  请选择: '
 IFS= read -r choice && [ "$choice" = 0 ] || exit 2
 printf '%s\n' '已退出。'
 "#,
