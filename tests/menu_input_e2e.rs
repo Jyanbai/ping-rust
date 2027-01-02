@@ -638,10 +638,9 @@ fn check_users_menu(directory: &Path, ports: [u64; 2]) {
 /// 用户管理 → t) TG 通知配置：先走一遍菜单，再核对同步后真的发出告警、停用和每日报告，
 /// 定时器会回答用户的私聊，丢了能补回来。SOCKS5 的 default 绑定到聊天 1001。
 fn check_telegram(directory: &Path) {
-    assert!(
-        cfg!(feature = "ci-fault-injection"),
-        "TG 通知的回归要用 --features ci-fault-injection 构建，才能连到假 Telegram"
-    );
+    if !cfg!(feature = "ci-fault-injection") {
+        panic!("TG 通知的回归要用 --features ci-fault-injection 构建，才能连到假 Telegram");
+    }
     let telegram = FakeTelegram::start();
     let systemd = Path::new("/etc/systemd/system");
     // systemd 启动的同步和收消息也连到假 Telegram。
