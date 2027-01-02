@@ -4,7 +4,7 @@ use std::{
     io,
     net::{TcpListener, UdpSocket},
     path::{Component, Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -41,35 +41,167 @@ pub(crate) fn check_port_at(host: &str, port: u16, tcp: bool, udp: bool) -> Port
     }
 }
 
-pub fn enable_bbr() -> Result<()> {
+pub(crate) const BBR_CONFIG: &str = "/etc/sysctl.d/99-ping-rust-bbr.conf";
+const QDISC_KEY: &str = "net.core.default_qdisc";
+const CONGESTION_KEY: &str = "net.ipv4.tcp_congestion_control";
+/// 配置文件里记录开启前设置的注释前缀，sysctl 不读以 # 开头的行。
+const BBR_PREVIOUS: &str = "# previous ";
+
+/// 内核当前的拥塞控制算法和默认队列调度；读不到时为空。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BbrStatus {
+    pub(crate) congestion: String,
+    pub(crate) qdisc: String,
+}
+
+impl BbrStatus {
+    pub(crate) fn enabled(&self) -> bool {
+        self.congestion == "bbr" && self.qdisc == "fq"
+    }
+
+    fn is_valid(&self) -> bool {
+        [&self.congestion, &self.qdisc].into_iter().all(|value| {
+            !value.is_empty()
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        })
+    }
+}
+
+fn sysctl_path(key: &str) -> PathBuf {
+    Path::new("/proc/sys").join(key.replace('.', "/"))
+}
+
+fn read_sysctl(key: &str) -> String {
+    fs::read_to_string(sysctl_path(key))
+        .map(|value| value.trim().to_owned())
+        .unwrap_or_default()
+}
+
+pub(crate) fn bbr_status() -> BbrStatus {
+    BbrStatus {
+        congestion: read_sysctl(CONGESTION_KEY),
+        qdisc: read_sysctl(QDISC_KEY),
+    }
+}
+
+/// 写进 sysctl.d 的内容。`previous` 是开启前的设置，记在注释里，卸载时恢复。
+fn bbr_config(previous: Option<&BbrStatus>) -> String {
+    let mut config = String::new();
+    if let Some(previous) = previous {
+        config.push_str("# 由 ping-rust 写入；下面两行是开启 BBR 前的设置，卸载 BBR 优化时恢复\n");
+        config.push_str(&format!("{BBR_PREVIOUS}{QDISC_KEY}={}\n", previous.qdisc));
+        config.push_str(&format!(
+            "{BBR_PREVIOUS}{CONGESTION_KEY}={}\n",
+            previous.congestion
+        ));
+    }
+    config.push_str(&format!("{QDISC_KEY}=fq\n{CONGESTION_KEY}=bbr\n"));
+    config
+}
+
+/// 读出配置文件里记录的开启前设置；旧版本写的文件没有记录。
+fn recorded_bbr_previous(config: &str) -> Option<BbrStatus> {
+    let value = |key: &str| {
+        config.lines().find_map(|line| {
+            line.strip_prefix(BBR_PREVIOUS)?
+                .strip_prefix(key)?
+                .strip_prefix('=')
+                .map(|value| value.trim().to_owned())
+        })
+    };
+    let previous = BbrStatus {
+        congestion: value(CONGESTION_KEY)?,
+        qdisc: value(QDISC_KEY)?,
+    };
+    previous.is_valid().then_some(previous)
+}
+
+/// 只应用一个 sysctl 配置文件：机器上其他文件里的过时设置报错时，不影响 BBR。
+/// 输出只在失败时带上，不打到界面上。
+fn apply_sysctl_file(file: &Path) -> Result<()> {
+    let output = Command::new("sysctl")
+        .arg("-p")
+        .arg(file)
+        .output()
+        .context("无法执行 sysctl")?;
+    if !output.status.success() {
+        bail!(
+            "sysctl 应用 {} 失败（{}）：{}",
+            file.display(),
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+/// 加载 BBR 模块，并确认内核提供 BBR；不提供时不写任何设置。
+pub(crate) fn load_bbr() -> Result<()> {
     utils::require_linux_root()?;
     if utils::command_exists("modprobe") {
-        let _ = Command::new("modprobe").arg("tcp_bbr").status();
-    }
-    let settings = b"net.core.default_qdisc=fq\nnet.ipv4.tcp_congestion_control=bbr\n";
-    let sysctl_file = Path::new("/etc/sysctl.d/99-ping-rust-bbr.conf");
-    utils::atomic_write(sysctl_file, settings, 0o644)?;
-    let status = Command::new("sysctl")
-        .arg("--system")
-        .status()
-        .context("无法执行 sysctl --system")?;
-    if !status.success() {
-        bail!(
-            "sysctl --system 失败；设置文件保留在 {}",
-            sysctl_file.display()
-        );
+        let _ = Command::new("modprobe")
+            .arg("tcp_bbr")
+            .stderr(Stdio::null())
+            .status();
     }
     let algorithms = fs::read_to_string("/proc/sys/net/ipv4/tcp_available_congestion_control")
         .context("无法读取内核拥塞控制算法列表")?;
     if !algorithms.split_whitespace().any(|name| name == "bbr") {
         bail!("当前内核未提供 BBR；请升级内核后重试");
     }
-    let active = fs::read_to_string("/proc/sys/net/ipv4/tcp_congestion_control")
-        .context("无法读取当前拥塞控制算法")?;
-    if active.trim() != "bbr" {
-        bail!("BBR 已写入 sysctl，但当前算法仍为 {}", active.trim());
+    Ok(())
+}
+
+/// 写入并应用 BBR 设置，确认已经生效。
+pub(crate) fn apply_bbr() -> Result<()> {
+    utils::require_linux_root()?;
+    let file = Path::new(BBR_CONFIG);
+    let previous = match fs::read_to_string(file) {
+        // 已经开启过：沿用第一次记下的设置，不能把 bbr 自己记成“开启前”。
+        Ok(config) => recorded_bbr_previous(&config),
+        Err(_) => Some(bbr_status()).filter(BbrStatus::is_valid),
+    };
+    utils::atomic_write(file, bbr_config(previous.as_ref()).as_bytes(), 0o644)?;
+    apply_sysctl_file(file)?;
+    let active = bbr_status();
+    if active.congestion != "bbr" {
+        bail!("BBR 已写入 sysctl，但当前算法仍为 {}", active.congestion);
     }
     Ok(())
+}
+
+pub fn enable_bbr() -> Result<()> {
+    load_bbr()?;
+    apply_bbr()
+}
+
+/// 删除 ping-rust 写的 BBR 设置并恢复开启前的值；BBR 不是 ping-rust 开启的时返回 false，不改动系统。
+pub(crate) fn disable_bbr() -> Result<bool> {
+    utils::require_linux_root()?;
+    let file = Path::new(BBR_CONFIG);
+    let config = match fs::read_to_string(file) {
+        Ok(config) => config,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error).with_context(|| format!("读取 {} 失败", file.display())),
+    };
+    // 旧版本没有记录开启前的设置，用 Linux 的默认值。
+    let previous = recorded_bbr_previous(&config).unwrap_or_else(|| BbrStatus {
+        congestion: "cubic".to_owned(),
+        qdisc: "fq_codel".to_owned(),
+    });
+    fs::remove_file(file).with_context(|| format!("删除 {} 失败", file.display()))?;
+    // sysctl --system 只应用还在的文件，不会还原已删除的设置：先写回开启前的值，再让其他配置
+    // 文件照常覆盖。这两步失败时文件也已经删除，重启后恢复；调用方会显示当前实际的设置。
+    for (key, value) in [
+        (QDISC_KEY, &previous.qdisc),
+        (CONGESTION_KEY, &previous.congestion),
+    ] {
+        let _ = fs::write(sysctl_path(key), value);
+    }
+    let _ = Command::new("sysctl").arg("--system").output();
+    Ok(true)
 }
 
 pub fn backup(output: Option<PathBuf>) -> Result<PathBuf> {
@@ -352,6 +484,67 @@ fn set_private_permissions(_path: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    fn bbr(congestion: &str, qdisc: &str) -> BbrStatus {
+        BbrStatus {
+            congestion: congestion.to_owned(),
+            qdisc: qdisc.to_owned(),
+        }
+    }
+
+    #[test]
+    fn bbr_is_enabled_only_with_both_settings() {
+        assert!(bbr("bbr", "fq").enabled());
+        assert!(!bbr("bbr", "fq_codel").enabled());
+        assert!(!bbr("cubic", "fq").enabled());
+        assert!(!BbrStatus::default().enabled());
+    }
+
+    #[test]
+    fn bbr_config_records_the_previous_settings_in_comments() {
+        let previous = bbr("cubic", "fq_codel");
+        let config = bbr_config(Some(&previous));
+        assert_eq!(recorded_bbr_previous(&config), Some(previous));
+        // sysctl 真正读取的只有这两行，和旧版本写的内容相同。
+        let active = config
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            active,
+            [
+                "net.core.default_qdisc=fq",
+                "net.ipv4.tcp_congestion_control=bbr"
+            ]
+        );
+    }
+
+    #[test]
+    fn bbr_config_without_a_usable_record_reads_as_unknown() {
+        // v0.3.8 及更早版本写的文件没有记录。
+        let old = "net.core.default_qdisc=fq\nnet.ipv4.tcp_congestion_control=bbr\n";
+        assert_eq!(bbr_config(None), old);
+        assert_eq!(recorded_bbr_previous(old), None);
+        for broken in [
+            "# previous net.core.default_qdisc=fq_codel\n",
+            "# previous net.core.default_qdisc=\n# previous net.ipv4.tcp_congestion_control=cubic\n",
+            "# previous net.core.default_qdisc=a b\n# previous net.ipv4.tcp_congestion_control=cubic\n",
+        ] {
+            assert_eq!(recorded_bbr_previous(broken), None, "{broken}");
+        }
+    }
+
+    #[test]
+    fn sysctl_keys_map_to_proc_files() {
+        assert_eq!(
+            sysctl_path(CONGESTION_KEY),
+            Path::new("/proc/sys/net/ipv4/tcp_congestion_control")
+        );
+        assert_eq!(
+            sysctl_path(QDISC_KEY),
+            Path::new("/proc/sys/net/core/default_qdisc")
+        );
+    }
 
     #[test]
     fn restore_rollback_path_matches_pre_restore_listing() {

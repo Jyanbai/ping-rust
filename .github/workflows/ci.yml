@@ -830,11 +830,14 @@ jobs:
             --output /etc/shoes/config.yaml >/dev/null
           sudo systemctl stop shoes.service 2>/dev/null || true
           sudo test -s /etc/shoes/ping-rust-state.json
+      # 2) 核心版本管理 和 11) 检查脚本更新 要查 GitHub Release：带上只读令牌，免得匿名请求被限流（403）。
+      # 最后会真的更新、启停、卸载 shoes，并开关 BBR；runner 用完即弃。
       - name: Run menu input regression
         shell: bash
         env:
           TEST_BIN: ${{ steps.build.outputs.test_bin }}
-        run: sudo env PING_RUST_MENU_E2E=1 NO_COLOR=1 "$TEST_BIN" --nocapture
+          GITHUB_TOKEN: ${{ github.token }}
+        run: sudo --preserve-env=GITHUB_TOKEN env PING_RUST_MENU_E2E=1 NO_COLOR=1 "$TEST_BIN" --nocapture
       # Runs after the input regression: it edits config.yaml to disagree with the
       # state file and restores the original bytes when it finishes.
       - name: Run inconsistent config menu regression

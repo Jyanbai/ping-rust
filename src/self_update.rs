@@ -63,6 +63,46 @@ struct ReleaseAsset {
     digest: Option<String>,
 }
 
+/// 菜单先查最新版本、问过用户再安装；`install` 用的就是查到的这一份 Release。
+#[derive(Debug)]
+pub(crate) struct LatestRelease {
+    release: GithubRelease,
+    current: Version,
+    available: Version,
+}
+
+impl LatestRelease {
+    pub(crate) async fn fetch() -> Result<Self> {
+        utils::require_linux()?;
+        target_for(std::env::consts::OS, std::env::consts::ARCH)?;
+        Self::new(fetch_release(None).await?)
+    }
+
+    fn new(release: GithubRelease) -> Result<Self> {
+        Ok(Self {
+            available: release_version(&release.tag_name)?,
+            current: current_version()?,
+            release,
+        })
+    }
+
+    pub(crate) fn version(&self) -> &Version {
+        &self.available
+    }
+
+    pub(crate) fn is_newer(&self) -> bool {
+        self.available > self.current
+    }
+
+    pub(crate) async fn install(self) -> Result<UpdateReport> {
+        install_release(self.release, self.current, self.available, false).await
+    }
+}
+
+fn current_version() -> Result<Version> {
+    Version::parse(env!("CARGO_PKG_VERSION")).context("当前 ping-rust 包含无效版本号")
+}
+
 pub async fn update(
     requested: Option<&str>,
     force: bool,
@@ -70,15 +110,8 @@ pub async fn update(
 ) -> Result<UpdateReport> {
     utils::require_linux()?;
 
-    let target = target_for(std::env::consts::OS, std::env::consts::ARCH)?;
+    target_for(std::env::consts::OS, std::env::consts::ARCH)?;
     let requested = requested.map(normalize_tag).transpose()?;
-    let client = Client::builder()
-        .user_agent(concat!("ping-rust/", env!("CARGO_PKG_VERSION")))
-        .https_only(true)
-        .connect_timeout(Duration::from_secs(30))
-        .timeout(Duration::from_secs(300))
-        .build()
-        .context("创建自更新 HTTP 客户端失败")?;
     let release = fetch_release(requested.as_ref().map(|(tag, _)| tag)).await?;
     let available = release_version(&release.tag_name)?;
     if let Some((tag, expected)) = &requested {
@@ -87,8 +120,7 @@ pub async fn update(
         }
     }
 
-    let current =
-        Version::parse(env!("CARGO_PKG_VERSION")).context("当前 ping-rust 包含无效版本号")?;
+    let current = current_version()?;
     if !force
         && if requested.is_some() {
             available == current
@@ -98,6 +130,24 @@ pub async fn update(
     {
         return Ok(UpdateReport::Current { current, available });
     }
+    install_release(release, current, available, allow_downgrade).await
+}
+
+/// 下载、校验并替换当前程序。
+async fn install_release(
+    release: GithubRelease,
+    current: Version,
+    available: Version,
+    allow_downgrade: bool,
+) -> Result<UpdateReport> {
+    let target = target_for(std::env::consts::OS, std::env::consts::ARCH)?;
+    let client = Client::builder()
+        .user_agent(concat!("ping-rust/", env!("CARGO_PKG_VERSION")))
+        .https_only(true)
+        .connect_timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(300))
+        .build()
+        .context("创建自更新 HTTP 客户端失败")?;
     check_acme_downgrade(
         &available,
         allow_downgrade,
@@ -547,6 +597,28 @@ mod tests {
 
     fn acme_nodes() -> Result<Vec<String>> {
         Ok(vec!["naive-acme".to_owned()])
+    }
+
+    #[test]
+    fn menu_offers_only_releases_newer_than_the_running_program() {
+        let latest = |tag_name: String| {
+            LatestRelease::new(GithubRelease {
+                tag_name,
+                assets: Vec::new(),
+            })
+        };
+        let current = current_version().unwrap();
+        let newer = Version::new(current.major, current.minor, current.patch + 1);
+        for (version, expected) in [
+            (newer, true),
+            (current, false),
+            (Version::new(0, 0, 1), false),
+        ] {
+            let found = latest(format!("v{version}")).unwrap();
+            assert_eq!(found.version(), &version);
+            assert_eq!(found.is_newer(), expected, "{version}");
+        }
+        assert!(latest("latest".to_owned()).is_err());
     }
 
     fn unreachable_nodes<T>() -> Result<Vec<T>> {

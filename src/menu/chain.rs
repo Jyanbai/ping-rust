@@ -71,15 +71,15 @@ fn user_routes() -> Result<std::collections::BTreeMap<Uuid, config::ProfileRoute
     crate::users::profile_routes(std::path::Path::new(crate::utils::CONFIG_DIR))
 }
 
-/// 三级页面：照原版先 `_header` 清屏重画，再写标题和一条线。
-fn page(title: &str) -> Result<()> {
+/// 三级页面：照原版先 `_header` 清屏重画，再写标题和一条线。`system` 里的页面也用它。
+pub(super) fn page(title: &str) -> Result<()> {
     ui::header(title)?;
     ui::line();
     Ok(())
 }
 
 /// 菜单项（在指定编号后画分组线）、一条线，再读“  请选择: ”。
-fn choose(items: &[(usize, &str)], separators_after: &[usize]) -> Result<usize> {
+pub(super) fn choose(items: &[(usize, &str)], separators_after: &[usize]) -> Result<usize> {
     for (key, label) in items {
         ui::item(key, label);
         if separators_after.contains(key) {
@@ -112,7 +112,7 @@ fn pick_number(prompt: &str, count: usize) -> Result<usize> {
 
 /// 执行一个操作：完成或出错后等待回车再重画当前菜单；输入 0 返回时直接重画；
 /// 输入结束和 Ctrl+C 交给上层退出。
-async fn run(action: impl Future<Output = Result<()>>) -> Result<()> {
+pub(super) async fn run(action: impl Future<Output = Result<()>>) -> Result<()> {
     match action.await {
         Ok(()) => ui::pause(),
         Err(error) if input::is_back(&error) => Ok(()),

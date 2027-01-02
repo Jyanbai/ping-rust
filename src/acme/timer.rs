@@ -135,7 +135,7 @@ pub(crate) fn remove() -> Result<bool> {
     }
     utils::require_linux_root()?;
     if timer_path.exists() {
-        systemctl(&["disable", "--now", TIMER_UNIT])?;
+        systemctl(&["--quiet", "disable", "--now", TIMER_UNIT])?;
         fs::remove_file(&timer_path).context("删除续期定时器失败")?;
     }
     if service_path.exists() {

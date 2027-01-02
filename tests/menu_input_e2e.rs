@@ -4,7 +4,9 @@
 //! 需要 Linux、root、expect，以及 /etc/shoes 下至少一份已初始化且节点文件齐全的
 //! 当前版本受管配置（使用专用测试机），含一个绑定 IPv4 通配地址的 SOCKS5 节点。
 //! 取消和加固回归逐字节比较聚合配置、state 和节点文件；加固回归要求 shoes 停止。
-//! 最后的 CSV 重试回归需要外网和 systemd，会添加 Reality 节点并启动 shoes。
+//! CSV 重试回归需要外网和 systemd，会添加 Reality 节点并启动 shoes。
+//! 最后的六页实操需要外网和 systemd：更新 shoes、启停服务、备份恢复、开关 BBR，最后真的卸载 shoes
+//! （/etc/shoes 保留并逐字节不变，恢复备份会多出一个 /etc/shoes.pre-restore-*）。
 #![cfg(target_os = "linux")]
 
 use std::{
@@ -398,6 +400,102 @@ fn check_view_details(
     );
 }
 
+const VERSION_CACHE: &str = "/var/lib/ping-rust/versions.json";
+
+fn run_system_screens(arguments: &[&str], color: bool, work: &Path) -> String {
+    let mut command = Command::new("expect");
+    command
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/system_screens.exp"))
+        .arg(env!("CARGO_BIN_EXE_ping-rust"))
+        .args(arguments)
+        .current_dir(work);
+    if color {
+        command.env_remove("NO_COLOR");
+    } else {
+        command.env("NO_COLOR", "1");
+    }
+    let output = command.output().expect("运行 system_screens.exp");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    println!("{stdout}");
+    assert!(
+        output.status.success(),
+        "system_screens.exp {arguments:?} 失败：{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    stdout
+}
+
+/// 主菜单 2、7、9、10、11、12 各屏的真实文字打进 CI 日志；确认处都不同意，前后配置逐字节不变。
+/// 第二遍保留颜色码，并先写一份“有新版本”的版本缓存（版本号是测试数据），核对主界面的更新提示。
+fn check_system_screens(directory: &Path, original: &BTreeMap<std::path::PathBuf, Vec<u8>>) {
+    let work = tempfile::tempdir().expect("创建临时目录");
+    run_system_screens(&["browse", "plain"], false, work.path());
+
+    let cached = fs::read(VERSION_CACHE).ok();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let newer = "99.0.0";
+    fs::create_dir_all(Path::new(VERSION_CACHE).parent().unwrap()).unwrap();
+    fs::write(
+        VERSION_CACHE,
+        serde_json::json!({ "checked_at": now, "ping_rust": newer, "shoes": newer }).to_string(),
+    )
+    .expect("写入测试版本缓存");
+    run_system_screens(&["browse", "color", newer], true, work.path());
+    match cached {
+        Some(bytes) => fs::write(VERSION_CACHE, bytes).unwrap(),
+        None => fs::remove_file(VERSION_CACHE).unwrap(),
+    }
+    assert!(
+        snapshot(directory) == *original,
+        "只看不改的六页截屏改动了配置"
+    );
+}
+
+/// 真的操作一遍：更新 shoes、启停服务、开关自启、备份恢复、跟踪日志、开关 BBR、卸载。
+/// 会删掉 shoes 和 unit，所以放在整个回归的最后；节点配置保留并逐字节不变。
+fn check_system_actions(directory: &Path) {
+    let before = snapshot(directory);
+    let network = || {
+        ["ipv4/tcp_congestion_control", "core/default_qdisc"].map(|key| {
+            fs::read_to_string(Path::new("/proc/sys/net").join(key)).expect("读取内核网络设置")
+        })
+    };
+    let original_network = network();
+    // 内核自带或能加载 tcp_bbr 时走开启流程，否则核对“内核未提供”的提示。
+    let bbr = Command::new("modprobe")
+        .args(["--dry-run", "tcp_bbr"])
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    // 备份写在当前目录，里面是测试节点的凭据，随临时目录一起删除。
+    let work = tempfile::tempdir().expect("创建备份目录");
+    run_system_screens(
+        &["act", if bbr { "bbr" } else { "no-bbr" }],
+        false,
+        work.path(),
+    );
+    assert!(
+        snapshot(directory) == before,
+        "更新 shoes、恢复备份或卸载改动了节点配置"
+    );
+    for removed in [
+        "/usr/local/bin/shoes",
+        "/etc/systemd/system/shoes.service",
+        "/etc/sysctl.d/99-ping-rust-bbr.conf",
+    ] {
+        assert!(!Path::new(removed).exists(), "{removed} 没有删除");
+    }
+    assert_eq!(
+        network(),
+        original_network,
+        "卸载 BBR 优化后没有恢复开启前的设置"
+    );
+}
+
 #[test]
 fn menu_input_returns_retries_defaults_to_no_and_handles_eof() {
     if std::env::var("PING_RUST_MENU_E2E").as_deref() != Ok("1") {
@@ -435,6 +533,7 @@ fn menu_input_returns_retries_defaults_to_no_and_handles_eof() {
     check_view_screens(directory, &before);
     check_view_details(directory, &before, false);
     check_view_details(directory, &before, true);
+    check_system_screens(directory, &before);
     let output = Command::new("expect")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/menu_input.exp"))
         .arg(env!("CARGO_BIN_EXE_ping-rust"))
@@ -518,4 +617,5 @@ fn menu_input_returns_retries_defaults_to_no_and_handles_eof() {
             .any(|profile| profile["name"] == "menu-sni-retry" && profile["port"] == port),
         "CSV 失败后改选默认名单没有添加节点"
     );
+    check_system_actions(directory);
 }

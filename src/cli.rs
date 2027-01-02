@@ -1073,8 +1073,8 @@ fn write_plain_add_uri(
     Ok(())
 }
 
-/// 自动证书只用于需要 TLS 证书的协议，并且要有指向本机的域名。
-fn restore_acme_timer_for_current_binary() {
+/// 卸载时保留了配置、之后重装：重建续期定时器和用户流量同步定时器。已经装着时什么都不做。
+pub(crate) fn restore_acme_timer_for_current_binary() {
     match std::env::current_exe() {
         Ok(binary) => {
             crate::acme::restore_timer_after_install(&binary);
@@ -1084,6 +1084,7 @@ fn restore_acme_timer_for_current_binary() {
     }
 }
 
+/// 自动证书只用于需要 TLS 证书的协议，并且要有指向本机的域名。
 fn validate_acme_args(args: &AddArgs) -> Result<()> {
     if !args.acme {
         return Ok(());
@@ -1882,118 +1883,27 @@ fn should_exit_after_self_update(report: &self_update::UpdateReport) -> bool {
     matches!(report, self_update::UpdateReport::Updated { .. })
 }
 
-fn ping_version_status(current: &str, latest_tag: &str) -> &'static str {
-    match (
-        semver::Version::parse(current),
-        semver::Version::parse(latest_tag.trim_start_matches('v')),
-    ) {
-        (Ok(current), Ok(latest)) if latest > current => "有更新",
-        (Ok(_), Ok(_)) => "已是最新",
-        _ => "Release tag 无法解析",
-    }
-}
-
-fn upstream_drift(pin: &str, head: &str) -> bool {
-    pin != head
-}
-
-pub async fn print_update_status() -> Result<()> {
-    #[derive(serde::Deserialize)]
-    struct ReleaseTag {
-        tag_name: String,
-    }
-    #[derive(serde::Deserialize)]
-    struct CommitSha {
-        sha: String,
-    }
-
-    let ping_latest = async {
-        Ok::<_, anyhow::Error>(
-            crate::github_api::get::<ReleaseTag>(
-                "https://api.github.com/repos/Jyanbai/ping-rust/releases/latest",
-            )
-            .await?
-            .tag_name,
-        )
-    }
-    .await;
-    let shoes_latest = async {
-        Ok::<_, anyhow::Error>(
-            crate::github_api::get::<ReleaseTag>(
-                "https://api.github.com/repos/cfal/shoes/releases/latest",
-            )
-            .await?
-            .tag_name,
-        )
-    }
-    .await;
-    let upstream = async {
-        Ok::<_, anyhow::Error>(
-            crate::github_api::get::<CommitSha>(
-                "https://api.github.com/repos/cfal/shoes/commits/master",
-            )
-            .await?
-            .sha,
-        )
-    }
-    .await;
-    let installed = Path::new(crate::utils::SHOES_BIN).is_file();
-    let known = if installed {
-        installer::load_provenance()
-    } else {
-        Default::default()
-    };
-    println!("\nping-rust:");
-    println!("  当前：{}", env!("CARGO_PKG_VERSION"));
-    match ping_latest {
-        Ok(tag) => {
-            println!("  GitHub Latest：{tag}");
-            println!(
-                "  状态：{}",
-                ping_version_status(env!("CARGO_PKG_VERSION"), &tag)
-            );
-        }
-        Err(error) => println!("  GitHub Latest：查询失败（{error}）"),
-    }
-    println!("shoes:");
-    println!("  二进制：{}", if installed { "已安装" } else { "未安装" });
-    println!("  当前版本：{}", known.version.as_deref().unwrap_or("未知"));
-    match shoes_latest {
-        Ok(tag) => println!("  最新版本：{tag}"),
-        Err(error) => println!("  最新版本：查询失败（{error}）"),
-    }
-    println!("shoes upstream master:");
-    match upstream {
-        Ok(sha) => {
-            println!("  HEAD: {sha}");
-            println!(
-                "Upstream drift: {}",
-                if upstream_drift(installer::verified_pin(), &sha) {
-                    "detected"
-                } else {
-                    "none"
-                }
-            );
-        }
-        Err(error) => println!("  HEAD: 查询失败（{error}）"),
-    }
-    Ok(())
-}
-
 pub(crate) fn execute_service(action: ServiceAction) -> Result<()> {
     if matches!(action, ServiceAction::Status) && Path::new(crate::utils::STATE_FILE).exists() {
         let state = config::load_state().context("读取节点风险状态失败")?;
-        let now = time::OffsetDateTime::now_utc().unix_timestamp();
-        for profile in &state.profiles {
-            if let Some(warning) = profile.socks5_risk_warning() {
-                eprintln!("{warning}");
-            }
-            if let Some(warning) = profile.naive_certificate_warning(now) {
-                eprintln!("{}：{warning}", profile.name);
-            }
+        for warning in node_warnings(&state) {
+            eprintln!("{warning}");
         }
     }
     service::execute(action)
+}
+
+/// 查看服务状态时附带的节点风险：无认证的公网 SOCKS5、NaiveProxy 测试证书到期。
+pub(crate) fn node_warnings(state: &config::ManagedState) -> Vec<String> {
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let mut warnings = Vec::new();
+    for profile in &state.profiles {
+        warnings.extend(profile.socks5_risk_warning());
+        if let Some(warning) = profile.naive_certificate_warning(now) {
+            warnings.push(format!("{}：{warning}", profile.name));
+        }
+    }
+    warnings
 }
 
 pub(crate) async fn regenerate_test_certificate(id: Uuid) -> Result<()> {
@@ -2740,18 +2650,6 @@ mod tests {
         };
         assert!(!should_exit_after_self_update(&current));
         assert!(should_exit_after_self_update(&updated));
-    }
-
-    #[test]
-    fn update_status_comparison_is_fail_soft_and_drift_is_explicit() {
-        assert_eq!(ping_version_status("0.1.20", "v0.1.20"), "已是最新");
-        assert_eq!(ping_version_status("0.1.20", "v0.2.0"), "有更新");
-        assert_eq!(
-            ping_version_status("0.1.20", "latest"),
-            "Release tag 无法解析"
-        );
-        assert!(!upstream_drift("abc", "abc"));
-        assert!(upstream_drift("abc", "def"));
     }
 
     #[test]

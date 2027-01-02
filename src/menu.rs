@@ -16,36 +16,16 @@ use crate::{
     },
     deployment, fast_add,
     h2mux::H2MuxOptions,
-    installer::{self, InstallMethod},
-    operations,
-    service::{self, ServiceAction},
+    installer, operations, service, versions,
 };
 
 mod chain;
 mod home;
 pub(crate) mod input;
 mod install;
+mod system;
 pub(crate) mod ui;
 mod view;
-
-/// 7) 管理协议服务；查看日志搬到主菜单 10，原“工具”里的备份 / 恢复配置接在开机自启两项后面。
-const SERVICE_MENU_ITEMS: [&str; 8] = [
-    "启动",
-    "停止",
-    "重启",
-    "状态",
-    "启用并启动",
-    "禁用",
-    "备份配置",
-    "恢复配置",
-];
-
-/// 2) 核心版本管理：原“更新”里 shoes 的两项和检查更新状态；更新 ping-rust 搬到主菜单 11。
-const CORE_MENU_ITEMS: [&str; 3] = [
-    "安装 ping-rust 已验证版本（推荐）",
-    "安装 shoes 最新 GitHub Release（高级）",
-    "检查更新状态",
-];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChangeAction {
@@ -333,6 +313,7 @@ pub async fn run() -> Result<()> {
     if pause && control_after_pause(input::pause_enter_main_menu())? == MenuControl::Exit {
         return Ok(());
     }
+    versions::refresh_in_background();
     // 状态无法读取时仍提供工具、恢复等入口，节点摘要负责显示读取失败提示。
     let mut profile_check = if config::load_state().is_ok() {
         continue_after_profile_check(config::ensure_profile_files().await)?
@@ -349,7 +330,8 @@ pub async fn run() -> Result<()> {
             std::path::Path::new(crate::utils::STATE_FILE),
             config::load_state,
         );
-        let menu = home::draw(&state, service, profile_check.as_ref())?;
+        let update = versions::load().script_update();
+        let menu = home::draw(&state, service, profile_check.as_ref(), update.as_deref())?;
         let selected = match home::read(menu) {
             Err(error) if control_after_error(&error) == MenuControl::Exit => return Ok(()),
             result => result?,
@@ -364,7 +346,7 @@ pub async fn run() -> Result<()> {
                 }
                 home::Action::Install => fast_add_config_menu().await,
                 home::Action::Core => {
-                    core_menu().await?;
+                    system::core_menu().await?;
                     Ok(MenuControl::Continue)
                 }
                 home::Action::RemoveNode => {
@@ -377,7 +359,7 @@ pub async fn run() -> Result<()> {
                     Ok(MenuControl::Continue)
                 }
                 home::Action::Services => {
-                    service_menu().await?;
+                    system::service_menu().await?;
                     Ok(MenuControl::Continue)
                 }
                 home::Action::Routing => {
@@ -385,16 +367,16 @@ pub async fn run() -> Result<()> {
                     Ok(MenuControl::Continue)
                 }
                 home::Action::Bbr => {
-                    bbr_menu()?;
+                    system::bbr_menu()?;
                     Ok(MenuControl::Continue)
                 }
                 home::Action::Logs => {
-                    service::logs(100)?;
+                    system::logs_menu().await?;
                     Ok(MenuControl::Continue)
                 }
-                home::Action::SelfUpdate => self_update_menu().await,
+                home::Action::SelfUpdate => system::self_update_menu().await,
                 home::Action::Uninstall => {
-                    uninstall_menu()?;
+                    system::uninstall_menu()?;
                     Ok(MenuControl::Continue)
                 }
             }
@@ -414,7 +396,7 @@ pub async fn run() -> Result<()> {
                 }
                 let control = control_after_error(&error);
                 if control == MenuControl::Continue && !input::is_back(&error) {
-                    eprintln!("{}", format!("错误：{error:#}").red());
+                    eprintln!("  {} {error:#}", "✗".red());
                     control_after_pause(input::pause_main_menu())?
                 } else {
                     control
@@ -1282,15 +1264,6 @@ async fn delete_config_menu() -> Result<()> {
         ui::ok(format!("已卸载: {label}"));
         return Ok(());
     }
-}
-
-/// 9) BBR 网络优化（原 9) 工具 → 6) 开启 BBR，流程不变）。
-fn bbr_menu() -> Result<()> {
-    if input::confirm("写入 sysctl 配置并启用 BBR？", false)? {
-        operations::enable_bbr()?;
-        println!("{}", "BBR 已启用。".green());
-    }
-    Ok(())
 }
 
 async fn chain_proxy_menu() -> Result<()> {
@@ -2295,7 +2268,10 @@ fn control_after_self_update(
         Err(error) => Err(error),
     };
     if let Err(error) = result {
-        eprintln!("自动切换失败：{error:#}；请手动重新运行 sudo prs");
+        eprintln!(
+            "  {} 自动切换失败：{error:#}；请手动重新运行 sudo prs",
+            "✗".red()
+        );
     }
     Ok(MenuControl::Exit)
 }
@@ -2319,156 +2295,9 @@ fn exec_updated_menu(executable_before_update: io::Result<PathBuf>) -> Result<()
     }
 }
 
-/// 11) 检查脚本更新（原 6) 更新 → 1) 更新 ping-rust，流程不变）。
-async fn self_update_menu() -> Result<MenuControl> {
-    let executable_before_update = std::env::current_exe();
-    let updated = cli::run_self_update(None, false, false).await?;
-    if updated && !io::stdin().is_terminal() {
-        println!("已更新到新版本；请手动重新运行 sudo prs");
-        return Ok(MenuControl::Exit);
-    }
-    control_after_self_update(updated, input::pause_enter_updated_menu, || {
-        exec_updated_menu(executable_before_update)
-    })
-}
-
-/// 2) 核心版本管理（原 6) 更新 里 shoes 的两项和检查更新状态）。
-async fn core_menu() -> Result<()> {
-    let Some(selected) = select_numbered("核心版本管理 (shoes)", &CORE_MENU_ITEMS)? else {
-        return Ok(());
-    };
-    match selected {
-        0 | 1 => shoes_update(selected).await,
-        2 => cli::print_update_status().await,
-        _ => unreachable!("核心版本管理编号已验证"),
-    }
-}
-
-async fn shoes_update(selected: usize) -> Result<()> {
-    let report = match selected {
-        0 => cli::update_shoes(InstallMethod::Cargo).await?,
-        1 => {
-            let target = installer::SHOES_RELEASE_TAG.to_owned();
-            let known = installer::load_provenance();
-            let needs_override = std::path::Path::new(crate::utils::SHOES_BIN).is_file()
-                && !installer::downgrade_allowed(known.version.as_deref(), Some(&target), false);
-            let prompt = if needs_override {
-                match known.version.as_deref() {
-                    Some(current) => format!("GitHub Release {target} 低于当前已知 shoes {current}。明确允许降级？"),
-                    None => format!("无法确认当前 shoes 的安装来源（常见于由 v0.1.x 安装的实例）。确认没有手动替换过 shoes 后，允许安装 GitHub Release {target}？安装成功后会记录来源。"),
-                }
-            } else {
-                format!("安装 shoes GitHub Release {target}（高级选项）？")
-            };
-            if !input::confirm(prompt, false)? {
-                return Ok(());
-            }
-            cli::update_shoes_with_options(InstallMethod::Release, needs_override).await?
-        }
-        _ => unreachable!("shoes 更新菜单编号已验证"),
-    };
-    println!("{} {}", "更新成功：".green(), report.version);
-    Ok(())
-}
-
-async fn service_menu() -> Result<()> {
-    let Some(selected) = select_numbered("服务管理", &SERVICE_MENU_ITEMS)? else {
-        return Ok(());
-    };
-    match selected {
-        6 => {
-            let path = operations::backup(None)?;
-            println!("备份已创建：{}", path.display());
-            return Ok(());
-        }
-        7 => {
-            let archive = input::file_path("备份文件路径")?;
-            if input::confirm("恢复会替换当前配置，继续？", false)? {
-                let rollback = operations::restore(std::path::Path::new(&archive)).await?;
-                println!("{}", "恢复成功。".green());
-                if let Some(path) = rollback {
-                    println!("原配置保留于：{}", path.display());
-                }
-            }
-            return Ok(());
-        }
-        _ => {}
-    }
-    let action = match selected {
-        0 => ServiceAction::Start,
-        1 => ServiceAction::Stop,
-        2 => ServiceAction::Restart,
-        3 => ServiceAction::Status,
-        4 => ServiceAction::Enable,
-        5 => ServiceAction::Disable,
-        _ => unreachable!("服务菜单编号已验证"),
-    };
-    cli::execute_service(action)
-}
-
-/// 删除配置的确认文字；有恢复备份时保留的旧配置时逐个列出，它们会一并删除。
-fn purge_prompt(pre_restore: &[std::path::PathBuf]) -> String {
-    if pre_restore.is_empty() {
-        return "同时永久删除 /etc/shoes 配置与凭据？".to_owned();
-    }
-    let mut prompt =
-        "恢复备份时自动保留的旧配置也含全部节点凭据，删除配置时会一并删除：\n".to_owned();
-    for directory in pre_restore {
-        prompt.push_str(&format!("  {}\n", directory.display()));
-    }
-    prompt.push_str("同时永久删除 /etc/shoes 配置与凭据，以及上面这些旧配置？");
-    prompt
-}
-
-fn uninstall_menu() -> Result<()> {
-    if !input::confirm("确认卸载 shoes？默认保留 /etc/shoes 配置", false)? {
-        return Ok(());
-    }
-    let pre_restore = operations::pre_restore_directories()?;
-    let purge = input::confirm(purge_prompt(&pre_restore), false)?;
-    crate::utils::require_linux_root()?;
-    let _lock = crate::utils::exclusive_lock(std::path::Path::new(crate::utils::LOCK_FILE))?;
-    let renewal_removed = crate::acme::timer::remove()?;
-    let users_removed = crate::users::remove_for_uninstall();
-    let unit_removed = service::uninstall_unit()?;
-    let binary_removed = installer::uninstall_binary()?;
-    let aliases_removed = crate::utils::remove_command_aliases()?;
-    let pre_restore_removed = if purge {
-        operations::purge_config(&pre_restore)?
-    } else {
-        Vec::new()
-    };
-    println!(
-        "卸载完成：二进制={}，systemd={}，快捷命令清理={}，配置清理={}，证书续期定时器清理={}，用户流量规则清理={}",
-        binary_removed, unit_removed, aliases_removed, purge, renewal_removed, users_removed
-    );
-    for directory in pre_restore_removed {
-        println!("已删除恢复备份时保留的旧配置：{}", directory.display());
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn purge_prompt_lists_pre_restore_directories() {
-        assert_eq!(purge_prompt(&[]), "同时永久删除 /etc/shoes 配置与凭据？");
-        let prompt = purge_prompt(&[
-            std::path::PathBuf::from("/etc/shoes.pre-restore-100"),
-            std::path::PathBuf::from("/etc/shoes.pre-restore-200"),
-        ]);
-        assert!(
-            prompt.contains("  /etc/shoes.pre-restore-100\n"),
-            "{prompt}"
-        );
-        assert!(
-            prompt.contains("  /etc/shoes.pre-restore-200\n"),
-            "{prompt}"
-        );
-        assert!(prompt.ends_with("以及上面这些旧配置？"), "{prompt}");
-    }
 
     #[test]
     fn certificate_sources_keep_old_numbers_and_add_automatic_last() {
@@ -2971,15 +2800,7 @@ mod tests {
     }
 
     #[test]
-    fn core_menu_keeps_both_shoes_sources_and_update_status() {
-        assert_eq!(
-            CORE_MENU_ITEMS,
-            [
-                "安装 ping-rust 已验证版本（推荐）",
-                "安装 shoes 最新 GitHub Release（高级）",
-                "检查更新状态",
-            ]
-        );
+    fn core_and_self_update_keep_their_main_menu_numbers() {
         assert_eq!(
             home::full_menu_label(home::Action::SelfUpdate),
             "11) 检查脚本更新"
@@ -3085,23 +2906,7 @@ mod tests {
     }
 
     #[test]
-    fn service_menu_keeps_six_actions_then_backup_and_restore() {
-        assert_eq!(
-            SERVICE_MENU_ITEMS,
-            [
-                "启动",
-                "停止",
-                "重启",
-                "状态",
-                "启用并启动",
-                "禁用",
-                "备份配置",
-                "恢复配置"
-            ]
-        );
-        assert!(!CORE_MENU_ITEMS
-            .iter()
-            .any(|item| item.contains("更新 ping-rust")));
+    fn logs_and_bbr_keep_their_main_menu_numbers() {
         assert_eq!(
             home::full_menu_label(home::Action::Logs),
             "10) 查看运行日志"

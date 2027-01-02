@@ -160,7 +160,7 @@ pub(crate) fn remove() -> Result<bool> {
     utils::require_linux_root()?;
     for unit in [SYNC_TIMER, RESTORE_SERVICE] {
         if unit_path(unit).exists() {
-            systemctl(&["disable", "--now", unit])?;
+            systemctl(&["--quiet", "disable", "--now", unit])?;
         }
     }
     for unit in units {
