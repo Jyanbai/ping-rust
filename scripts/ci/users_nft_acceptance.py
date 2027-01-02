@@ -280,6 +280,7 @@ def full():
     expect(user_by_id(base)["default"] and user_by_id(base)["port"] == 1080, "原有节点显示为 default 用户，端口不变")
     expect(tables() >= {"ping_rust_traffic", "ping_rust_control"}, "第一次使用时写入两张 nftables 表")
     expect(run("systemctl", "is-enabled", "ping-rust-users.timer", check=False).returncode == 0, "第一次使用时安装同步定时器")
+    expect("users sync --timer" in open("/etc/systemd/system/ping-rust-users.service").read(), "定时同步用隐藏参数 --timer 区分手动同步")
     expect(run("systemctl", "is-enabled", "ping-rust-users-restore.service", check=False).returncode == 0, "第一次使用时安装开机恢复单元")
     names = json.dumps(listing())
     expect("alice" in names, "列表里有 alice")

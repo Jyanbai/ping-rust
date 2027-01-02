@@ -1303,7 +1303,11 @@ pub enum Command {
         monthly_reset: Option<Switch>,
     },
     /// 立即同步流量数据
-    Sync,
+    Sync {
+        /// 由定时器调用：跳过自动重写路由已连续失败的节点
+        #[arg(long, hide = true)]
+        timer: bool,
+    },
     /// 开机时在 shoes 启动前写回规则（由 systemd 调用）
     #[command(hide = true)]
     Restore,
@@ -1561,8 +1565,12 @@ pub async fn run(command: Command) -> Result<()> {
             );
             Ok(())
         }
-        command @ (Command::Sync | Command::Restore) => {
-            let repair = matches!(command, Command::Sync);
+        command @ (Command::Sync { .. } | Command::Restore) => {
+            // 开机恢复在 shoes 启动前运行，只写 nftables；路由的纠正留给同步。
+            let repair = match command {
+                Command::Sync { timer } => Some(timer),
+                _ => None,
+            };
             match sync()? {
                 None => println!("还没有使用用户管理"),
                 Some(report) => {
@@ -1572,10 +1580,8 @@ pub async fn run(command: Command) -> Result<()> {
                     }
                 }
             }
-            // 开机恢复在 shoes 启动前运行，只写 nftables；路由的纠正留给同步。
-            if repair {
-                // systemd 启动的服务带 INVOCATION_ID：那是定时同步，手动运行时总是重试。
-                let automatic = std::env::var_os("INVOCATION_ID").is_some();
+            // 定时器调用时带隐藏参数 --timer；手动运行（包括 systemctl start）总是重试。
+            if let Some(automatic) = repair {
                 if let Err(error) = repair_routes(automatic).await {
                     eprintln!("警告：{error:#}；运行 sudo prs users list 查看，修好后运行 sudo prs users sync 或重新设置路由");
                 }

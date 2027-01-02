@@ -1186,6 +1186,43 @@ impl QuicUdpEcho {
     }
 }
 
+/// 画面走查为了那一屏临时启用了用户管理：删掉用户节点后，再把用户数据、定时同步单元和
+/// nftables 表也清掉，让后面的备份/恢复断言仍在没有用户管理的环境里进行
+/// （恢复备份时会按用户数据重新同步并改写用户数据文件）。
+fn remove_user_management() -> TestResult {
+    for unit in [
+        "ping-rust-users.timer",
+        "ping-rust-users.service",
+        "ping-rust-users-restore.service",
+    ] {
+        let _ = Command::new("systemctl")
+            .args(["disable", "--now", unit])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let path = Path::new("/etc/systemd/system").join(unit);
+        if path.exists() {
+            fs::remove_file(path)?;
+        }
+    }
+    systemctl(
+        &["daemon-reload"],
+        "reload systemd after removing user units",
+    )?;
+    for table in ["ping_rust_traffic", "ping_rust_control"] {
+        let _ = Command::new("nft")
+            .args(["delete", "table", "inet", table])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let users = Path::new(CONFIG_DIR).join("ping-rust-users.json");
+    if users.exists() {
+        fs::remove_file(users)?;
+    }
+    Ok(())
+}
+
 fn quiet_cli(command: &mut Command, label: &str) -> TestResult {
     run_status(
         command
@@ -1881,6 +1918,59 @@ fn run_acceptance(harness: &mut Harness) -> TestResult {
         walked["chain_proxy"], concurrent["chain_proxy"],
         "the screen walk must remove everything it added"
     );
+
+    harness.set_stage("showing a node delete blocked by a user node's own route");
+    let before_users: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
+    let parent = before_users["profiles"][0]["id"]
+        .as_str()
+        .ok_or("missing the first managed profile")?
+        .to_owned();
+    quiet_cli(
+        Command::new(&ping_rust).args([
+            "users",
+            "add",
+            "--node",
+            &parent,
+            "--name",
+            "walkuser",
+            "--route",
+            "node:namespace-one",
+        ]),
+        "add a user node routed through namespace-one",
+    )?;
+    let with_user: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
+    let user_profile = with_user["profiles"]
+        .as_array()
+        .and_then(|profiles| {
+            profiles.iter().find(|profile| {
+                before_users["profiles"]
+                    .as_array()
+                    .is_some_and(|old| !old.iter().any(|item| item["id"] == profile["id"]))
+            })
+        })
+        .and_then(|profile| profile["id"].as_str())
+        .ok_or("users add did not create a user node")?
+        .to_owned();
+    run_status(
+        Command::new("expect")
+            .arg(&screens)
+            .arg(&ping_rust)
+            .arg("user_route_block")
+            .arg("namespace-one")
+            .env("LC_ALL", "C.UTF-8")
+            .stdin(Stdio::null()),
+        "PTY routing menu user-route block screen",
+    )?;
+    let blocked: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
+    assert_eq!(
+        blocked["chain_proxy"], with_user["chain_proxy"],
+        "a delete blocked by a user route must not change the chain proxy state"
+    );
+    quiet_cli(
+        Command::new(&ping_rust).args(["users", "delete", &user_profile, "--yes"]),
+        "delete the walk user node",
+    )?;
+    remove_user_management()?;
 
     harness.set_stage("removing the all-traffic route");
     run_menu(

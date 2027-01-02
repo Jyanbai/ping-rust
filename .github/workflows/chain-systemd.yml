@@ -46,7 +46,7 @@ jobs:
           )"
           test -n "$runner"
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends expect iproute2
+          sudo apt-get install -y --no-install-recommends expect iproute2 nftables
           sudo install -m 0755 target/release/ping-rust /usr/local/bin/ping-rust
           sudo install -m 0755 "$runner" /usr/local/bin/chain-systemd-e2e
       - name: Build and install fixed shoes revision
@@ -117,7 +117,7 @@ jobs:
             --volume /sys/fs/cgroup:/sys/fs/cgroup:rw \
             --volume "$PWD:/workspace:ro" \
             debian:12 bash -lc \
-              'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-sysv ca-certificates expect iproute2 && exec /sbin/init'
+              'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-sysv ca-certificates expect iproute2 nftables && exec /sbin/init'
           for _ in {1..180}; do
             system_state="$(
               docker exec ping-rust-debian systemctl is-system-running 2>/dev/null || true
