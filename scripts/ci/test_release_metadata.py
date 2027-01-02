@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-VERSION = "0.3.8"
+VERSION = "0.3.9"
 
 
 class ReleaseMetadataTest(unittest.TestCase):
@@ -140,13 +140,16 @@ class ReleaseMetadataTest(unittest.TestCase):
         summary = notes.split("## 本版变更\n", 1)[0]
         self.assertIn("**请先升级 ping-rust，再升级 shoes。**", summary)
         self.assertIn("**未向真实 Let's Encrypt 签发过证书**", notes)
-        changes = notes.split("## 本版变更\n", 1)[1].split("\n## ", 1)[0]
-        for requirement in (
-            "XUDP 先按主机名匹配规则",
-            "H2MUX 客户端共享连接，并按设置的连接数或 streams 限制工作",
-        ):
-            with self.subTest(requirement=requirement):
-                self.assertIn(requirement, changes)
+        # 这两项是 v0.3.8 的变更；跳过 v0.3.8 直接升级的人，在本版的操作事项里也要看到。
+        v038 = (ROOT / "docs" / "RELEASE_NOTES_v0.3.8.md").read_text(encoding="utf-8")
+        for text, section in ((v038, "## 本版变更\n"), (notes, "## 升级后需要你操作的事项\n")):
+            content = text.split(section, 1)[1].split("\n## ", 1)[0]
+            for requirement in (
+                "XUDP 先按主机名匹配规则",
+                "H2MUX 客户端共享连接，并按设置的连接数或 streams 限制工作",
+            ):
+                with self.subTest(section=section, requirement=requirement):
+                    self.assertIn(requirement, content)
         downgrade = notes.split("## 降级限制\n", 1)[1].split("\n## ", 1)[0]
         for requirement in (
             "降级前先删除使用自动证书的节点",
@@ -163,6 +166,45 @@ class ReleaseMetadataTest(unittest.TestCase):
                 self.assertIn(requirement, downgrade)
         actions = notes.split("## 升级后需要你操作的事项\n", 1)[1].split("\n## ", 1)[0]
         self.assertTrue(actions.startswith("\n- **先升级 ping-rust，再升级 shoes。**"))
+
+    def test_release_notes_cover_v039_menu_numbers_and_downgrade_limits(self):
+        notes = (ROOT / "docs" / f"RELEASE_NOTES_v{VERSION}.md").read_text(encoding="utf-8")
+        summary = notes.split("## 本版变更\n", 1)[0]
+        self.assertIn("**主菜单编号有变化**", summary)
+        self.assertIn("**不能直接降级到 v0.3.8 及更早版本**", summary)
+        numbers = notes.split("## 主菜单编号变化\n", 1)[1].split("\n## ", 1)[0]
+        for row in (
+            "| 1) 添加配置 | 1) 安装新协议 |",
+            "| 2) 更改配置 | 6) 更改协议配置 |",
+            "| 3) 查看配置 | 5) 查看协议配置 |",
+            "| 4) 删除配置 | 3) 卸载指定协议 |",
+            "| 7) 卸载 | 12) 完全卸载 |",
+            "| 8) 链式代理 | 8) 分流管理，子菜单见下表 |",
+            "| 10) 帮助与关于 | 取消，用 `ping-rust --help` |",
+            "| （没有） | 4) 用户管理 (多用户/流量/通知) |",
+        ):
+            with self.subTest(row=row):
+                self.assertIn(row, numbers)
+        for old in ("5) 运行管理", "6) 更新", "9) 工具"):
+            with self.subTest(old=old):
+                self.assertIn(f"| {old} → 1) ", numbers)
+        # shoes 的两个更新方式换了顺序，照旧习惯选会装成另一种来源。
+        self.assertIn("**两项的顺序和以前相反**", numbers)
+
+        downgrade = notes.split("## 降级限制\n", 1)[1].split("\n## ", 1)[0]
+        for requirement in (
+            "还有添加的用户，或有节点设着配额、到期、停用、IP 数或单独路由时，"
+            "`self-update` 会拒绝换到 v0.3.8 及更早版本，并列出用户名",
+            "**已经停用或到期的用户可以重新连接**",
+            "设置了单独路由的用户节点会让旧版本拒绝修改节点和链式代理",
+            "v0.3.8 不认识这些节点，回退后读不出整份管理状态",
+            "会悄悄丢掉指纹，之后写出的配置完全不校验这些节点的服务器证书",
+            "有上面这两类链式节点时，`self-update` 会拒绝换到 v0.3.8 及更早版本，并列出节点名",
+            "`8) 分流管理 → 2) 配置分流规则 → 3) 清空所有规则` 就是停用，所有规则会一起删除，只能从备份恢复",
+            "设置了单独路由的 Hysteria2/TUIC 用户节点不受清空规则影响",
+        ):
+            with self.subTest(requirement=requirement):
+                self.assertIn(requirement, downgrade)
 
     def test_release_notes_only_upgrade_shoes_when_needed(self):
         notes = (ROOT / "docs" / f"RELEASE_NOTES_v{VERSION}.md").read_text(encoding="utf-8")
