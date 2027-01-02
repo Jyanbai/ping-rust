@@ -236,9 +236,9 @@ if {$port_index} {
     send -- "$port_index\r"
 }
 if {$env(SOCKS5_EDIT_ACTION) eq "authentication"} {
-    regexp {^([0-9]+)} [expect_or_fail {[0-9]+\) 更改认证模式}] unused action
+    regexp {^([0-9]+)} [expect_or_fail {[0-9]+(?:\x1b\[[0-9;]*m)*\) 更改认证模式}] unused action
 } else {
-    expect_or_fail {3\) 更改客户端公网地址}
+    expect_or_fail {3(?:\x1b\[[0-9;]*m)*\) 更改客户端公网地址}
     set action 3
 }
 expect_or_fail {请选择 \[0-[0-9]+\]: }

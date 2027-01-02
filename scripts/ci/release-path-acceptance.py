@@ -177,7 +177,7 @@ def menu_edit(profile_index, h2mux=False, port=None, sudoku=False):
         choose_menu_profile(child, menu_profiles(state())[profile_index]["port"])
         child.expect("选择更改项目")
         child.expect(r"请选择 \[")
-        choices = child.before
+        choices = re.sub(r"\x1b\[[0-9;]*m", "", child.before)
         if h2mux:
             match = re.search(r"(\d+)\) 配置 H2MUX 客户端偏好", choices)
             assert match, "H2MUX edit option missing"
