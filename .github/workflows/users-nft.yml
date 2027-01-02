@@ -46,7 +46,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends nftables iproute2 curl
           sudo install -m 0755 target/release/ping-rust /usr/local/bin/ping-rust
       - name: Exercise per-user nodes, traffic, quotas, expiry and IP limits
-        run: sudo python3 scripts/ci/users_nft_acceptance.py full
+        # 安装 shoes 要查 GitHub Release：带上只读令牌，免得匿名请求被限流（403）。
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: sudo --preserve-env=GITHUB_TOKEN python3 scripts/ci/users_nft_acceptance.py full
       - name: Diagnostics
         if: failure()
         shell: bash
@@ -96,11 +99,13 @@ jobs:
           docker exec ping-rust-users-old nft --version
       - name: Exercise per-user rules on nftables 0.9.3
         shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           docker cp target/x86_64-unknown-linux-musl/release/ping-rust \
             ping-rust-users-old:/usr/local/bin/ping-rust
-          docker exec ping-rust-users-old python3 /workspace/scripts/ci/users_nft_acceptance.py full
+          docker exec --env GITHUB_TOKEN ping-rust-users-old python3 /workspace/scripts/ci/users_nft_acceptance.py full
       - name: Diagnostics
         if: failure()
         shell: bash
@@ -152,11 +157,13 @@ jobs:
           docker exec ping-rust-users-reboot nft --version
       - name: Prepare users before reboot
         shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           docker cp target/x86_64-unknown-linux-musl/release/ping-rust \
             ping-rust-users-reboot:/usr/local/bin/ping-rust
-          docker exec ping-rust-users-reboot python3 /workspace/scripts/ci/users_nft_acceptance.py reboot-prepare
+          docker exec --env GITHUB_TOKEN ping-rust-users-reboot python3 /workspace/scripts/ci/users_nft_acceptance.py reboot-prepare
       - name: Reboot and verify rules are restored before shoes
         shell: bash
         run: |
