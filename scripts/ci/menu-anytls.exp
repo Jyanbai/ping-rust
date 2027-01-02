@@ -85,7 +85,7 @@ expect {
         record_result $expect_out(buffer)
         exp_continue
     }
-    -re {按回车返回主菜单} {
+    -re {按回车继续} {
         record_result $expect_out(buffer)
         if {!$activated} { puts stderr "AnyTLS result page preceded activation"; exit 1 }
         set details [regsub -all {\x1b\[[0-9;?]*[A-Za-z]} $result_output {}]
@@ -144,7 +144,7 @@ if {$profile_count == 1} {
     log_file -a -noappend $view_log
     send "$profile_number\r"
 }
-wait_for {按回车返回主菜单} view-result-page
+wait_for {按回车继续} view-result-page
 log_file
 send "\r"
 wait_for {请选择 \[0-10\]} view-main-menu-after

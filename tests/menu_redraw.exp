@@ -7,10 +7,15 @@ set profiles [lindex $argv 1]
 set port 25464
 set clear "\x1b\[2J"
 set main {------------- ping-rust v}
-set chain {------------- Chain Proxy 2\.0}
-set nodes {节点管理:}
-set share {粘贴分享链接（输入 0 返回）：}
-set pause {按回车返回主菜单\.\.\.}
+# 分流管理照原版：横幅下两格缩进的标题（可能带颜色），子菜单提示符是“  请选择: ”。
+proc title {name} { return "═(?:\x1b\\\[0m)?\r?\n  (?:\x1b\\\[\[0-9;\]*m)*$name" }
+set routing [title 分流管理]
+set chain [title 链式代理管理]
+set rules [title 配置分流规则]
+set advanced [title 高级]
+set multi [title 多跳链路]
+set share {链接: }
+set pause {按回车继续\.\.\.}
 set sources {选择候选来源:}
 set source_items {1\) 默认名单\r?\n2\) 现有节点的 SNI\r?\n3\) 输入域名（空格分隔）\r?\n4\) 在自己电脑上扫描并导入 CSV（推荐）\r?\n5\) 在 VPS 上扫描（需确认风险）\r?\n0\) 返回}
 
@@ -30,13 +35,16 @@ proc read_until {pattern} {
 }
 
 proc choose {value} { send -- "$value\r" }
-proc prompt {max} { read_until [format {请选择 \[0-%s\]: } $max] }
+proc prompt {max} {
+    if {$max eq ""} { return [read_until {  请选择: }] }
+    read_until [format {请选择 \[0-%s\]: } $max]
+}
 
 proc redrawn {title max} {
     global clear
     set output [read_until $title]
     if {[string first $clear $output] < 0} { fail "$title 前未清屏" }
-    if {[string first {按回车返回} $output] >= 0} { fail "$title 返回时不应暂停" }
+    if {[string first {按回车继续} $output] >= 0} { fail "$title 返回时不应暂停" }
     return "$output[prompt $max]"
 }
 
@@ -68,51 +76,78 @@ proc result_page {message} {
     redrawn $main 10
 }
 
+# 分流管理的操作做完停在当前子菜单：结果页按回车后重画该子菜单。
+proc submenu_result {message title max} {
+    without_clear $message
+    without_clear {按回车继续\.\.\.}
+    wait_for_enter
+    redrawn $title $max
+}
+
 spawn $binary
 match_max 65536
 redrawn $main 10
 choose 8
-read_until $chain
-prompt 8
+read_until $routing
+prompt ""
 choose 1
-read_until $nodes
-prompt 8
+read_until $chain
+prompt ""
 choose 99
-without_clear {无效序号！\r?\n请选择 \[0-8\]: }
+without_clear {✗ 无效选择\r?\n  请选择: }
 for {set attempt 0} {$attempt < 3} {incr attempt} {
     choose 1
     read_until $share
     if {$attempt == 0} {
+        # 照原版：链接解析失败时报错并停在结果页，按回车回到链式代理管理。
         choose invalid-link
-        without_clear [format {错误！[^\r\n]+\r?\n%s} $share]
+        submenu_result {✗ 链接解析失败} $chain ""
+    } elseif {$attempt == 1} {
+        # 链接直接回车就返回。
+        choose ""
+        redrawn $chain ""
+    } else {
+        choose 0
+        redrawn $chain ""
     }
-    choose 0
-    redrawn $nodes 8
-}
-choose 0
-redrawn $chain 8
-foreach {choice title max input} {
-    2 {Pool 管理：} 4 {Pool 名称}
-    3 {Chain 管理：} 8 {Chain 名称}
-    4 {路由规则：} 9 {规则名称}
-} {
-    choose $choice
-    read_until $title
-    prompt $max
-    choose 1
-    read_until $input
-    choose 0
-    redrawn $title $max
-    choose 0
-    redrawn $chain 8
 }
 choose 7
-read_until {测试:}
-prompt 3
+read_until $advanced
+prompt ""
+choose 1
+read_until $multi
+prompt ""
 choose 0
-redrawn $chain 8
-choose 8
-result_page {默认路由：UDP-over-TCP}
+redrawn $advanced ""
+choose 0
+redrawn $chain ""
+choose 0
+redrawn $routing ""
+choose 2
+read_until $rules
+prompt ""
+foreach {key input} {
+    c {匹配规则: }
+    a {选择出口 \[1\]: }
+} {
+    choose 1
+    read_until [title 添加分流规则]
+    prompt ""
+    choose $key
+    read_until $input
+    choose 0
+    redrawn $rules ""
+}
+choose 0
+redrawn $routing ""
+choose 4
+# 照原版，“查看当前配置”是三级页面：先清屏重画，结果页按回车后重画分流管理。
+if {[string first $clear [read_until [title 当前分流配置]]] < 0} { fail "当前分流配置 前未清屏" }
+without_clear {按回车继续\.\.\.}
+wait_for_enter
+redrawn $routing ""
+choose 0
+redrawn $main 10
 
 choose 2
 if {$profiles > 1} {
@@ -253,7 +288,7 @@ read_until {输入 SNI 域名}
 choose menu-redraw.invalid
 without_clear {menu-redraw\.invalid\t用户输入\t[^\r\n]*\t不推荐\t}
 without_clear {错误：没有候选通过检测}
-without_clear {按回车返回候选来源菜单\.\.\.}
+without_clear {按回车继续\.\.\.}
 wait_for_enter
 redrawn $sources 5
 choose 0
@@ -284,6 +319,6 @@ if {[lrange [wait] 2 3] ne {0 0}} { fail "终端进程未正常退出" }
 
 set piped [exec -- $binary << "8\n1\n1\n0\n0\n0\n0\n" 2>@1]
 if {[string first "\x1b" $piped] >= 0} { fail "管道输出含控制字符" }
-if {[regexp -all -- $nodes $piped] != 2 || ![regexp {已退出} $piped]} {
+if {[regexp -all -- $chain $piped] != 2 || ![regexp {已退出} $piped]} {
     fail "管道输入未完整走过取消流程"
 }

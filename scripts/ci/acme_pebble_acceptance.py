@@ -426,7 +426,7 @@ def menu_until_added(child):
     seen_success = False
     while True:
         index = step(child, [DNS_CONFIRM, ADDRESS_PROMPT, TOS_CONFIRM, "配置添加成功。",
-                             "按回车返回主菜单", MAIN_MENU], "adding")
+                             "按回车继续", MAIN_MENU], "adding")
         if index == 0:
             child.sendline("y")
         elif index == 1:
@@ -462,7 +462,7 @@ def verify_menu():
         menu_until_terms(child)
         child.sendline("n")
         step(child, "没有同意用户协议", "refusal error")
-        step(child, "按回车返回主菜单", "refusal result page")
+        step(child, "按回车继续", "refusal result page")
         child.sendline("")
         step(child, MAIN_MENU, "main menu after refusal")
         child.sendline("0")
